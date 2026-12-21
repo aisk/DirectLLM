@@ -61,7 +61,7 @@ public class PrefixAnchorTests(ITestOutputHelper output)
             PrefixCacheDiskBytes = diskBytes,
             PrefixCacheDirectory = diskDir,
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
-            Tuning = tuning ?? new TuningOptions { PrefillBatch = 64, GemmInt8 = false },
+            Tuning = tuning ?? new TuningOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") },
         });
     }
 
@@ -203,7 +203,7 @@ public class PrefixAnchorGpuTests(ITestOutputHelper output)
 {
     public static TheoryData<string> Models => [nameof(TestModels.Qwen4Wide), nameof(TestModels.Qwen35_08B)];
 
-    private static TuningOptions SuperBatch => new() { PrefillBatch = 64, GemmInt8 = false, SuperBatchTokens = 512 };
+    private static TuningOptions SuperBatch => new() { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = 512 };
 
     [SkippableTheory]
     [MemberData(nameof(Models))]

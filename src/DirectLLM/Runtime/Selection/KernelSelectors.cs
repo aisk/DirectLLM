@@ -20,8 +20,10 @@ internal static class KernelSelectors
         (selectors ?? All).FirstOrDefault(s => s.Id == id);
 
     /// <summary>Parses the value of <c>kernel=</c>: <c>&lt;selector&gt;:&lt;candidate&gt;</c> (the candidate must be
-    /// one of the selector's, whether this device runs it is checked at load). Throws <see cref="FormatException"/>.</summary>
-    public static KernelForce Parse(string value, IReadOnlyList<IKernelSelector>? selectors = null)
+    /// one of the selector's, whether this device runs it is checked at load), or with a selector pattern ending in
+    /// <c>*</c> (<c>gemm-*:fp32</c>: every selector whose id starts with <c>gemm-</c>, each of which must have the
+    /// candidate). Throws <see cref="FormatException"/>.</summary>
+    public static IReadOnlyList<KernelForce> Parse(string value, IReadOnlyList<IKernelSelector>? selectors = null)
     {
         selectors ??= All;
         int colon = value.IndexOf(':');
@@ -30,13 +32,22 @@ internal static class KernelSelectors
             throw new FormatException($"'{value}' is not default or <selector>:<candidate> ({Listing(selectors)})");
         }
         string id = value[..colon], candidate = value[(colon + 1)..];
-        IKernelSelector selector = Find(id, selectors)
-            ?? throw new FormatException($"no kernel selector '{id}' ({Listing(selectors)})");
-        if (!selector.Candidates.Contains(candidate))
+        IKernelSelector[] matched = id.EndsWith('*')
+            ? selectors.Where(s => s.Id.StartsWith(id[..^1], StringComparison.Ordinal)).ToArray()
+            : Find(id, selectors) is { } one ? [one] : [];
+        if (matched.Length == 0)
         {
-            throw new FormatException($"{id} has no candidate '{candidate}' (candidates: {string.Join(", ", selector.Candidates)})");
+            throw new FormatException($"no kernel selector '{id}' ({Listing(selectors)})");
         }
-        return new KernelForce(id, candidate);
+        foreach (IKernelSelector selector in matched)
+        {
+            if (!selector.Candidates.Contains(candidate))
+            {
+                throw new FormatException(
+                    $"{selector.Id} has no candidate '{candidate}' (candidates: {string.Join(", ", selector.Candidates)})");
+            }
+        }
+        return matched.Select(s => new KernelForce(s.Id, candidate)).ToArray();
     }
 
     /// <summary>"wave-reduction: tree, wave32, wave64; ..." for help texts.</summary>

@@ -78,12 +78,21 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
             s => KernelSelectors.Stamp(s));
         Assert.Equal(Int8GemmClass.All, t.Paths.Int8Classes);
         Assert.Equal(1.0, t.GemmPathScale);
-        Assert.Equal(Int8GemmClass.All, KernelTuning.None.Paths.Int8Classes);
+        // Unresolved: the defaults of a device below shader model 6.4, the fp32 GEMMs.
+        Assert.Equal(Int8GemmClass.None, KernelTuning.None.Paths.Int8Classes);
         // A class forced to fp32 leaves the others on int8; fp32 on the K-quants lowers the planner's rate.
         t = KernelTuning.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gemm-q6k:fp32", "kernel=gemm-q4k:fp32"]), null,
             s => KernelSelectors.Stamp(s));
         Assert.Equal(Int8GemmClass.Block32, t.Paths.Int8Classes);
         Assert.Equal(1 / KernelTuning.Rx6800Int8Speedup, t.GemmPathScale, 9);
+        // gemm-*:fp32 forces each int8 GEMM selector, not the DirectML GEMM ones.
+        Assert.Equal(Int8GemmSelector.All.Select(s => new KernelForce(s.Id, "fp32")), KernelSelectors.Parse("gemm-*:fp32"));
+        t = KernelTuning.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gemm-*:fp32"]), null, s => KernelSelectors.Stamp(s));
+        Assert.Equal(Int8GemmClass.None, t.Paths.Int8Classes);
+        Assert.All(t.Choices.Where(c => c.Selector.StartsWith("gemm-")), c => Assert.Equal(ChoiceSource.Forced, c.Source));
+        Assert.Equal(1 / KernelTuning.Rx6800Int8Speedup, t.GemmPathScale, 9);
+        Assert.Throws<FormatException>(() => KernelSelectors.Parse("gemm-*:int9"));
+        Assert.Throws<FormatException>(() => KernelSelectors.Parse("nothing-*:fp32"));
     }
 
     [Fact]

@@ -27,15 +27,19 @@ internal static partial class ModelBuilder
     internal static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
-        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt, options.CalibrationDirectory);
         Selection.KernelTuning kernels = ResolveKernels(device, options);
         // Q4_0 matrices are sized as the load stores them: planar where DirectML runs their GEMMs.
         var inventory = options.Inventory(file, kernels.Paths.Q4Planar && device.HasDml);
-        // The prefill GEMM rate of the path this load runs (gemm-int8=off runs the fp32 GEMMs).
-        double pathScale = options.Tuning.GemmInt8 ? kernels.GemmPathScale : 1 / Selection.KernelTuning.Rx6800Int8Speedup;
+        if (device.HasDml)
+        {
+            // The DirectML GEMMs' descriptors where a GEMM path chose DirectML, before the probe counts the free VRAM.
+            device.ReserveDmlDescriptors(options.DmlDescriptors(inventory.Config, kernels.Paths));
+        }
+        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Tuning.Kmt, options.CalibrationDirectory);
         hw = hw with
         {
-            Kernels = kernels, Cost = hw.Cost with { GpuGemmPathScale = pathScale },
+            // The prefill GEMM rate of the paths this load runs.
+            Kernels = kernels, Cost = hw.Cost with { GpuGemmPathScale = kernels.GemmPathScale },
             DmlGemmBytes = device.HasDml ? DmlGemmBytes(inventory.Config, kernels) : 0,
         };
         if (ProbeForTest.Value is { } fix)

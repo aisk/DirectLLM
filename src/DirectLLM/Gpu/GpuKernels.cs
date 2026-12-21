@@ -31,7 +31,7 @@ internal sealed partial class GpuKernels
         {
             throw new NotSupportedException(reason);
         }
-        if (paths.Int8Gemm && !gpu.SupportsInt8Dot)
+        if (paths.Int8Classes != Int8GemmClass.None && !gpu.SupportsInt8Dot)
         {
             throw new NotSupportedException($"{gpu.AdapterName} runs shader model {gpu.ShaderModel}; the int8 GEMMs need 6.4");
         }

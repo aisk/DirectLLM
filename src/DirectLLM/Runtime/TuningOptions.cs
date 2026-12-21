@@ -113,7 +113,8 @@ internal sealed record TuningOptions
     public int? GpuComputeUnits { get; init; }
 
     /// <summary>Kernel-path candidates forced per selector (debug key <c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>,
-    /// repeatable; the last one of a selector wins), see <see cref="Selection.KernelTuning.Resolve"/>.</summary>
+    /// repeatable; the last one of a selector wins; <c>gemm-*:fp32</c> forces every selector the pattern matches), see
+    /// <see cref="Selection.KernelTuning.Resolve"/>.</summary>
     public IReadOnlyList<Selection.KernelForce> Kernels { get; init; } = [];
 
     /// <summary>Every selector not forced by <see cref="Kernels"/> takes its default, the choice made before
@@ -131,10 +132,6 @@ internal sealed record TuningOptions
     /// (attn_output, ffn_down, ssm_out) of the layers (debug key <c>dml-gemm-outputs</c>); false keeps them on the own
     /// GEMM (and Q4_0 ones widened to Q8_0), for models whose large activations overflow DirectML's fp16 GEMM.</summary>
     public bool DmlGemmOutputs { get; init; } = true;
-
-    /// <summary>Int8 prefill GEMMs where the device runs SM 6.4 (<see cref="Gpu.GpuKernels.Int8Gemm"/>); false keeps
-    /// the fp32 dequant GEMMs.</summary>
-    public bool GemmInt8 { get; init; } = true;
 
     /// <summary>Section timing (<see cref="CpuProfiler"/>); with <see cref="ProfileMode.All"/> also per-kernel GPU
     /// regions, whose barriers serialize the GPU.</summary>

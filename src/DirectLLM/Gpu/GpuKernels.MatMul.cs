@@ -38,12 +38,12 @@ internal sealed partial class GpuKernels
     /// <summary>Most split-K parts of one GEMM (the split kernel's dispatch limit).</summary>
     public const int MaxGemmSplits = 64;
 
-    /// <summary>Run the prefill GEMMs of the <see cref="SupportsInt8Gemm"/> types of <see cref="KernelPaths.Int8Classes"/> as
-    /// int8 GEMMs (gemm_q8.hlsl, gemm_q8_expert.hlsl): the activations quantized as llama.cpp's CPU path does for the
-    /// weight type (<see cref="ActivationBlock"/>; quant_q8_1.hlsl, into <see cref="QuantScratch"/>), packed int8 dot
-    /// products (<see cref="KernelPaths.Int8Gemm"/>). Without a <see cref="QuantScratch"/>, or for a GEMM whose
-    /// activations do not fit it, the fp32 dequant GEMMs run.</summary>
-    public bool Int8Gemm => Paths.Int8Gemm;
+    /// <summary>Whether any class runs its prefill GEMMs as int8 GEMMs (gemm_q8.hlsl, gemm_q8_expert.hlsl): the
+    /// <see cref="SupportsInt8Gemm"/> types of <see cref="KernelPaths.Int8Classes"/>, with the activations quantized as
+    /// llama.cpp's CPU path does for the weight type (<see cref="ActivationBlock"/>; quant_q8_1.hlsl, into
+    /// <see cref="QuantScratch"/>) and packed int8 dot products. Without a <see cref="QuantScratch"/>, or for a GEMM
+    /// whose activations do not fit it, the fp32 dequant GEMMs run.</summary>
+    public bool Int8Gemm => Paths.Int8Classes != Int8GemmClass.None;
 
     /// <summary>The int8 GEMM class of <paramref name="type"/>, or <see cref="Int8GemmClass.None"/> when the int8
     /// GEMMs do not cover it: the K-quants with a min (Q4_K, Q5_K: activations per 256), Q6_K (per 256, no min), the
@@ -111,7 +111,7 @@ internal sealed partial class GpuKernels
         xq = default;
         dsOff = 0;
         int block = ActivationBlock(type);
-        if (!Paths.Int8Gemm || (Paths.Int8Classes & ClassOf(type)) == 0 || _quantScratch is not GpuBufferRange scratch ||
+        if ((Paths.Int8Classes & ClassOf(type)) == 0 || _quantScratch is not GpuBufferRange scratch ||
             nIn % block != 0)
         {
             return false;

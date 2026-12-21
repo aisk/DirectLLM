@@ -84,12 +84,11 @@ internal sealed record KernelTuning
     public string? Candidate(string selector) => Choices.FirstOrDefault(c => c.Selector == selector)?.Candidate;
 
     /// <summary>The kernel paths a load on <paramref name="device"/> runs: <see cref="Paths"/>, the DirectML GEMM paths
-    /// only where the device has DirectML, and the load-wide settings: the debug keys <c>gemm-int8</c>,
-    /// <c>dml-gemm-outputs</c>, <c>attn-tile</c>, <c>kv-sim</c>, <c>gpu-compute-units</c> (else the adapter's) and
-    /// <c>gpu-attention-budget</c> (else <see cref="WorkBudgets.AttentionPairs"/> of <paramref name="cost"/>).</summary>
+    /// only where the device has DirectML, and the load-wide settings: the debug keys <c>dml-gemm-outputs</c>,
+    /// <c>attn-tile</c>, <c>kv-sim</c>, <c>gpu-compute-units</c> (else the adapter's) and <c>gpu-attention-budget</c>
+    /// (else <see cref="WorkBudgets.AttentionPairs"/> of <paramref name="cost"/>).</summary>
     public KernelPaths ToPaths(GpuDevice device, TuningOptions tuning, CostModel cost) => Paths with
     {
-        Int8Gemm = Paths.Int8Gemm && tuning.GemmInt8,
         DenseGemm = device.HasDml ? Paths.DenseGemm : DmlGemmPath.Own,
         Q4Gemm = device.HasDml ? Paths.Q4Gemm : DmlGemmPath.Own,
         DmlGemmOutputs = tuning.DmlGemmOutputs,

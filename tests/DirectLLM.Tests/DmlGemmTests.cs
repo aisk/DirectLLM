@@ -170,7 +170,7 @@ public class DmlGemmTests
             Kernels = [new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Dml)],
         }, Rx6800 with { DirectMLFeatureLevel = null }));
         Assert.Contains("DirectML", e.Message);
-        Assert.Equal(new KernelForce("dml-gemm-q4", "dml-nometa"), KernelSelectors.Parse("dml-gemm-q4:dml-nometa"));
+        Assert.Equal([new KernelForce("dml-gemm-q4", "dml-nometa")], KernelSelectors.Parse("dml-gemm-q4:dml-nometa"));
     }
 
     [Fact]
@@ -189,53 +189,36 @@ public class DmlGemmTests
         GpuDeviceOptions o = forced.DeviceOptions(config);
         Assert.True(o.EnableDirectML);
         Assert.True(o.DirectMLOptional);
-        Assert.True(o.DmlDescriptorCapacity >= DmlGemm.DescriptorCapacity);
-        Assert.Null(o.DmlExtraDescriptors);
     }
 
-    /// <summary>Without a key forcing a DirectML GEMM, its descriptors (4 MiB of VRAM on the RX 6800) are reserved
-    /// only when the adapter's calibration chose one.</summary>
+    /// <summary>The DirectML GEMMs' descriptors (4 MiB of VRAM on the RX 6800) are added to the device's once the
+    /// kernel paths resolved, and only where a GEMM path chose DirectML: a stale calibration that chose it resolves to
+    /// the prior (own) and reserves none.</summary>
     [Fact]
-    public void TheDirectMLGemmDescriptorsAreReservedOnlyWhereTheCalibrationChoseDirectML()
+    public void TheDirectMLGemmDescriptorsAreReservedOnlyWhereTheKernelPathsChoseDirectML()
     {
         ModelConfig config = PlannerInputs.Dense8B().Config;
-        string dir = Path.Combine(Path.GetTempPath(), "dllm-dmlgemm-" + Guid.NewGuid().ToString("N"));
-        try
+        var options = new ModelBuilder.Options();
+        int attention = options.AttentionOptions(config, config.LayerCount, null).DescriptorCapacity;
+        Assert.Equal(attention, options.DeviceOptions(config).DmlDescriptorCapacity);
+        var calibration = new GpuCalibration();
+        calibration.Selectors[DmlGemmSelector.DenseId] = new SelectorRecord
         {
-            var options = new ModelBuilder.Options { CalibrationDirectory = dir };
-            GpuDeviceOptions o = options.DeviceOptions(config);
-            Assert.Equal(options.AttentionOptions(config, config.LayerCount, null).DescriptorCapacity, o.DmlDescriptorCapacity);
-            (string Name, string Id, string Driver) adapter = ("Some GPU", "1234:5678:00000000:00", "1.2.3.4");
-            Assert.Equal(0, o.DmlExtraDescriptors!(adapter));
-            var calibration = new GpuCalibration
-            {
-                Key = KernelStore.KeyFor(adapter.Name, adapter.Id, adapter.Driver, DirectMLInfo.Version),
-            };
-            calibration.Selectors[DmlGemmSelector.Q4Id] = new SelectorRecord { Chosen = DmlGemmSelector.Own };
-            KernelStore.Save(calibration, dir);
-            Assert.Equal(0, o.DmlExtraDescriptors!(adapter));
-            calibration.Selectors[DmlGemmSelector.DenseId] = new SelectorRecord { Chosen = DmlGemmSelector.DmlNoMeta };
-            KernelStore.Save(calibration, dir);
-            Assert.Equal(DmlGemm.DescriptorCapacity, o.DmlExtraDescriptors!(adapter));
-            // Another adapter and a key forcing own reserve none; kernel=default (own GEMMs and own attention)
-            // creates no DirectML device at all.
-            Assert.Equal(0, o.DmlExtraDescriptors!(adapter with { Driver = "1.2.3.5" }));
-            GpuDeviceOptions defaults = (options with { Tuning = new TuningOptions { KernelDefaults = true } })
-                .DeviceOptions(config);
-            Assert.False(defaults.EnableDirectML);
-            Assert.Null(defaults.DmlExtraDescriptors);
-            Assert.Equal(0, (options with
-            {
-                Tuning = new TuningOptions { Kernels = [new KernelForce(DmlGemmSelector.DenseId, DmlGemmSelector.Own)] },
-            }).DeviceOptions(config).DmlExtraDescriptors!(adapter));
-        }
-        finally
-        {
-            if (Directory.Exists(dir))
-            {
-                Directory.Delete(dir, recursive: true);
-            }
-        }
+            Stamp = "stamp", State = SelectorState.Measured, Chosen = DmlGemmSelector.DmlNoMeta,
+        };
+        KernelPaths chosen = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new TuningOptions(), calibration,
+            s => "stamp", DmlGemmSelector.All).Paths;
+        Assert.True(chosen.UsesDmlGemm);
+        Assert.Equal(attention + DmlGemm.DescriptorCapacity, options.DmlDescriptors(config, chosen));
+        KernelPaths stale = KernelTuning.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf", new TuningOptions(), calibration,
+            s => "newer", DmlGemmSelector.All).Paths;
+        Assert.False(stale.UsesDmlGemm);
+        Assert.Equal(attention, options.DmlDescriptors(config, stale));
+        Assert.Equal(attention + DmlGemm.DescriptorCapacity,
+            options.DmlDescriptors(config, stale with { Q4Gemm = DmlGemmPath.Dml }));
+        // kernel=default (own GEMMs and own attention) creates no DirectML device at all.
+        GpuDeviceOptions defaults = (options with { Tuning = new TuningOptions { KernelDefaults = true } }).DeviceOptions(config);
+        Assert.False(defaults.EnableDirectML);
     }
 
     [Fact]
@@ -375,7 +358,7 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
         using (GpuBuffer y1 = d.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y1"))
         using (GpuBuffer y2 = d.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y2"))
         {
-            var k = new GpuKernels(d, KernelPaths.Defaults(d.Caps) with { Int8Gemm = false });
+            var k = new GpuKernels(d, KernelPaths.Defaults(d.Caps) with { Int8Classes = Int8GemmClass.None });
             // Without DirectML a planar GEMM runs as matvecs over every row.
             k.MatMulQ4Planar(planar, nIn, nOut, xb, m, y1);
             Assert.False(k.LastGemmUsedDml);
@@ -407,7 +390,7 @@ public class DmlGemmGpuTests(GpuFixture gpu, ITestOutputHelper output)
         using (GpuBuffer y2 = CheckData.Buffer<float>(d, y0, "y2"))
         using (GpuBuffer scratch = d.CreateBuffer(32UL << 20, GpuBufferKind.Device, "scratch"))
         {
-            var k = new GpuKernels(d, KernelPaths.Defaults(d.Caps) with { Int8Gemm = false, Q4Gemm = DmlGemmPath.Dml })
+            var k = new GpuKernels(d, KernelPaths.Defaults(d.Caps) with { Int8Classes = Int8GemmClass.None, Q4Gemm = DmlGemmPath.Dml })
             {
                 GemmScratch = scratch,
                 DmlGemm = dml,

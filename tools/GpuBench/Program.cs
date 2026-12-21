@@ -75,10 +75,10 @@ using var gpu = new GpuDevice(new GpuDeviceOptions
     ShaderSourceDirectory = Path.Combine(AppContext.BaseDirectory, "Shaders"),
 });
 // The int8 GEMMs' quantized activations below (BENCH_INT8=0: the fp32 dequant GEMMs).
-var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps) with
-{
-    Int8Gemm = gpu.SupportsInt8Dot && Environment.GetEnvironmentVariable("BENCH_INT8") != "0",
-});
+KernelPaths defaults = KernelPaths.Defaults(gpu.Caps);
+var kernels = new GpuKernels(gpu, Environment.GetEnvironmentVariable("BENCH_INT8") == "0"
+    ? defaults with { Int8Classes = Int8GemmClass.None }
+    : defaults);
 if (Environment.GetEnvironmentVariable("BENCH_MV") is string mv)
 {
     int[] v = mv.Split(',').Select(int.Parse).ToArray();

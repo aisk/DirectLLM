@@ -145,52 +145,41 @@ internal static partial class ModelBuilder
 
         /// <summary>The device options of a GPU build or plan: DirectML (optional, so a machine without it still
         /// runs) unless the own attention kernels are forced (<see cref="MayUseDmlAttention"/>) and no <c>kernel=</c>
-        /// key forces a DirectML GEMM, with descriptors
-        /// for the binding sets of DirectML attention and, where a DirectML GEMM may run (forced, or chosen by the
-        /// adapter's calibration: <see cref="CalibratedDmlGemm"/>), of the DirectML GEMMs (<see cref="Gpu.DmlGemm"/>).</summary>
+        /// key forces a DirectML GEMM, with descriptors for the binding sets of DirectML attention. The DirectML GEMMs'
+        /// are added once the kernel paths resolved (<see cref="DmlDescriptors"/>).</summary>
         public GpuDeviceOptions DeviceOptions(ModelConfig config)
         {
-            bool attention = MayUseDmlAttention;
             bool gemm = Tuning.Kernels.Any(k => k.Selector is Selection.DmlGemmSelector.DenseId or Selection.DmlGemmSelector.Q4Id &&
                                                 k.Candidate != Selection.DmlGemmSelector.Own);
-            int capacity = attention ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity : 4096;
-            // The DirectML GEMMs' descriptors are reserved before the kernel paths resolve (they need the device):
-            // 64K descriptors are 2-4 MiB of VRAM (64 bytes each on the RX 6800), which the expert cache would
-            // otherwise hold, so only where a GEMM may take them. At most the shader-visible heap size every binding
-            // tier allows.
-            int extra = Math.Min(MaxShaderVisibleDescriptors - capacity, Gpu.DmlGemm.DescriptorCapacity);
             return new GpuDeviceOptions
             {
                 AdapterIndex = AdapterIndex,
                 ShaderCacheDirectory = ShaderCacheDirectory,
                 FramesInFlight = Tuning.GpuFrames,
                 FrameSpinMicroseconds = Tuning.GpuFrameSpinMicroseconds,
-                EnableDirectML = attention || gemm,
+                EnableDirectML = MayUseDmlAttention || gemm,
                 DirectMLOptional = true,
-                DmlDescriptorCapacity = capacity + (gemm ? extra : 0),
-                DmlExtraDescriptors = attention && !gemm
-                    ? a => CalibratedDmlGemm(a.Name, a.Id, a.Driver) ? extra : 0
-                    : null,
+                DmlDescriptorCapacity = AttentionDescriptors(config),
             };
         }
 
-        /// <summary>Whether a DirectML GEMM may run on the adapter without a <c>kernel=</c> key forcing it: its
-        /// calibration file (read before the device resolves its kernel paths) chose <c>dml</c> or <c>dml-nometa</c>
-        /// for <c>dml-gemm</c> or <c>dml-gemm-q4</c>, unless <c>kernel=default</c> or a key forces <c>own</c>. Stale
-        /// stamps are not checked: a stale choice reserves descriptors the load may not use, never the reverse.</summary>
-        private bool CalibratedDmlGemm(string adapter, string adapterId, string driver)
+        /// <summary>The DirectML descriptors of a load whose kernel paths resolved to <paramref name="paths"/>
+        /// (<see cref="GpuDevice.ReserveDmlDescriptors"/>, before the plan probes the free VRAM): those of
+        /// <see cref="DeviceOptions"/>, plus the DirectML GEMMs' (<see cref="Gpu.DmlGemm.DescriptorCapacity"/>) where a
+        /// GEMM path chose DirectML. 64K descriptors are 2-4 MiB of VRAM (64 bytes each on the RX 6800), which the
+        /// expert cache would otherwise hold, so only there. At most the shader-visible heap size every binding tier
+        /// allows.</summary>
+        public int DmlDescriptors(ModelConfig config, KernelPaths paths)
         {
-            if (Tuning.KernelDefaults)
-            {
-                return false;
-            }
-            Selection.GpuCalibration? cached = Selection.KernelStore.Read(
-                Selection.KernelStore.KeyFor(adapter, adapterId, driver, DirectMLInfo.Version), CalibrationDirectory);
-            return cached is not null &&
-                   new[] { Selection.DmlGemmSelector.DenseId, Selection.DmlGemmSelector.Q4Id }.Any(id =>
-                       Tuning.Kernels.All(k => k.Selector != id) &&
-                       cached.Selector(id)?.Chosen is { } chosen && chosen != Selection.DmlGemmSelector.Own);
+            int capacity = AttentionDescriptors(config);
+            return paths.UsesDmlGemm
+                ? capacity + Math.Min(MaxShaderVisibleDescriptors - capacity, Gpu.DmlGemm.DescriptorCapacity)
+                : capacity;
         }
+
+        /// <summary>The descriptors DirectML attention's binding sets need where it may run, else the default heap.</summary>
+        private int AttentionDescriptors(ModelConfig config) =>
+            MayUseDmlAttention ? AttentionOptions(config, config.LayerCount, null).DescriptorCapacity : 4096;
 
         /// <summary>Whether the attn-prefill kernel path may choose DirectML attention: unless <c>kernel=default</c> or
         /// a <c>kernel=attn-prefill:own</c> key keeps the own kernels (the choice resolves after the device exists,

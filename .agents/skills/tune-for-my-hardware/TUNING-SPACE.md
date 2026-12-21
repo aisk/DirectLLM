@@ -16,7 +16,7 @@ A tuning PR is **config-level**: it changes which value a piece of hardware gets
 | `dml-attention-min-keys` | 1024, 2048, 4096 | ctx | `attn-prefill` on `dml` (chosen or forced); the 1536 default was fitted on an RX 6800 |
 | `attn-tile` | off | ctx | any GPU: `auto` runs long prefill batches on the tiled kernel |
 | `super-batch` | off, 2048, 8192 | chat prefill, ctx | a MoE model with a VRAM expert cache and every layer on the GPU (`auto` is 4096 there, else off) |
-| `kernel` | `-BDebug kernel=<selector>:<candidate>` for each candidate the calibration did not choose (`dllm calibrate` prints the table; `dllm dev keys` lists the selectors) | chat prefill, ctx, chat decode | any GPU; the calibration already timed these on its own workload, so a win here means its workload misses something on this machine |
+| `kernel` | `-BDebug kernel=<selector>:<candidate>` for each candidate the calibration did not choose (`dllm calibrate` prints the table; `dllm dev keys` lists the selectors; a pattern such as `gemm-*:fp32` forces every selector it matches, here the three int8 GEMM classes at once) | chat prefill, ctx, chat decode | any GPU; the calibration already timed these on its own workload, so a win here means its workload misses something on this machine |
 | `decode-miss` | upload | chat decode | MoE model with a VRAM expert cache; fast PCIe and a slow CPU favour upload |
 | `prefill-miss` | cpu | chat prefill | same |
 | `expert-lru` | layer, global | chat decode | same |

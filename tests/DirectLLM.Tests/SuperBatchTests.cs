@@ -277,7 +277,7 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
             Log = _ => { },
             Tuning = new TuningOptions
             {
-                PrefillBatch = 32, GemmInt8 = false, SuperBatchTokens = superBatch, RouteAhead = routeAhead,
+                PrefillBatch = 32, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = superBatch, RouteAhead = routeAhead,
                 ExpertCopyQueue = copyQueue,
                 ExpertMode = slots > 0 ? ExpertMode.Cache : null, MaxExpertSlots = slots,
                 // A CPU miss in decode quantizes the activations, so the decode step would depend on what the cache
@@ -346,7 +346,7 @@ public class SuperBatchGpuTests(GpuFixture fixture, ITestOutputHelper output)
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
             Tuning = new TuningOptions
             {
-                PrefillBatch = 128, GemmInt8 = false, SuperBatchTokens = 512, RouteAhead = routeAhead,
+                PrefillBatch = 128, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = 512, RouteAhead = routeAhead,
                 ExpertMode = ExpertMode.Cache, ExpertPerLayer = false,
             },
         });
@@ -427,7 +427,7 @@ public class SuperBatchModelTests(GpuFixture fixture, ITestOutputHelper output)
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
             Tuning = new TuningOptions
             {
-                PrefillBatch = Batch, GemmInt8 = false, SuperBatchTokens = SuperBatch,
+                PrefillBatch = Batch, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), SuperBatchTokens = SuperBatch,
                 ExpertMode = cache ? ExpertMode.Cache : null, MaxExpertSlots = slots, ExpertPerLayer = cache ? false : null,
             },
         });

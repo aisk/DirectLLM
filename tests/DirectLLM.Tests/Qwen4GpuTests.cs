@@ -107,7 +107,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         using var large = new LazyEngine(TestModels.Qwen4Wide, new EngineOptions
         {
             Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { },
-            Tuning = new TuningOptions { PrefillBatch = 512, GemmInt8 = false },
+            Tuning = new TuningOptions { PrefillBatch = 512, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") },
         }, fixedVram: true);
         CheckBatchSplit(large.Require());
     }
@@ -115,7 +115,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
     private void CheckBatchSplit(Engine large)
     {
         using Engine small = Engine.Load(TestModels.Qwen4Wide,
-            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64, GemmInt8 = false } });
+            new EngineOptions { Context = 4096, Device = ComputeDevice.Gpu, Log = _ => { }, Tuning = new TuningOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") } });
         int[] tokens = LongTokens(large, Qwen4ModelTests.LongPrompt);
         using Session a = small.CreateSession(), b = large.CreateSession();
         int vocab = large.Config.VocabSize;

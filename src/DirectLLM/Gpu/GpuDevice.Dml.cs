@@ -11,10 +11,17 @@ internal sealed unsafe partial class GpuDevice
     // DirectML.
     private readonly IDMLDevice1? _dml;
     private readonly IDMLCommandRecorder? _dmlRecorder;
-    private readonly ID3D12DescriptorHeap? _dmlHeap;
-    private readonly ID3D12DescriptorHeap[]? _dmlHeaps;
+    private ID3D12DescriptorHeap? _dmlHeap;
+    private ID3D12DescriptorHeap[]? _dmlHeaps;
     private readonly uint _descriptorIncrement;
     private readonly List<(uint Start, uint Count)> _dmlFree = new();
+
+    /// <summary>Descriptors of <see cref="_dmlHeap"/>.</summary>
+    private uint _dmlCapacity;
+
+    /// <summary>Whether a descriptor of <see cref="_dmlHeap"/> was handed out or the heap was set on a command list:
+    /// from then on <see cref="ReserveDmlDescriptors"/> cannot replace it.</summary>
+    private bool _dmlHeapUsed;
 
     public IDMLDevice1 Dml => _dml ?? throw new InvalidOperationException("DirectML was not enabled");
 
@@ -56,13 +63,10 @@ internal sealed unsafe partial class GpuDevice
                 dml = DML.DMLCreateDevice<IDMLDevice1>(_device, CreateDeviceFlags.None);
             }
             recorder = dml.CreateCommandRecorder();
-            int capacity = options.DmlDescriptorCapacity +
-                           (options.DmlExtraDescriptors?.Invoke((AdapterName, AdapterId, DriverVersion)) ?? 0);
-            heap = _device.CreateDescriptorHeap(new DescriptorHeapDescription(
-                DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView,
-                (uint)capacity, DescriptorHeapFlags.ShaderVisible));
+            heap = CreateDmlHeap((uint)options.DmlDescriptorCapacity);
             heaps = [heap];
-            _dmlFree.Add((0, (uint)capacity));
+            _dmlCapacity = (uint)options.DmlDescriptorCapacity;
+            _dmlFree.Add((0, _dmlCapacity));
         }
         catch (Exception e) when (options.DirectMLOptional && e is SharpGenException or DllNotFoundException
                                       or EntryPointNotFoundException or BadImageFormatException)
@@ -124,6 +128,42 @@ internal sealed unsafe partial class GpuDevice
 
     // -------------------------------------------------------------- DirectML
 
+    private ID3D12DescriptorHeap CreateDmlHeap(uint capacity) => _device.CreateDescriptorHeap(new DescriptorHeapDescription(
+        DescriptorHeapType.ConstantBufferViewShaderResourceViewUnorderedAccessView, capacity,
+        DescriptorHeapFlags.ShaderVisible));
+
+    /// <summary>Descriptors of the shared DirectML descriptor heap (0 without DirectML).</summary>
+    public int DmlDescriptorCapacity => (int)_dmlCapacity;
+
+    /// <summary>Grows the shared DirectML descriptor heap to at least <paramref name="capacity"/> descriptors, for what
+    /// is decided after the device exists (the DirectML GEMMs, once the kernel paths resolved): the heap is replaced
+    /// while none of its descriptors was handed out yet. Returns whether it holds that many now: false without
+    /// DirectML, or when the heap is in use already (a DirectML GEMM then releases and rebuilds shapes beyond it).</summary>
+    public bool ReserveDmlDescriptors(int capacity)
+    {
+        ThrowIfLost();
+        if (_dmlHeap is null)
+        {
+            return false;
+        }
+        if (capacity <= _dmlCapacity)
+        {
+            return true;
+        }
+        if (_dmlHeapUsed)
+        {
+            return false;
+        }
+        ID3D12DescriptorHeap heap = CreateDmlHeap((uint)capacity);
+        _dmlHeap.Dispose();
+        _dmlHeap = heap;
+        _dmlHeaps = [heap];
+        _dmlCapacity = (uint)capacity;
+        _dmlFree.Clear();
+        _dmlFree.Add((0, _dmlCapacity));
+        return true;
+    }
+
     /// <summary>Reserve <paramref name="count"/> descriptors in the shared
     /// DirectML descriptor heap (first fit). Return them with
     /// <see cref="FreeDmlDescriptors"/>.</summary>
@@ -134,6 +174,7 @@ internal sealed unsafe partial class GpuDevice
         {
             throw new InvalidOperationException("DirectML was not enabled");
         }
+        _dmlHeapUsed = true;
         for (int i = 0; i < _dmlFree.Count; i++)
         {
             (uint start, uint free) = _dmlFree[i];
@@ -196,6 +237,7 @@ internal sealed unsafe partial class GpuDevice
             Require(buffer, ResourceStates.UnorderedAccess);
         }
         FlushBarriers();
+        _dmlHeapUsed = true;
         _list.SetDescriptorHeaps(1, _dmlHeaps!);
         _dmlRecorder!.RecordDispatch(_list, dispatchable, bindings);
         _recorded = true;
@@ -212,6 +254,7 @@ internal sealed unsafe partial class GpuDevice
     internal ulong ExecuteDmlIsolated(IDMLDispatchable dispatchable, IDMLBindingTable bindings, string what) =>
         ExecuteIsolated(list =>
         {
+            _dmlHeapUsed = true;
             list.SetDescriptorHeaps(1, _dmlHeaps!);
             _dmlRecorder!.RecordDispatch(list, dispatchable, bindings);
         }, what);

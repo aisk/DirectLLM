@@ -16,14 +16,10 @@ internal sealed record KernelPaths
     /// device runs (<see cref="WaveReductions.Unsupported"/>).</summary>
     public WaveReduction WaveReduction { get; init; }
 
-    /// <summary>Whether the prefill GEMMs of the <see cref="GpuKernels.SupportsInt8Gemm"/> types may run on int8 dot
-    /// products at all (needs shader model 6.4; the debug key <c>gemm-int8=off</c> clears it). Which classes do is
-    /// <see cref="Int8Classes"/>.</summary>
-    public bool Int8Gemm { get; init; }
-
-    /// <summary>The weight classes whose GEMMs take the int8 path while <see cref="Int8Gemm"/> is on (selectors
-    /// <c>gemm-q4k</c>, <c>gemm-q6k</c>, <c>gemm-q8</c>).</summary>
-    public Int8GemmClass Int8Classes { get; init; } = Int8GemmClass.All;
+    /// <summary>The weight classes whose prefill GEMMs (of the <see cref="GpuKernels.SupportsInt8Gemm"/> types) run on
+    /// int8 dot products (selectors <c>gemm-q4k</c>, <c>gemm-q6k</c>, <c>gemm-q8</c>; <c>kernel=gemm-*:fp32</c> clears
+    /// every class). Any class needs shader model 6.4.</summary>
+    public Int8GemmClass Int8Classes { get; init; }
 
     /// <summary>The prefill GEMMs of F16 and F32 weights (selector <c>dml-gemm</c>); DirectML only where the kernels
     /// have a <see cref="GpuKernels.DmlGemm"/>.</summary>
@@ -88,7 +84,7 @@ internal sealed record KernelPaths
     public static KernelPaths Defaults(DeviceCaps caps) => new()
     {
         WaveReduction = WaveReductions.Prior(caps),
-        Int8Gemm = caps.ShaderModel >= Vortice.Direct3D12.ShaderModel.Model6_4,
+        Int8Classes = caps.ShaderModel >= Vortice.Direct3D12.ShaderModel.Model6_4 ? Int8GemmClass.All : Int8GemmClass.None,
         AttnTileVariant = AttnTileConfig.SupportsDot2(caps) ? AttnTileVariant.Dot2 : AttnTileVariant.Fp32,
     };
 }

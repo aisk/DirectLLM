@@ -22,7 +22,7 @@ public abstract class SessionModelFixture : IDisposable
     /// <param name="gpuDecodeMisses">Expert cache misses in decode run on the GPU (uploaded) instead of the CPU: a
     /// CPU miss quantizes the activations, so with the default the logits of a decode step depend on what the cache
     /// held, and two sessions can only be compared bit for bit when every expert runs on the GPU.</param>
-    /// <param name="fp32Gemm">Prefill GEMMs on fp32 activations (<see cref="TuningOptions.GemmInt8"/> off): the int8
+    /// <param name="fp32Gemm">Prefill GEMMs on fp32 activations (<c>kernel=gemm-*:fp32</c>): the int8
     /// GEMMs quantize a batch's activations where decode's matvecs do not, and a rounding step that flips with the
     /// order of a sum moves single logits by up to about 0.25 on the tiny models, far past tolerances meant for the
     /// order of summation.</param>
@@ -55,7 +55,7 @@ public abstract class SessionModelFixture : IDisposable
                 Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = SpeculativeOptions.MaxDepth },
                 Log = _ => { },
                 Tuning = new TuningOptions { DecodeMissPolicy = gpuDecodeMisses ? Gpu.ExpertMissPolicy.Upload : Gpu.ExpertMissPolicy.Cpu, PrefillBatch = batch,
-                    GemmInt8 = !fp32Gemm, SuperBatchTokens = superBatch },
+                    Kernels = fp32Gemm ? Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") : [], SuperBatchTokens = superBatch },
             });
     }
 
