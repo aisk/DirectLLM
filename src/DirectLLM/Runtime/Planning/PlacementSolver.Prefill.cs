@@ -31,7 +31,8 @@ internal static partial class PlacementSolver
     /// <summary>The attention kernel a prefill batch of <paramref name="n"/> tokens over <paramref name="keys"/> keys
     /// runs on <paramref name="paths"/>, a load's of the plan (<see cref="PlacementPlan.WithAttention"/>), by the
     /// rule the GPU kernels follow (<see cref="PrefillAttention.KernelFor"/>); a QSA layer past its dense window runs
-    /// the sparse kernel (its indexer's scores over the pooled keys count with it).</summary>
+    /// the sparse kernel (its indexer, which scores the pooled keys, is priced apart at
+    /// <see cref="PrefillConstants.IndexerShare"/>).</summary>
     internal static PrefillAttentionKernel AttentionKernelOf(ModelConfig c, KernelPaths paths, int n, int keys,
         bool sparse) =>
         sparse ? PrefillAttentionKernel.Sparse
@@ -127,12 +128,13 @@ internal static partial class PlacementSolver
             }
             bool sparse = c.Qwen4 is { } q && q.IsQsa(layer) && mid > q.SparseFrom;
             PrefillAttentionKernel kernel = AttentionKernelOf(c, paths, n, p0 + n, sparse);
-            double flops = n * qFlopsPerKey * keys;
+            double flops = n * qFlopsPerKey * keys, indexer = 0;
             if (sparse)
             {
-                // The indexer scores every pool of keys before the selection.
+                // The indexer scores every pool of keys before the selection, at its own kernels' rate.
                 Qwen4Config qsa = c.Qwen4!;
-                flops += n * 2.0 * qsa.IndexerHeads * qsa.IndexerDim * mid / qsa.CompressRatios[layer];
+                indexer = n * 2.0 * qsa.IndexerHeads * qsa.IndexerDim * mid / qsa.CompressRatios[layer] /
+                          (calibrated * k.IndexerShare);
             }
             // DirectML runs only where the attn-prefill kernel path measured it faster than the own kernels (or a
             // kernel= key forces it), so it is priced at the share of the own kernel it replaces.
@@ -140,7 +142,8 @@ internal static partial class PlacementSolver
             {
                 kernel = PrefillAttention.OwnKernelFor(c.HeadCount, c.HeadCountKv, c.HeadDim, n, p0 + n, paths.TiledAttention);
             }
-            return flops / (calibrated * k.AttentionShare(kernel, c.HeadDim, c.HeadCount / Math.Max(1, c.HeadCountKv)));
+            return flops / (calibrated * k.AttentionShare(kernel, c.HeadDim, c.HeadCount / Math.Max(1, c.HeadCountKv))) +
+                   indexer;
         }
 
         // One GPU layer's compute for a batch (its uploads come per group).
@@ -314,6 +317,11 @@ internal sealed record PrefillConstants
     /// token like the grouped kernel).</summary>
     public required double SparseShare { get; init; }
 
+    /// <summary>Share of the GPU indexer's pool scores and selection on Qwen4's QSA layers past the dense window
+    /// (2 x heads x dim FLOPs per pool a token sees): 1.64x the sparse attention's rate in a profiled 64K-128K
+    /// segment of Qwen4-35B-A3B (qsa_score 1.96 s and qsa_select 0.46 s against 5.3 s of attention, 2026-12-22).</summary>
+    public required double IndexerShare { get; init; }
+
     /// <summary>Share of the CPU's prefill rate its sparse attention reaches on Qwen4's QSA layers (the selected keys
     /// are gathered per token and head): the MTP head on the CPU, 0.9-1.07 ms a token at 16K-64K (Ryzen 7 5700X),
     /// and its 127K runs.</summary>
@@ -369,6 +377,7 @@ internal sealed record PrefillConstants
         GroupedShare8 = 0.49,
         PerHeadShare = 0.08,
         SparseShare = 0.25,
+        IndexerShare = 0.4,
         CpuSparseShare = 0.07,
         MissShare = 0.57,
         RecurrentFlopsPerState = 120,

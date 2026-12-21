@@ -42,7 +42,8 @@ internal sealed partial class GpuKernels
         KernelId.QsaStore => _gpu.GetKernel("qsa_store.hlsl", Defines(("D", k.A))),
         KernelId.QsaPool => _gpu.GetKernel("qsa_pool.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
         KernelId.QsaQuery => _gpu.GetKernel("qsa_query.hlsl", Defines(("D", k.A), ("ROPE", k.B))),
-        KernelId.QsaScore => _gpu.GetKernel("qsa_score.hlsl", Defines(("D", k.A), ("H", k.B))),
+        KernelId.QsaScore => _gpu.GetKernel("qsa_score.hlsl", Defines(("D", k.A), ("H", k.B), ("TT", k.C),
+            ("PT", k.D))),
         KernelId.QsaSelect => _gpu.GetKernel("qsa_select.hlsl"),
         KernelId.PleGate => _gpu.GetKernel("ple_gate.hlsl"),
         KernelId.PleConv => _gpu.GetKernel("ple_conv.hlsl", Defines(("K", k.A), ("DIL", k.B), ("ROUND", k.C))),
@@ -304,10 +305,31 @@ internal sealed partial class GpuKernels
         q.Require((ulong)n * (ulong)heads * (ulong)d * 4, "qsa_score Q");
         pooled.Require((ulong)maxVisible * (ulong)d * 2, "qsa_score POOLED");
         s.Require((ulong)n * (ulong)stride * 4, "qsa_score S");
+        (int tt, int pt) = QsaScoreTile(n, heads);
+        int pools = 64 * pt;
         using GpuDevice.TimingScope region = Region("qsa_score");
-        _gpu.Dispatch(Kernel(KernelId.QsaScore, d, heads), (uint)((maxVisible + 63) / 64), (uint)n, 1,
-            [(uint)pos0, (uint)ratio, (uint)stride, Bits(scale)], [q, pooled], [s]);
+        _gpu.Dispatch(Kernel(KernelId.QsaScore, d, heads, tt, pt), (uint)((maxVisible + pools - 1) / pools),
+            (uint)((n + tt - 1) / tt), 1, [(uint)pos0, (uint)ratio, (uint)stride, Bits(scale), (uint)n], [q, pooled],
+            [s]);
     }
+
+    /// <summary>Tokens per group and pools per thread of qsa_score.hlsl: each pooled key a thread loads serves TT
+    /// tokens, and a thread keeps PT x TT x heads dot products (at most 128) in registers. A batch of fewer tokens
+    /// than a tile (decode) scores a token per group. 4 x 2 at Qwen4's 4 heads of 128: 2.8 ms for 1024 tokens over
+    /// 25K pools on the RX 6800 (9.4 TFLOP/s), against 7.0 ms a token and a pool per thread (8.9 ms with the queries
+    /// in groupshared memory); 8 x 2 and 8 x 3 3.2 ms, 8 x 4 3.4 ms, 8 x 1 4.3 ms, 4 x 4 5.2 ms.</summary>
+    internal (int Tokens, int Pools) QsaScoreTile(int n, int heads)
+    {
+        int tt = Math.Clamp(QsaScoreTokens, 1, Math.Max(1, 32 / heads));
+        int pt = Math.Clamp(QsaScorePools, 1, Math.Max(1, 128 / (tt * heads)));
+        return n < tt ? (1, 1) : (tt, pt);
+    }
+
+    /// <summary>Requested tokens per group of qsa_score.hlsl (tests try other tiles).</summary>
+    internal int QsaScoreTokens { get; set; } = 4;
+
+    /// <summary>Requested pools per thread of qsa_score.hlsl.</summary>
+    internal int QsaScorePools { get; set; } = 2;
 
     /// <summary>Cells per token of a QSA selection: <paramref name="top"/> pools of <paramref name="ratio"/> plus the
     /// incomplete pool (at most ratio - 1 cells).</summary>

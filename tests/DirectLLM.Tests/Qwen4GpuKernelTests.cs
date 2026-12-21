@@ -11,7 +11,8 @@ namespace DirectLLM.Tests;
 
 /// <summary>The Qwen4 GPU kernels on small random shapes against the double-precision references in
 /// <see cref="Qwen4Reference"/>: every dispatch of the hyper-connection mixer and combine, the QSA indexer (raw keys,
-/// pools, queries, scores), the selection (top pools with ties, the dense range, the incomplete pool, the batch split),
+/// pools, queries, scores, bit for bit the same in every score tile), the selection (top pools with ties, the dense
+/// range, the incomplete pool, the cutoff's bin listed or not, past 32768 pools, the batch split),
 /// sparse attention over the selected cells (the 2050/2051 boundary of Qwen4-35B-A3B, ties, fewer than top pools,
 /// token slices), the PLE gate and the dilated conv with its history over several batches, and the sigmoid-gated norm
 /// of the Gated DeltaNet output. Tolerances are relative to the largest reference value and follow from fp32
@@ -364,6 +365,37 @@ public abstract unsafe class Qwen4KernelChecks(DeviceFixture fixture, ITestOutpu
         Assert.True(scoreErr < 1e-5, $"scores: {scoreErr:E2}");
     }
 
+    /// <summary>qsa_score.hlsl's token tiles give every score bit for bit what one token per group gives (also with a
+    /// tile's last tokens missing), so the selection does not depend on the tile shape or on how a prompt is split
+    /// into batches.</summary>
+    [SkippableTheory]
+    [InlineData(3000, 37, 4, 128)]
+    [InlineData(5, 70, 8, 64)]
+    [InlineData(200, 9, 1, 512)]
+    public void ScoresDoNotDependOnTheTile(int pos0, int n, int heads, int dim)
+    {
+        GpuDevice gpu = fixture.Require();
+        var rng = new Random(pos0 + n);
+        const int ratio = 4;
+        int pools = (pos0 + n) / ratio, stride = pools + 1;
+        ushort[] pooled = Floats(pools * dim, rng, 1f).Select(x => BitConverter.HalfToUInt16Bits((Half)x)).ToArray();
+        float[] q = Floats(n * heads * dim, rng, 1f);
+        using GpuBuffer pb = Buffer<ushort>(gpu, pooled, "pooled");
+        using GpuBuffer qb = Buffer<float>(gpu, q, "q");
+        uint[]? want = null;
+        foreach ((int tt, int pt) in new[] { (1, 1), (4, 2), (8, 2), (8, 4), (2, 3) })
+        {
+            var kernels = new GpuKernels(gpu) { QsaScoreTokens = tt, QsaScorePools = pt };
+            using GpuBuffer sb = Buffer<float>(gpu, new float[n * stride], "s");
+            kernels.QsaScore(qb, pb, sb, n, pos0, ratio, heads, dim, stride, 1.0f / MathF.Sqrt(dim));
+            gpu.Flush();
+            uint[] got = gpu.Readback<uint>(sb, n * stride);
+            output.WriteLine($"tile {kernels.QsaScoreTile(n, heads)}");
+            want ??= got;
+            Assert.Equal(want, got);
+        }
+    }
+
     // ------------------------------------------------------------ QSA selection
 
     /// <summary>Scores [n][stride] for tokens from <paramref name="pos0"/>: few distinct values (many ties) or
@@ -406,6 +438,10 @@ public abstract unsafe class Qwen4KernelChecks(DeviceFixture fixture, ITestOutpu
         { 512, 4, 2040, true },   // Qwen4-35B-A3B: dense to 2050, sparse after
         { 512, 4, 4000, false },
         { 512, 4, 9000, true },
+        { 512, 4, 60000, false }, // the cutoff's bin listed in groupshared memory
+        { 512, 4, 60000, true },  // too many in the cutoff's bin: the radix passes read every score
+        { 512, 4, 140000, false }, // past 32768 pools: two bitmap segments
+        { 64, 4, 140000, true },  // tied pools kept in both segments
         { 3, 2, 0, true },
     };
 
