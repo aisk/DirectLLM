@@ -29,7 +29,8 @@ internal enum PrefillAttentionKernel
     DirectML,
 
     /// <summary>Qwen4's QSA layers past their dense window: the selected keys of each token (the planner's estimate;
-    /// those layers call <see cref="GpuKernels.TiledSparseAttention"/> themselves).</summary>
+    /// those layers call <see cref="GpuKernels.SparseAttention"/> themselves, which runs attn_group.hlsl SPARSE, or
+    /// attn.hlsl SPARSE where the grouped kernel does not cover the shape).</summary>
     Sparse,
 }
 
