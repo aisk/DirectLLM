@@ -122,7 +122,7 @@ internal sealed record TuningOptions
     public bool KernelDefaults { get; init; }
 
     /// <summary>What the first-use calibration of a host's load measures (debug key <c>calibration</c>).</summary>
-    public Selection.CalibrationMode Calibration { get; init; } = Selection.CalibrationMode.Auto;
+    public CalibrationMode Calibration { get; init; } = CalibrationMode.Auto;
 
     /// <summary>Wall-clock seconds the first-use calibration's variant stage may take per load (debug key
     /// <c>calibration-budget</c>; 0 skips the stage). Selectors that do not fit stay pending for the next load.</summary>

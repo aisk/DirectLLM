@@ -83,7 +83,7 @@ src/DirectLLM/                 the engine (classlib)
                                    CpuVisionEncoder (Qwen3-VL ViT + merger, on the model's CPU pool through
                                    VisionParallel), GpuVisionEncoder (the same on D3D12)
   Runtime/    DirectLLM.Runtime    Engine (+ Engine.Memory: rebuilds; Engine.Vision; Engine.HotExperts),
-                                   EngineBackground (idle work), EngineOptions, TuningOptions,
+                                   EngineBackground (idle work), EngineOptions, TuningOptions, CalibrationMode,
                                    DebugKeys, ContextSize, LoadProgress, EngineEvent, ModelBuilder (+ .Options, .Plan),
                                    Session, ReplyTracker, SpeculativeDecoder, SpeculationController, MtpSpeculator,
                                    SpeculativeOptions, Sampler, ReasoningEffort, EngineGate, CachePaths (the cache

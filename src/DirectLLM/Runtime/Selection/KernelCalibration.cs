@@ -4,22 +4,6 @@ using DirectLLM.Gpu;
 
 namespace DirectLLM.Runtime.Selection;
 
-/// <summary>What a calibration measures (debug key <c>calibration</c>).</summary>
-internal enum CalibrationMode
-{
-    /// <summary>Stage 1 (cost model, the safe and prior candidates' checks), then stage 2 within the budget.</summary>
-    Auto,
-
-    /// <summary>Nothing at load (cached results are still used).</summary>
-    Off,
-
-    /// <summary>Stage 1 only.</summary>
-    Quick,
-
-    /// <summary>Both stages, stage 2 without a budget.</summary>
-    Full,
-}
-
 /// <summary>The kernel-path calibration of one adapter (docs/design.md, "Kernel paths"), after the cost model:
 /// <list type="number">
 /// <item>Stage 1 (blocking): every selector's safe candidate, then its prior, runs its known-answer check. A safe
