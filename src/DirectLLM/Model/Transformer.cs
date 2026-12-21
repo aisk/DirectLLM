@@ -43,7 +43,11 @@ internal sealed class Transformer : IDisposable
         MaxBatch = Math.Max(1, maxBatch);
         _hidden = new HiddenState(MaxBatch, config.HiddenWidth);
         _owned = owned;
+        _cpuPool = owned.OfType<Cpu.CpuBackend>().FirstOrDefault()?.Pool;
     }
+
+    // The CPU backend's workers: a forward pass binds its thread to the core they leave free (CpuThreadPool.PinCaller).
+    private readonly Cpu.CpuThreadPool? _cpuPool;
 
     /// <summary>Debug hook: called with llama.cpp-style names ("ffn_inp-N" after attention, "l_out-N" after the FFN)
     /// and the hidden state of the current batch.</summary>
@@ -139,6 +143,7 @@ internal sealed class Transformer : IDisposable
             throw new ArgumentException("Logits buffer too small", nameof(logits));
         }
         int done = 0;
+        using Cpu.CpuThreadPool.CallerPin pin = _cpuPool?.PinCaller() ?? default;
         try
         {
             while (done < tokens.Length)

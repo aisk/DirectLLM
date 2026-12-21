@@ -41,6 +41,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Expert copies on a copy queue, with route-ahead](#expert-copies-on-a-copy-queue-with-route-ahead)
 - [Hot-expert preload after a load](#hot-expert-preload-after-a-load)
 - [Frames in flight: 8](#frames-in-flight-8)
+- [CPU workers bound to their cores (CPU-only models)](#cpu-workers-bound-to-their-cores-cpu-only-models)
 - [The app's tools: a chat bot, not an agent](#the-apps-tools-a-chat-bot-not-an-agent)
 - [Prior art from strata and ds4](#prior-art-from-strata-and-ds4)
 
@@ -705,6 +706,15 @@ Pre-staging missed its gate (+15% over super-batches): with 32 staging buffers i
 Every difference is within the runs' spread (at most 1.8%), prefill likewise. Today's decode does not need more than 3 frames on this card; 8 stays as a margin that costs nothing measurable.
 
 **What would change it.** A card or driver whose submissions queue deeper, or decode with more submits per token.
+
+## CPU workers bound to their cores (CPU-only models)
+**Decision (2026-12-22).** A CPU-only model's worker pool binds worker i to the logical processors of physical core i (both SMT siblings) and, for each forward pass, the calling thread (worker 0) to core 0, when the pool has no more workers than performance cores (`CpuThreadPool`, debug key `cpu-pin`). A GPU build's pool stays with the scheduler.
+
+**Why.** The default pool is one worker per physical core, and prefill's matmuls keep every worker busy: when Windows puts two of them on the siblings of one core, every job waits for that core. On the dev machine it did so often enough that Qwen3-30B-A3B's CPU prefill fell from 40.7 tok/s (2026-12-12) to 31.9 with the same code (master dfdd8a1, the commit of the 2026-12-12 table, measured 31.9 on 2026-12-22 with every operator of `profile=cpu` as slow as today's master): the machine's scheduling changed, not the engine. Decode, bound by memory bandwidth, did not move.
+
+**Evidence** (Qwen3-30B-A3B Q4_K_M, `--device cpu`, 8 threads, the bench prompt, Ryzen 7 5700X, 2026-12-22). `bench.ps1 -Runs 3 -Tokens 256`, `cpu-pin=off` against on: prefill 31.9 → 41.5, decode 14.0 → 14.1. Single runs of the variants (128 tokens): each worker bound to one logical processor 36 (decode 13.2-13.6), to its whole core with the caller left to the scheduler 39-40, whole cores with the caller on core 0 42.6 (decode 14.1, the choice), every worker a pool thread and the caller only waiting 40.5-40.9 (decode 13.9-14.0); ideal processors (`SetThreadIdealProcessorEx`) changed nothing, and a process affinity of one logical processor per core prefilled 35.7 but decoded 1.7 tok/s, the other threads then sharing the workers' processors. 16 threads prefilled 14.8. Qwen3-8B (dense, 128 tokens) prefilled 25.1 unpinned and 31.8 pinned (29 on 2026-12-12), decode 6.6 and 6.5. With the GPU (`hog-vram=8G` and `12G`: the CPU computes the expert misses, or every expert, in decode) pinning prefilled 3-8% slower and decoded at the same speed, so GPU builds do not pin. The calibration's CPU prefill rate is still measured unpinned.
+
+**What would change it.** A CPU whose scheduler already spreads the workers (pinning then neither costs nor gains), a machine busy with other work (a bound worker cannot leave a busy core; it keeps both siblings for that reason), a hybrid CPU (the P-cores are bound; untested), or a GPU build whose pinned CPU work measures faster.
 
 ## The app's tools: a chat bot, not an agent
 **Decision (2026-12-12).** The desktop app is a chat bot and a demonstration of the engine, not an agent. It has three built-in tools, `get_current_time`, `calculate` (its own parser) and `fetch_url`, run without approval, at most 5 tool rounds per message, a repeated call not run again, each result cut to an eighth of the context (at most 4,096 tokens), switchable in Settings ([app.md](app.md#tools)). There is no MCP client, no file access, no code execution and no approval UI; `dllm run` and `dllm serve` run no tools. Agents and editors that want other tools connect to `dllm serve`, which passes tools through to the model.

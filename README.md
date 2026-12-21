@@ -81,7 +81,7 @@ These figures come from an RX 6800 16 GB, a Ryzen 7 5700X, 32 GB of RAM and a SA
 | Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
 | Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
 | Qwen3-30B-A3B on a simulated 4 GB card (`--debug hog-vram=12G`) | ~310 | ~23 |
-| Qwen3-30B-A3B, CPU only | ~31 | ~14 |
+| Qwen3-30B-A3B, CPU only | ~41 | ~14 |
 
 Measured on 2026-12-22, except Qwen2.5, Llama and Granite (2026-12-12). Speculation applies to the models whose GGUF keeps the MTP layer (here Qwen3.5-0.8B and Qwen4); the Qwen3.5-9B file measured does not have it.
 

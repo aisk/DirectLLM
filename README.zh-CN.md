@@ -81,7 +81,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 | Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
 | Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
 | Qwen3-30B-A3B，模拟 4 GB 显存（`--debug hog-vram=12G`） | ~310 | ~23 |
-| Qwen3-30B-A3B，纯 CPU | ~31 | ~14 |
+| Qwen3-30B-A3B，纯 CPU | ~41 | ~14 |
 
 测于 2026-12-22，Qwen2.5、Llama 和 Granite 除外（2026-12-12）。投机解码只对保留了 MTP 层的 GGUF 生效（这里是 Qwen3.5-0.8B 和 Qwen4）；测试用的 Qwen3.5-9B 文件没有这一层。
 

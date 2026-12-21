@@ -320,7 +320,9 @@ internal static partial class ModelBuilder
                 _gpu.Kernels.DmlAttention = _createDml();
             }
             log($"GPU: prefill attention: {placement.DmlAttentionText}");
-            _cpu = new CpuBackend(config, options.Threads, po.Cpu, po.Attention) { Lora = options.Lora };
+            // The pool of a GPU build runs beside the GPU's own threads: pinning it measured slower prefill and no faster
+            // decode (CpuTuning.PinCores).
+            _cpu = new CpuBackend(config, options.Threads, po.Cpu with { PinCores = false }, po.Attention) { Lora = options.Lora };
         }
 
         /// <summary>A reader of the model's files for direct weight buffers (<see cref="GpuBackend.WeightReader"/>), or

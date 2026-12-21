@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 
 namespace DirectLLM.Cpu;
@@ -12,7 +13,13 @@ namespace DirectLLM.Cpu;
 /// Idle prefetch: <see cref="QueuePrefetch"/> lists memory (weights a later step reads) that idle threads pull into
 /// the CPU caches in small chunks while they wait: workers between jobs, and the caller while it waits for the
 /// workers. Decode is bound by DRAM bandwidth, which is otherwise unused at the end of each job (workers that are
-/// done wait for the last one) and during work that reads little memory.</summary>
+/// done wait for the last one) and during work that reads little memory.
+///
+/// Core pinning (<see cref="PinsCores"/>): with no more workers than physical performance cores, worker i is bound to
+/// the logical processors of core i (both SMT siblings), and <see cref="PinCaller"/> binds the caller, worker 0, to
+/// core 0 for a forward pass (a smaller pool takes its turn of cores, see <see cref="Rotated"/>). Left to the
+/// scheduler, two workers often shared a core: Qwen3-30B-A3B's CPU-only prefill ran at 32 tok/s on the Ryzen 7 5700X
+/// instead of 41.5 pinned, decode the same. Only CPU-only models pin (<see cref="CpuTuning.PinCores"/>).</summary>
 internal sealed unsafe class CpuThreadPool : IDisposable
 {
     /// <summary>A job: (worker index, worker count).</summary>
@@ -45,11 +52,13 @@ internal sealed unsafe class CpuThreadPool : IDisposable
     private int[] _pfLen = new int[256];
     private int _pfCount, _pfNext;
 
-    public CpuThreadPool(int threads)
+    /// <param name="pinCores">Bind the workers to physical cores (<see cref="PinsCores"/>) when there are enough.</param>
+    public CpuThreadPool(int threads, bool pinCores = false)
     {
         _forJob = ForWorker;
         _forDynamicJob = ForDynamicWorker;
         Threads = Math.Max(1, threads);
+        _cores = pinCores && Threads > 1 && Threads <= Cores.Count ? Rotated(Threads) : null;
         _threads = new Thread[Threads - 1];
         for (int i = 0; i < _threads.Length; i++)
         {
@@ -302,8 +311,86 @@ internal sealed unsafe class CpuThreadPool : IDisposable
         return ((int)s, (int)e);
     }
 
+    /// <summary>The physical performance cores (<see cref="CpuTopology.Cores"/>).</summary>
+    private static readonly IReadOnlyList<CpuTopology.Core> Cores = CpuTopology.Cores();
+
+    // The cores the workers are bound to (worker i to core i), null when the pool does not pin.
+    private readonly IReadOnlyList<CpuTopology.Core>? _cores;
+
+    // Where the next pinning pool starts in Cores: pools smaller than the machine take turns over the cores instead of
+    // all binding to the first ones (two models loaded at once, the tests' small pools).
+    private static int _nextCore;
+
+    /// <summary><paramref name="count"/> cores of <see cref="Cores"/> from the next pool's turn on.</summary>
+    private static CpuTopology.Core[] Rotated(int count)
+    {
+        int start = (int)((uint)(Interlocked.Add(ref _nextCore, count) - count) % (uint)Cores.Count);
+        var cores = new CpuTopology.Core[count];
+        for (int i = 0; i < count; i++)
+        {
+            cores[i] = Cores[(start + i) % Cores.Count];
+        }
+        return cores;
+    }
+
+    /// <summary>Whether the workers are bound to physical cores: asked for, more than one worker and no more workers
+    /// than physical performance cores (otherwise the scheduler places them).</summary>
+    public bool PinsCores => _cores is not null;
+
+    /// <summary>Binds the calling thread to the pool's first core, worker 0's, which no pool thread takes, until the
+    /// scope is disposed, which restores its previous affinity. For a forward pass (<see cref="Model.Transformer"/>):
+    /// two system calls per pass, not per job. A no-op when the pool does not pin or the call fails.</summary>
+    public CallerPin PinCaller()
+    {
+        if (_cores is null || !OperatingSystem.IsWindows())
+        {
+            return default;
+        }
+        GroupAffinity previous;
+        GroupAffinity core = Affinity(_cores[0]);
+        return SetThreadGroupAffinity(GetCurrentThread(), &core, &previous) != 0 ? new CallerPin(previous) : default;
+    }
+
+    /// <summary>The scope of <see cref="PinCaller"/>.</summary>
+    public readonly struct CallerPin(GroupAffinity previous) : IDisposable
+    {
+        private readonly GroupAffinity _previous = previous;
+
+        public void Dispose()
+        {
+            if (_previous.Mask != 0)
+            {
+                GroupAffinity p = _previous;
+                SetThreadGroupAffinity(GetCurrentThread(), &p, null);
+            }
+        }
+    }
+
+    private static GroupAffinity Affinity(CpuTopology.Core core) => new() { Mask = core.Mask, Group = core.Group };
+
+    /// <summary>GROUP_AFFINITY.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct GroupAffinity
+    {
+        public ulong Mask;
+        public ushort Group;
+        private readonly ushort _r0, _r1, _r2;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern nint GetCurrentThread();
+
+    [DllImport("kernel32.dll")]
+    private static extern int SetThreadGroupAffinity(nint thread, GroupAffinity* affinity, GroupAffinity* previous);
+
     private void WorkerLoop(int index)
     {
+        if (_cores is not null && OperatingSystem.IsWindows())
+        {
+            // Failure (a process affinity that excludes the core) leaves the worker to the scheduler.
+            GroupAffinity core = Affinity(_cores[index]);
+            SetThreadGroupAffinity(GetCurrentThread(), &core, null);
+        }
         int seen = 0;
         while (true)
         {

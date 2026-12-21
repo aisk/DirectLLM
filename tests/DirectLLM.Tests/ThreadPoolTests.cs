@@ -206,6 +206,84 @@ public class ThreadPoolTests
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     private static extern uint GetActiveProcessorCount(ushort group);
 
+    [Fact]
+    public void CoresCoverDistinctProcessors()
+    {
+        IReadOnlyList<CpuTopology.Core> cores = CpuTopology.Cores();
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(CpuTopology.PerformanceCoreCount(), cores.Count);
+        }
+        Assert.All(cores, c => Assert.NotEqual(0UL, c.Mask));
+        Assert.Equal(cores.Count, cores.Distinct().Count());
+        // No logical processor belongs to two cores.
+        foreach (IGrouping<ushort, CpuTopology.Core> group in cores.GroupBy(c => c.Group))
+        {
+            ulong seen = 0;
+            foreach (CpuTopology.Core c in group)
+            {
+                Assert.Equal(0UL, seen & c.Mask);
+                seen |= c.Mask;
+            }
+        }
+    }
+
+    /// <summary>A pinning pool computes like any other, and its caller scope binds the thread to the pool's first core
+    /// and gives it its affinity back.</summary>
+    [Fact]
+    public unsafe void PinnedPoolRunsAndRestoresTheCaller()
+    {
+        int threads = Math.Min(2, CpuTopology.Cores().Count);
+        using var pool = new CpuThreadPool(Math.Max(2, threads), pinCores: true);
+        Assert.Equal(OperatingSystem.IsWindows() && threads == 2, pool.PinsCores);
+        var hits = new int[1000];
+        ulong before = 0, during = 0, after = 0;
+        var caller = new Thread(() =>
+        {
+            before = Affinity();
+            using (pool.PinCaller())
+            {
+                during = Affinity();
+                pool.ForDynamic(hits.Length, 7, (i, _) => Interlocked.Increment(ref hits[i]));
+            }
+            after = Affinity();
+        });
+        caller.Start();
+        caller.Join();
+        Assert.All(hits, h => Assert.Equal(1, h));
+        Assert.Equal(before, after);
+        if (pool.PinsCores)
+        {
+            Assert.NotEqual(0UL, during);
+            Assert.Equal(0UL, during & ~CpuTopology.Cores().Select(c => c.Mask).Aggregate((a, b) => a | b));
+            Assert.NotEqual(before, during);
+        }
+
+        static ulong Affinity()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return 0;
+            }
+            var a = new GroupAffinity();
+            return GetThreadGroupAffinity(GetCurrentThread(), &a) != 0 ? a.Mask : 0;
+        }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct GroupAffinity
+    {
+        public ulong Mask;
+        public ushort Group;
+        public ushort R0, R1, R2;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern nint GetCurrentThread();
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern unsafe int GetThreadGroupAffinity(nint thread, GroupAffinity* affinity);
+
     [SkippableFact]
     public void CapabilityCheckPassesOnThisMachine()
     {

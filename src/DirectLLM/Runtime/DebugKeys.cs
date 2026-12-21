@@ -54,6 +54,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { Prefetch = Choice(v, ("auto", PrefetchMode.Auto), ("on", PrefetchMode.On), ("off", PrefetchMode.Off)) } },
         new("cpu-warm", "on / off", "on", "CPU decode: idle threads warm the CPU caches with the next step's weights and predicted experts")
             { Apply = (t, v) => t with { Cpu = t.Cpu with { IdlePrefetch = Bool(v) } }, IsFlag = true },
+        new("cpu-pin", "on / off", "on", "CPU-only models: bind the CPU workers to physical cores (worker i to core i, the caller to core 0 for a forward pass) when there are no more threads than performance cores; off: the scheduler places them")
+            { Apply = (t, v) => t with { Cpu = t.Cpu with { PinCores = Bool(v) } }, IsFlag = true },
         new("dml-attention-min-keys", "auto / N", "auto", $"smallest key count (pos0 + n) of a prefill batch that uses DirectML attention where the attn-prefill kernel path chose it (kernel=attn-prefill:dml forces it); auto: {PerAdapter(AdapterDefaults.Fallback.DmlAttentionMinKeys)}")
             { Apply = (t, v) => t with { DmlAttentionMinKeys = Auto(v) ? null : Int(v, 1) } },
         new("attn-tile", "auto / on / off", "auto", $"the tiled attention kernel (attn_tile.hlsl: one thread group per KV head, key chunk and tile of query tokens, so the tile's query rows share each K/V tile) for head dim 64, 128 or 256 and 1 to 16 query heads per KV head; auto for batches of at least {PrefillAttention.TiledMinRows} tokens over {PrefillAttention.TiledMinKeys} keys where the grouped kernel covers the shape, of {PrefillAttention.TiledMinRowsPerHeadShapes} tokens elsewhere; on for every batch, decode included; off: the grouped or per-head kernels (the own path of the attn-prefill kernel path)")

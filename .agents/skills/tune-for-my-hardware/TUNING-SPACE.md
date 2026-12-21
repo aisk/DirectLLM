@@ -24,6 +24,7 @@ A tuning PR is **config-level**: it changes which value a piece of hardware gets
 | `prefill-stream` | on, off | chat prefill | partial offload (some layers on the CPU) |
 | `ssd-prefetch` | on, off | chat decode | experts read from the SSD (the plan shows a RAM arena) |
 | `cpu-warm` | off | chat decode | CPU layers or CPU expert misses |
+| `cpu-pin` | off | chat | `--device cpu` (only CPU-only models pin); a CPU whose scheduler already spreads the workers, or a machine busy with other work, may not gain from the pinning |
 | `--threads` (an argument: `-BArgs "-t N"`) | the logical core count; on hybrid CPUs also P-cores plus E-cores (the default is the P-cores) | chat | CPU layers or CPU expert misses |
 | `--speculative on`, `--speculative-depth 2`, `spec-probe` | arm A `-AArgs "--speculative auto"`; arm B `-BArgs "--speculative on"`, then `-BArgs "--speculative on --speculative-depth 2"`, then `-BArgs "--speculative auto" -BDebug spec-probe=0` | chat decode | a model with an MTP layer (`dllm plan` prints an `MTP draft head` line). Auto speculates already for Qwen4 on both devices and for Qwen3.5 on the GPU, but only while it measures faster; these test whether more speculation wins here |
 | `mtp-device` | `-BDebug mtp-device=cpu`, both arms with `--speculative auto` in `-AArgs` and `-BArgs` | chat decode | the plan puts the MTP draft head on the GPU |
@@ -52,7 +53,7 @@ Kernel paths are measured on each machine as well, and a measured choice wins ov
 A confirmed winner becomes one of three things:
 
 1. **A data row.** Add the class's row under "Tuned values" (or set the value on the row this class already has), for example `new("RX 7900 XT") { LayersPerSubmit = 8 },`, `new("Arc B580") { CopyQueue = false },` or `new("RTX 4070") { Kernels = new Dictionary<string, string> { ["attn-prefill"] = "dml" } },`, and one `InlineData` line for the class in `tests/DirectLLM.Tests/AdapterDefaultsTests.cs`: to `ClassesGetTheirRows` with every value it now gets, to `ClassesGetTheirCopyQueue` for `CopyQueue`, to `ClassesGetTheirKernels` per `Kernels` entry. An adapter missing from the compute-unit rows gets its `Cu("...", n)` row with the count from the vendor's public specification and an `InlineData` line in `ComputeUnitsComeFromTheAdapterName`. Compute units are specifications: when a count other than the real one measures faster, keep the real one and report the finding. Nothing else changes: the debug key table in docs/reference.md already says `auto` comes from this table.
-2. **A finding about a key without a column** (`decode-miss`, `prefill-miss`, `expert-lru`, `prefill-stream`, `ssd-prefetch`, `cpu-warm`, threads, speculation, `spec-probe`, `mtp-device`). A new column is a code change, so it is report-only: name the key, the value and the numbers, and the maintainers decide whether the table grows.
+2. **A finding about a key without a column** (`decode-miss`, `prefill-miss`, `expert-lru`, `prefill-stream`, `ssd-prefetch`, `cpu-warm`, `cpu-pin`, threads, speculation, `spec-probe`, `mtp-device`). A new column is a code change, so it is report-only: name the key, the value and the numbers, and the maintainers decide whether the table grows.
 3. **A finding about the planner.** Forcing `gpu-layers`, `experts`, `expert-source`, `prefill-batch` or `--context` beats auto, or the plan's estimated decode speed is more than 20% from the measured one. The planner chose from a calibrated cost model, so the error is in the model or the calibration, which is not config. Report-only: give the plan, the estimate, the measured numbers and the key that won.
 
 ## Hardware class: who gets the new value
@@ -67,7 +68,7 @@ The value applies to the narrowest class the evidence covers:
 
 Every other adapter, the unknown-adapter fallback included, must get exactly the value it gets on upstream `master`. `TheRx6800AndUnknownAdaptersKeepTodaysValues` proves it for the RX 6800 and unknown adapters and must pass unchanged; the new `InlineData` line proves the new class.
 
-CPU-side keys (`cpu-warm`, threads) have no adapter to key on: a win there is a finding for the report, with the CPU model, core layout and memory speed.
+CPU-side keys (`cpu-warm`, `cpu-pin`, threads) have no adapter to key on: a win there is a finding for the report, with the CPU model, core layout and memory speed.
 
 ## Allowlist
 

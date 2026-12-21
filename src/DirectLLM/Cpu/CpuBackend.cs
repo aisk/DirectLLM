@@ -39,7 +39,7 @@ internal sealed unsafe class CpuBackend : IDisposable
         Config = config;
         Tuning = tuning ?? CpuTuning.Default;
         Attention = attention ?? AttentionTuning.Default;
-        Pool = new CpuThreadPool(threads);
+        Pool = new CpuThreadPool(threads, Tuning.PinCores);
         MatMul = new CpuMatMul(Pool);
     }
 

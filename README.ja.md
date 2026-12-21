@@ -81,7 +81,7 @@ RX 6800 16 GB、Ryzen 7 5700X、RAM 32 GB、SATA SSD の環境で、既定の配
 | Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
 | Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
 | Qwen3-30B-A3B、4 GB カードを模擬（`--debug hog-vram=12G`） | ~310 | ~23 |
-| Qwen3-30B-A3B、CPU のみ | ~31 | ~14 |
+| Qwen3-30B-A3B、CPU のみ | ~41 | ~14 |
 
 2026-12-22 の測定です（Qwen2.5、Llama、Granite は 2026-12-12）。投機的デコードが効くのは MTP 層を残した GGUF だけです（ここでは Qwen3.5-0.8B と Qwen4）。測定に使った Qwen3.5-9B のファイルには MTP 層がありません。
 

@@ -487,6 +487,7 @@ In a partial offload the CPU layers dominate prefill: a Qwen3-8B layer costs abo
 - **Weights.** Each layer streams in four parts, each copied into one VRAM buffer right before the kernels that read it. The copies and the kernels serialize on the one queue anyway, so the buffer only needs the largest part. The CPU fills a ring of write-combined staging buffers from the mmap with a parallel memcpy, while the GPU copies and computes the previous part. The next layer's attention part and KV prefix are staged while this layer's FFN runs.
 - **KV.** The cache stays in host memory, where decode reads it. A streamed layer copies its KV prefix [0, pos0) into a VRAM KV buffer and runs the GPU blocks' kernels (`GpuAttnBlock.Record`, `GpuFfnBlock.Record`; DirectML attention applies to them like to GPU layers). The new K/V rows go to a readback buffer, and `CompleteBatch` writes them into the host cache before the batch's KV is committed. The readback buffer is capped at 256 MiB; a batch that streams more layers than it holds writes the rows so far into the host caches mid-batch (one wait) and reuses it. Rows past the committed length are not read before they are rewritten, so an abort stays consistent.
 - **Cost.** About 110 MiB of PCIe copies per Qwen3-8B layer and batch, against about 1 ms per token on the CPU, so a 256-token batch is several times faster. The reservation can cost one GPU layer, about 5% of decode, which the reservation rule above weighs.
+- **Worker placement** (CPU-only models, `cpu-pin`). The CPU pool has one worker per physical performance core; it binds worker i to the logical processors of core i and, for a forward pass, the calling thread to core 0 (`CpuThreadPool.PinCaller`, two system calls per pass). Left to the scheduler, two workers shared a core often enough on the dev machine that Qwen3-30B-A3B's CPU prefill ran at 32 tok/s instead of 41.5; decode did not move. A GPU build's pool is not bound (it prefilled 3-8% slower bound) ([decisions](decisions.md#cpu-workers-bound-to-their-cores-cpu-only-models)).
 
 ### MoE expert cache
 The pieces are shared by both devices:
@@ -805,7 +806,7 @@ These are the current numbers, in one place; the READMEs quote this table. Machi
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=8G` (about an 8 GB card) | 310 | 31.0 | after a 31-token prompt: 31.2; the plan's 1406 slots and its estimate (30.8 empty) say the same; 35.9 on 2026-12-12 |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=12G` (about a 4 GB card: experts on the CPU, prefill-only VRAM slots) | 310 | 23.1 | |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `expert-arena=8G`, `--device gpu` (experts read from the SATA SSD) | 10.9 | 5.9 | 128 tokens (2026-12-12) |
-| Qwen3-30B-A3B Q4_K_M | CPU only (`--device cpu`) | 30.9 | 14.2 | prefill 40.7 on 2026-12-12 |
+| Qwen3-30B-A3B Q4_K_M | CPU only (`--device cpu`) | 41.5 | 14.1 | the workers bound to their cores (31.9 left to the scheduler, as the code of 2026-12-12 now measures; [decisions](decisions.md#cpu-workers-bound-to-their-cores-cpu-only-models)) |
 | Qwen3.5-0.8B Q8_0 (ggml-org, MTP layer) | all on GPU | 4221 (off: 4336) | 324 (off: 306) | 315 of 438 drafts accepted (72%); the prefill also runs the MTP rows |
 | Qwen3.5-9B Q4_K_M (unsloth, no MTP layer) | all on GPU | 983 | 70.0 | fp32 GEMMs (2026-12-12): 670 |
 | Qwen3.5-35B-A3B Q4_K_M | default: VRAM expert cache, mmap | 256 | 62.4 | no MTP layer in this file |
@@ -830,7 +831,7 @@ Other setups, measured earlier with the methods noted (not re-measured on 2026-1
 | Model | Setup | Prefill | Decode | Conditions |
 |---|---|---|---|---|
 | Qwen3-8B Q4_K_M | `hog-vram=12G` (about a 4 GB card): 16 layers + prefill stream | 411 | 9.7 (est. 10.9) | 474-token prompt, 128 tokens; `prefill-stream=off` (17 layers): 51 and 10.2 |
-| Qwen3-8B Q4_K_M | CPU only | 29 | 6.3 | 474-token prompt, 128 tokens |
+| Qwen3-8B Q4_K_M | CPU only | 31.8 | 6.5 | the bench prompt (486 tokens), 128 tokens, `bench.ps1 -Runs 3`, 2026-12-22 (25.1 with the workers left to the scheduler) |
 | Qwen3-0.6B, low-bit mixes | all on GPU / CPU only | - | Q4_K_M 282 / 67; Q2_K 263 / 83; Q3_K_M 278 / 65; Q4_1 305 / 63; Q5_1 286 / 56; IQ4_NL 255 / 67; IQ4_XS 247 / 63; IQ3_XXS 238 / 52; IQ3_M 240 / 45; IQ2_XXS 261 / 49; IQ2_XS 259 / 49; IQ2_M 232 / 38 | 128 tokens after an 8-token prompt, one run each (`dllm run --raw`); the GPU figures are dispatch-bound at this size |
 | Qwen3-30B-A3B Q4_K_M | `hog-vram=12G`, `--device gpu`, `expert-arena=4G` | 5.6 | 1.61 (est. 2.0) | 128-token prompt; 268 MiB SSD reads/token, SSD-bound |
 | Qwen3-30B-A3B Q4_K_M | `--device cpu`, `expert-arena=8G` | 5.3 | 4.03 | 128-token prompt, 64 tokens |

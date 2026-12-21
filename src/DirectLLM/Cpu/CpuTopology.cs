@@ -59,6 +59,70 @@ internal static unsafe class CpuTopology
         }
     }
 
+    /// <summary>A physical core: its processor group and the mask of its logical processors (SMT siblings).</summary>
+    public readonly record struct Core(ushort Group, ulong Mask);
+
+    /// <summary>The physical cores of the highest efficiency class (the P-cores on hybrid CPUs, every core otherwise),
+    /// in the OS's order; empty when the OS does not report them.</summary>
+    public static IReadOnlyList<Core> Cores()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return [];
+        }
+        try
+        {
+            return CoresWindows();
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return [];
+        }
+    }
+
+    private static List<Core> CoresWindows()
+    {
+        var cores = new List<(byte Class, Core Core)>();
+        uint length = 0;
+        if (GetLogicalProcessorInformationEx(RelationProcessorCore, null, ref length) != 0
+            || Marshal.GetLastPInvokeError() != ErrorInsufficientBuffer || length == 0)
+        {
+            return [];
+        }
+        byte[] buffer = new byte[length];
+        fixed (byte* p = buffer)
+        {
+            if (GetLogicalProcessorInformationEx(RelationProcessorCore, p, ref length) == 0)
+            {
+                return [];
+            }
+            // SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX: Relationship (4), Size (4), then PROCESSOR_RELATIONSHIP:
+            // Flags (1), EfficiencyClass (1), Reserved (20), GroupCount (2), then at offset 32 of the record the
+            // GROUP_AFFINITY of the core's processors (one group): Mask (8), Group (2), Reserved (6).
+            for (uint offset = 0; offset + 48 <= length;)
+            {
+                int relationship = *(int*)(p + offset);
+                uint size = *(uint*)(p + offset + 4);
+                if (size == 0)
+                {
+                    break;
+                }
+                ulong mask = *(ulong*)(p + offset + 32);
+                if (relationship == RelationProcessorCore && mask != 0)
+                {
+                    cores.Add((p[offset + 9], new Core(*(ushort*)(p + offset + 40), mask)));
+                }
+                offset += size;
+            }
+        }
+        if (cores.Count == 0)
+        {
+            return [];
+        }
+        byte best = cores.Max(c => c.Class);
+        return cores.Where(c => c.Class == best).Select(c => c.Core).ToList();
+    }
+
     private static int CountRecords(int relation)
     {
         uint length = 0;
