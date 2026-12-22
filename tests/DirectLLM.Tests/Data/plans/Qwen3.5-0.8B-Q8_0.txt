@@ -27,6 +27,7 @@ cpu vision: 0/24 head=False experts=on CPU est=41.156718781079384 #49276C2068B34
 cpu vision-mtp: 0/24 head=False experts=on CPU est=41.156718781079384 #2DDE5331CE5D2F89
 cpu batch: 512
 cpu context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 41.2 tok/s at 4096, 42.4 empty and 33.9 (82%) with 16384 full; 28.2 (69%) with 32768 full)
+cpu context-batch: 16384 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 41.2 tok/s at 4096, 42.4 empty and 33.9 (82%) with 16384 full; 28.2 (69%) with 32768 full)
 cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471 #D08351A4862059B1 (auto:64K: the target)
 1G ctx4k: 13/24 head=False experts=on CPU est=59.26947095660804 #EE7680ECA85B9444
 1G mtp: 13/24 head=False experts=on CPU est=59.26947095660804 #1185EB5A59A0E2EB
@@ -57,6 +58,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 1G vision-mtp: 13/24 head=False experts=on CPU est=59.26947095660804 #97CEA897DF36606D
 1G batch: 128
 1G context: 4096 (auto: est. decode 59.3 tok/s at 4096; 8192 would cost GPU layers (12/24, head on CPU))
+1G context-batch: 4096 batch 128 (auto: est. decode 59.3 tok/s at 4096; 8192 would cost GPU layers (12/24, head on CPU))
 1G agent: 32768 Slow mtp=False 9/24 head=False experts=on CPU est=43.90023652104097 #39A19F0EEF629307 (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (12/24, head on CPU)))
 2G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #88F30C6490865529
 2G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #7C6C1FDCCA5895CB
@@ -87,6 +89,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 2G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #7E6DE2CDBF699484
 2G batch: 512
 2G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 65536 would cost GPU layers (23/24, head on CPU))
+2G context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 65536 would cost GPU layers (23/24, head on CPU))
 2G agent: 32768 Ok mtp=False 24/24 head=True experts=on CPU est=271.49242499130855 #08A08ED75EB84B00 (auto:64K: the largest that costs nothing up front)
 4G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #5E81270D22912917
 4G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #E4C3FD2035BDC062
@@ -117,6 +120,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 4G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #8C53E2FBA60967C6
 4G batch: 512
 4G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+4G context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 4G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #D45FB70E98C6DC05 (auto:64K: the target)
 6G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #7E0B5DD5E5489CCC
 6G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #4344B1421512C259
@@ -147,6 +151,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 6G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #CF4A512B7EECCCE8
 6G batch: 512
 6G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+6G context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 6G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #7BE46045DCF27135 (auto:64K: the target)
 10G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #7F9224181463131A
 10G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #D7944E5C60C053C9
@@ -177,6 +182,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 10G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #387D373CA2D297DC
 10G batch: 512
 10G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+10G context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 10G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #8BED3846D2F6DB67 (auto:64K: the target)
 14G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #948FF75385AB5498
 14G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #F6647C82AC63B976
@@ -207,6 +213,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #4FDBB690198FD0E7
 14G batch: 512
 14G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+14G context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #91036C054756D7BA (auto:64K: the target)
 24G ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #E23D6A14199E640B
 24G mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #6B6BD53A10D749D5
@@ -237,6 +244,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 24G vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #A93E7D0966A823AE
 24G batch: 512
 24G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+24G context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 24G agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #A4C195C737F74F38 (auto:64K: the target)
 8G-ram8 ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #4A9D373F6476D665
 8G-ram8 mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #E350D0EEA886917B
@@ -267,6 +275,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 8G-ram8 vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #96B041EB9E245062
 8G-ram8 batch: 512
 8G-ram8 context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+8G-ram8 context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 8G-ram8 agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #E489AF765E2EE851 (auto:64K: the target)
 14G-ramlimit6 ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #8471165923AB4AEC
 14G-ramlimit6 mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #7D862B2BFACB4827
@@ -297,6 +306,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G-ramlimit6 vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #77ED3133670F7DE9
 14G-ramlimit6 batch: 512
 14G-ramlimit6 context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+14G-ramlimit6 context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G-ramlimit6 agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #F7B5DF0E8015B096 (auto:64K: the target)
 6G-uma ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #F08573320CEC4474
 6G-uma mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #9B00AD7B7F9C601D
@@ -327,6 +337,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 6G-uma vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #DA45B5EC14FEE25E
 6G-uma batch: 512
 6G-uma context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+6G-uma context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 6G-uma agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #041066237D821947 (auto:64K: the target)
 14G-dml-unprobed ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #A5236DA7FEEDE339
 14G-dml-unprobed mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #8209761CEB95369D
@@ -357,6 +368,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G-dml-unprobed vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #0836E9341101B383
 14G-dml-unprobed batch: 512
 14G-dml-unprobed context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+14G-dml-unprobed context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G-dml-unprobed agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #EEA603126C93E72D (auto:64K: the target)
 14G-dml-wins ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #36E5752C2844C04B
 14G-dml-wins mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #2AF34222E6A83946
@@ -387,6 +399,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 14G-dml-wins vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #C6B346B77C26EC56
 14G-dml-wins batch: 512
 14G-dml-wins context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+14G-dml-wins context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 14G-dml-wins agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #A24D212B85C7FD5A (auto:64K: the target)
 4G-default-cost ctx4k: 24/24 head=True experts=on CPU est=383.0953967957639 #3925F03A957F0A73
 4G-default-cost mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #9B809730A3F9BBFD
@@ -417,6 +430,7 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 4G-default-cost vision-mtp: 24/24 head=True experts=on CPU est=383.0953967957639 #0CACCAC534BBAB06
 4G-default-cost batch: 512
 4G-default-cost context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 383.1 tok/s at 4096, 393.9 empty and 321.2 (84%) with 16384 full; 271.1 (71%) with 32768 full)
+4G-default-cost context-batch: 16384 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 383.1 tok/s at 4096, 393.9 empty and 321.2 (84%) with 16384 full; 271.1 (71%) with 32768 full)
 4G-default-cost agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=271.0871070104427 #004AA6B10FB71375 (auto:64K: the target)
 10G-sata ctx4k: 24/24 head=True experts=on CPU est=307.8458365211213 #342C9D3ABA2C0A54
 10G-sata mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #AD38B7E458C88997
@@ -447,4 +461,5 @@ cpu agent: 65536 Ok mtp=False 0/24 head=False experts=on CPU est=28.248636388471
 10G-sata vision-mtp: 24/24 head=True experts=on CPU est=307.8458365211213 #B63EB4C921031590
 10G-sata batch: 512
 10G-sata context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
+10G-sata context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full)
 10G-sata agent: 65536 Ok mtp=False 24/24 head=True experts=on CPU est=239.20888553867823 #8A9A5226AB69A197 (auto:64K: the target)

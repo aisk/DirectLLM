@@ -27,6 +27,7 @@ cpu vision: 0/8 head=False experts=on CPU est=848.5513531299365 #C35F42EED59D976
 cpu vision-mtp: 0/8 head=False experts=on CPU est=848.5513531299365 #DB72C38600148A06
 cpu batch: 512
 cpu context: 65536 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 848.6 tok/s at 4096, 895.4 empty and 701.6 (83%) with 65536 full; 598.1 (70%) with 131072 full)
+cpu context-batch: 65536 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 848.6 tok/s at 4096, 895.4 empty and 701.6 (83%) with 65536 full; 598.1 (70%) with 131072 full)
 cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.0896868507383 #4FD508F6E595EF97 (auto:64K: the target)
 1G ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #81FC603D01534190
 1G mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #BF3BC815F845A073
@@ -57,6 +58,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 1G vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #96E7502C764E3D9A
 1G batch: 512
 1G context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+1G context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 1G agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #61876F1576F9A410 (auto:64K: auto's 131072 is past the target)
 2G ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #534204AA637ECF81
 2G mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #4095041EDD372F63
@@ -87,6 +89,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 2G vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #B852B0C6CDA83651
 2G batch: 512
 2G context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+2G context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 2G agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #E72B555D800DC4AE (auto:64K: auto's 131072 is past the target)
 4G ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #073BEBC3D7FF7688
 4G mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #2EBB086AE5D160CB
@@ -117,6 +120,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 4G vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #A52C8631435E3476
 4G batch: 512
 4G context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+4G context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 4G agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #D45B950EE63286AD (auto:64K: auto's 131072 is past the target)
 6G ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #BA0498642CB1FE13
 6G mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #7AF81DDCCDD8643B
@@ -147,6 +151,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 6G vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #26AC5552EF535AE9
 6G batch: 512
 6G context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+6G context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 6G agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #8D26449F8167CDD6 (auto:64K: auto's 131072 is past the target)
 10G ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #3B0396CF7CC23904
 10G mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #0A8080AFBAD960A1
@@ -177,6 +182,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 10G vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #35ADF458C75BC387
 10G batch: 512
 10G context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+10G context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 10G agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #EA9F90947FD17712 (auto:64K: auto's 131072 is past the target)
 14G ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #D3BAD96578392D24
 14G mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #F309375713497AEB
@@ -207,6 +213,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 14G vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #FAC4C2E0B92D6366
 14G batch: 512
 14G context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+14G context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 14G agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #586738820F960ACF (auto:64K: auto's 131072 is past the target)
 24G ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #9283F46A8D425A56
 24G mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #CC32939D359796BF
@@ -237,6 +244,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 24G vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #E5CDF632CDE38217
 24G batch: 512
 24G context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+24G context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 24G agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #6C6978B0F54D6B92 (auto:64K: auto's 131072 is past the target)
 8G-ram8 ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #09B29B07200FD6E3
 8G-ram8 mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #25C1E664909EE6FD
@@ -267,6 +275,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 8G-ram8 vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #193EFD49EE8FC5C6
 8G-ram8 batch: 512
 8G-ram8 context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+8G-ram8 context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 8G-ram8 agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #DED2DC5DD763B9D4 (auto:64K: auto's 131072 is past the target)
 14G-ramlimit6 ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #343ABB4963F0FFCF
 14G-ramlimit6 mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #F85390338E7D8A7E
@@ -297,6 +306,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 14G-ramlimit6 vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #E16FD12DDE4D6D4E
 14G-ramlimit6 batch: 512
 14G-ramlimit6 context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+14G-ramlimit6 context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 14G-ramlimit6 agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #A417438B3981EBBA (auto:64K: auto's 131072 is past the target)
 6G-uma ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #39BBF9CDA963271D
 6G-uma mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #39348A6230E2A623
@@ -327,6 +337,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 6G-uma vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #E8DC6B30BBA928CA
 6G-uma batch: 512
 6G-uma context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+6G-uma context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 6G-uma agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #64869385302ADEFC (auto:64K: auto's 131072 is past the target)
 14G-dml-unprobed ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #C549376CF2B9E6DE
 14G-dml-unprobed mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #749E98283D5E8971
@@ -357,6 +368,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 14G-dml-unprobed vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #E9A2EE7DAEA6F077
 14G-dml-unprobed batch: 512
 14G-dml-unprobed context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+14G-dml-unprobed context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 14G-dml-unprobed agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #8CDE24F7D46A128B (auto:64K: auto's 131072 is past the target)
 14G-dml-wins ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #E800651FD6651904
 14G-dml-wins mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #F07E94D79E8953A2
@@ -387,6 +399,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 14G-dml-wins vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #70E8C7898781A73A
 14G-dml-wins batch: 512
 14G-dml-wins context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+14G-dml-wins context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 14G-dml-wins agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #F66A1B8441D1E5B3 (auto:64K: auto's 131072 is past the target)
 4G-default-cost ctx4k: 8/8 head=False experts=on CPU est=336.79329488968096 #C9B3E40D802B4DAE
 4G-default-cost mtp: 8/8 head=False experts=on CPU est=336.79329488968096 #14B63E20D9001304
@@ -417,6 +430,7 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 4G-default-cost vision-mtp: 8/8 head=False experts=on CPU est=336.79329488968096 #E7631D518148629B
 4G-default-cost batch: 512
 4G-default-cost context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 336.8 tok/s at 4096, 342.3 empty and 331.4 (98%) with 131072 full)
+4G-default-cost context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 336.8 tok/s at 4096, 342.3 empty and 331.4 (98%) with 131072 full)
 4G-default-cost agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=334.08860521588747 #677E8639E1A5D89C (auto:64K: auto's 131072 is past the target)
 10G-sata ctx4k: 8/8 head=False experts=on CPU est=391.7353649306294 #494E33DC4B0D9BEC
 10G-sata mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #60E4D365D9F351BD
@@ -447,4 +461,5 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU est=768.089686850738
 10G-sata vision-mtp: 8/8 head=False experts=on CPU est=391.7353649306294 #501681305C4AD926
 10G-sata batch: 512
 10G-sata context: 131072 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
+10G-sata context-batch: 131072 batch 512 (auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full)
 10G-sata agent: 131072 Ok mtp=False 8/8 head=False experts=on CPU est=388.573297714529 #EC95E038F8AB7099 (auto:64K: auto's 131072 is past the target)

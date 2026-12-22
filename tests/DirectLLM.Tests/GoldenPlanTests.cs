@@ -150,6 +150,12 @@ public class GoldenPlanTests
                     Math.Min(inv.Config.ContextLength, ContextSize.AutoCeiling));
                 return $"{ctx} ({note})";
             })).Append('\n');
+            s.Append($"{machine} context-batch: ").Append(Run(() =>
+            {
+                (int ctx, int batch, string note) = PlacementSolver.ChooseContextAndBatch(inv, _ => hw, Ctx4K,
+                    Math.Min(inv.Config.ContextLength, ContextSize.AutoCeiling));
+                return $"{ctx} batch {batch} ({note})";
+            })).Append('\n');
             s.Append($"{machine} agent: ").Append(Run(() =>
             {
                 PlanOptions a = PlacementSolver.ChooseAgentContext(inv, _ => hw, Ctx4K,

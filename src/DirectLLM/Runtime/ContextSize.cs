@@ -22,7 +22,9 @@ public readonly record struct ContextSize
     /// <see cref="AutoFullDecodeShare"/> of the estimate at <see cref="AutoFloor"/>. The estimate holds what the
     /// architecture's attention reads per cached key and the expert slots the larger KV cache takes, so dense models
     /// stop early and models with little KV per token (hybrid, sparse attention) grow toward their trained length
-    /// (docs/design.md, Context).</summary>
+    /// (docs/design.md, Context). With the prefill batch also left to the plan, a short turn on the context's plan at
+    /// its batch must keep <see cref="AutoFullDecodeShare"/> of its speed at <see cref="AutoFloor"/>
+    /// (<see cref="PlacementSolver.ChooseContextAndBatch"/>).</summary>
     public static ContextSize Auto => default;
 
     /// <summary>The planner picks, aiming at <paramref name="tokens"/> for code agents (<c>auto:N</c>,

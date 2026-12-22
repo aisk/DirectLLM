@@ -96,4 +96,82 @@ internal static partial class PlacementSolver
         }
         return (floor, $"auto: est. decode {baseline.ToString("F1", CultureInfo.InvariantCulture)} tok/s at {floor}; {next}");
     }
+
+    /// <summary>The context and prefill batch of a GPU plan that leaves both to the planner. The context rule
+    /// (<see cref="ChooseContext"/>) gives the largest context, the batch rule (<see cref="ChooseBatch"/>) the batch
+    /// of each context; then the reference turn of the batch rule, the floor's prompt
+    /// (<see cref="AgentTurn.ColdPromptTokens"/>, at most the floor less one token, so every candidate holds it) from
+    /// position 0 and <see cref="BatchTurnDecodeTokens"/> decoded after it, weighs the two: the largest context of
+    /// the context rule's ladder, from its choice down, whose plan at its batch keeps
+    /// <see cref="ContextSize.AutoFullDecodeShare"/> of the speed of that turn on the floor's plan at its batch (a
+    /// larger context may slow a short turn by a quarter, as it may slow decode with the context full). A larger KV
+    /// cache can cost a slot cache's prefill batch: the batch rule keeps the expert mode and the decode estimate, so
+    /// on a small card a context that keeps the cache only at a small batch prefills far slower than the floor, while
+    /// with the KV lent to the cache a short turn decodes about the same at either.</summary>
+    internal static (int Context, int Batch, string Note) ChooseContextAndBatch(ModelInventory inv,
+        Func<int, HardwareInfo> hardware, PlanOptions o, int ceiling)
+    {
+        (int context, string note) = ChooseContext(inv, hardware, o, ceiling);
+        int Batch(int ctx) => ChooseBatch(inv, hardware(ctx), o with { ContextSize = ctx });
+        int batch = Batch(context);
+        int floor = Math.Min(ContextSize.AutoFloor, ceiling);
+        if (context <= floor)
+        {
+            return (context, batch, note);
+        }
+        int prompt = Math.Min(AgentTurn.ColdPromptTokens, floor - 1);
+        double Turn(int ctx, int b)
+        {
+            try
+            {
+                return ReferenceTurnSeconds(Solve(inv, hardware(ctx), o with { ContextSize = ctx, MaxBatch = b }), prompt);
+            }
+            catch (OutOfVideoMemoryException)
+            {
+                return double.PositiveInfinity;
+            }
+        }
+        int floorBatch = Batch(floor);
+        double reference = Turn(floor, floorBatch);
+        if (!double.IsFinite(reference))
+        {
+            return (context, batch, note);
+        }
+        static string S(double s) => s.ToString("F1", CultureInfo.InvariantCulture);
+        string? why = null; // why the larger context was not taken
+        for (int ctx = context; ctx > floor; ctx = LowerRung(ctx, floor))
+        {
+            int b = ctx == context ? batch : Batch(ctx);
+            double t = Turn(ctx, b);
+            if (ContextSize.AutoFullDecodeShare * t <= reference)
+            {
+                return ctx == context ? (ctx, b, note) : (ctx, b, $"auto: {why}");
+            }
+            why ??= $"{context} would take a {prompt}-token turn {S(t)} s at batch {b} against {S(reference)} s at " +
+                    $"{floor} (batch {floorBatch}); by decode alone {(note.StartsWith("auto: ", StringComparison.Ordinal) ? note[6..] : note)}";
+        }
+        return (floor, floorBatch, $"auto: {why}");
+    }
+
+    /// <summary>The next smaller context of the context rule's ladder (the doublings of <paramref name="floor"/>)
+    /// below <paramref name="ctx"/>.</summary>
+    private static int LowerRung(int ctx, int floor)
+    {
+        int rung = floor;
+        while (rung * 2 < ctx)
+        {
+            rung *= 2;
+        }
+        return rung;
+    }
+
+    /// <summary>Estimated seconds of a reference turn on <paramref name="p"/>: <paramref name="prompt"/> tokens
+    /// prefilled from position 0, then <see cref="BatchTurnDecodeTokens"/> decoded at the keys halfway
+    /// through them.</summary>
+    internal static double ReferenceTurnSeconds(PlacementPlan p, int prompt)
+    {
+        double decode = p.Estimator?.At(prompt + BatchTurnDecodeTokens / 2) ?? 0;
+        return p.Prefill is null || decode <= 0 ? double.PositiveInfinity
+            : p.Prefill.Seconds(prompt, 0) + BatchTurnDecodeTokens / decode;
+    }
 }

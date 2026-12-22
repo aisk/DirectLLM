@@ -85,6 +85,12 @@ internal static partial class ModelBuilder
             Mtp = options.GpuMtp && options.Debug.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
             Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: true),
         };
+        if (options.AutoContext && options.AutoTarget is null && options.AutoBatch)
+        {
+            // Both left to the plan: the context and the batch weighed together on the reference turn.
+            (int context, int batch, string note) = PlacementSolver.ChooseContextAndBatch(inventory, at, o, options.ContextSize);
+            return new PlanReport(inventory, at(context), o with { ContextSize = context, ContextNote = note, MaxBatch = batch });
+        }
         o = ChooseContext(inventory, options, at, o);
         if (options.AutoBatch)
         {

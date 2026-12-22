@@ -38,7 +38,7 @@ internal static class CliOptions
     public static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
     private const string ContextHelp =
         "auto (the largest from 4096 up to the trained length, at most 131072, that costs no GPU layer and with the " +
-        "context full decodes at 75% or more of the estimate at 4096), auto:N (for code agents: aims at N tokens, e.g. " +
+        "context full decodes at 75% or more of the estimate at 4096 and a short turn keeps 75% of its speed at 4096), auto:N (for code agents: aims at N tokens, e.g. " +
         "auto:64K, paying speed from the first token only to reach 32K and never below 5 tok/s decode or 50 tok/s " +
         "prefill), max (the model's trained length) or a token count such as 8192 or 32K";
 
