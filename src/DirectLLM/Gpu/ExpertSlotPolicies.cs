@@ -81,18 +81,7 @@ internal sealed class LruSlotPolicy(int slots, int keys) : IExpertSlotPolicy
     public int Allocate(int key, SlotUse use) => _lru.Allocate(key, out _, use == SlotUse.Scan);
     public int AllocateCold(int key) => _lru.AllocateCold(key);
 
-    public int Victim()
-    {
-        if (_lru.Free > 0)
-        {
-            return -1;
-        }
-        foreach (int s in _lru.LruOrder())
-        {
-            return _lru.IsPinned(s) ? -2 : _lru.KeyAt(s);
-        }
-        return -2;
-    }
+    public int Victim() => _lru.Victim();
 
     public bool Admit(int key) => true;
 

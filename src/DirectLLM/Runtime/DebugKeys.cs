@@ -47,6 +47,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { DecodeBound = Choice(v, ("off", Gpu.DecodeBound.Off), ("hit", Gpu.DecodeBound.Hit), ("hit-nowait", Gpu.DecodeBound.HitNoWait), ("nosync", Gpu.DecodeBound.NoSync)) } },
         new("decode-uploads", "N", "1", "background uploads a Cache-mode decode layer with CPU misses starts per row (the highest routing weights first; 0: none, the cache only changes in prefill)")
             { Apply = (t, v) => t with { DecodeUploads = Int(v, 0) } },
+        new("decode-admit", "on / off / halflife[:prompt weight]", "on", $"admission of a Cache-mode decode's background uploads: a miss is uploaded only when its use count, decayed with a half-life of this many decode tokens (prompt tokens count at the prompt weight), exceeds the count of the expert it would evict; on = {ExpertAdmission.DefaultHalfLife.ToString(CultureInfo.InvariantCulture)}:{ExpertAdmission.DefaultPromptWeight.ToString(CultureInfo.InvariantCulture)}; off: every background upload the budget allows starts")
+            { Apply = (t, v) => Admit(t, v) },
         new("decode-uploads-stop", "N", "0", "no background upload starts after the first N decode steps after a prompt (0: no stop), to measure what the uploads cost decode against the same steps with them")
             { Apply = (t, v) => t with { DecodeUploadsStop = Int(v, 0) } },
         new("route-trace", "off / path", "off", "write every MoE layer's routing (ids, decode weights, phase, the expert cache's hit / CPU / upload decisions and its uploads) to this file, for dllm dev expert-sim (format: RouteTrace in src/DirectLLM/Model/RouteTrace.cs); resident-expert decode, whose routing never leaves the GPU, and decode-bound runs are not recorded")
@@ -211,6 +213,31 @@ internal static class DebugKeys
         {
             throw new FormatException(e.Message);
         }
+    }
+
+    private static DebugOptions Admit(DebugOptions t, string v)
+    {
+        if (Flag(v) is { } on)
+        {
+            return t with
+            {
+                DecodeAdmitHalfLife = on ? ExpertAdmission.DefaultHalfLife : 0,
+                DecodeAdmitPromptWeight = ExpertAdmission.DefaultPromptWeight,
+            };
+        }
+        string[] p = v.Split(':');
+        if (p.Length > 2 || !double.TryParse(p[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double h) ||
+            !(h > 0) || !double.IsFinite(h))
+        {
+            throw new FormatException($"'{v}' is not on, off or a half-life in decode tokens (more than 0)[:prompt weight]");
+        }
+        double w = ExpertAdmission.DefaultPromptWeight;
+        if (p.Length > 1 && (!double.TryParse(p[1], NumberStyles.Float, CultureInfo.InvariantCulture, out w) || w < 0 ||
+                             !double.IsFinite(w)))
+        {
+            throw new FormatException($"'{p[1]}' is not a prompt weight (0 or more)");
+        }
+        return t with { DecodeAdmitHalfLife = h, DecodeAdmitPromptWeight = w };
     }
 
     private static ExpertMissPolicy Miss(string v) => Choice(v, ("cpu", ExpertMissPolicy.Cpu), ("upload", ExpertMissPolicy.Upload));

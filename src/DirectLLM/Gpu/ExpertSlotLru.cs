@@ -202,6 +202,17 @@ internal sealed class ExpertSlotLru
         return slot;
     }
 
+    /// <summary>The key <see cref="Allocate"/> would evict now: -1 when a slot is free, -2 when every used slot is
+    /// pinned.</summary>
+    public int Victim()
+    {
+        if (_freeCount > 0)
+        {
+            return -1;
+        }
+        return _tail < 0 || IsPinned(_tail) ? -2 : _keyOfSlot[_tail];
+    }
+
     /// <summary>Slots that are free (not used and not retired).</summary>
     public int Free => _freeCount;
 

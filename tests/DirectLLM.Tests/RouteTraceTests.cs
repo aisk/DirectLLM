@@ -1,3 +1,4 @@
+using System.Globalization;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
@@ -40,7 +41,7 @@ public class RouteTraceTests
         ModelConfig c = Config(layers: 3, experts: 300, k: 2);
         using (var w = new RouteTraceWriter(path, c, "model.gguf"))
         {
-            w.Cache(2, 1234, 3, 3, 1, 0, 1, 32, 8, 1, 128, 0);
+            w.Cache(2, 1234, 3, 3, 1, 0, 1, 32, 8, 1, 128, 0, 64, 0.25);
             w.Step(RoutePhase.Prefill, 2);
             w.Batch(RoutePhase.Prefill, 0, 2, 0, RouteBatchFlags.Cache | RouteBatchFlags.Gemm, [299, 1, 2, 3], [0.5f, 0.5f, 0.75f, 0.25f],
                 [RouteDecision.Hit, RouteDecision.Upload, RouteDecision.Cpu, RouteDecision.Hit], [], []);
@@ -59,7 +60,7 @@ public class RouteTraceTests
         Assert.False(r.Truncated);
         Assert.Equal((3, 300, 2, "qwen3moe", "trace test", "model.gguf"),
             (r.Header.Layers, r.Header.Experts, r.Header.K, r.Header.Architecture, r.Header.Name, r.Header.File));
-        Assert.Equal(new RouteCacheEvent(2, 1234, 3, 3, 1, 0, 1, 32, 8, 1, 128, 0), r.Events[0]);
+        Assert.Equal(new RouteCacheEvent(2, 1234, 3, 3, 1, 0, 1, 32, 8, 1, 128, 0, 64, 0.25), r.Events[0]);
         Assert.Equal(new RouteStepEvent(RoutePhase.Prefill, 2), r.Events[1]);
         var prefill = (RouteBatchEvent)r.Events[2];
         Assert.Equal([299, 1, 2, 3], prefill.Ids);
@@ -190,7 +191,31 @@ public class RouteTraceTests
         }
     }
 
-    private static void AssertReplayMatches(RouteTraceReader cache, bool perLayer)
+    /// <summary>The same with admission: the reference protocol starts a background upload only when the miss's
+    /// decayed use count (written out on its own here) beats its LRU victim's; the simulator's <c>lru+admit</c>, which
+    /// runs the engine's <see cref="ExpertAdmission"/>, gives the same decisions and uploads, and admission starts fewer
+    /// uploads than none.</summary>
+    [Theory]
+    [InlineData(64, false, 128, 0.25)]
+    [InlineData(24, true, 32, 0)]
+    [InlineData(64, false, 16, 1)]
+    public void ReplayWithAdmissionReproducesTheReference(int slots, bool perLayer, double halfLife, double promptWeight)
+    {
+        using var dir = new TempDir();
+        RouteTraceReader routing = SyntheticRouting(dir["routing.dlrt"]);
+        RouteTraceReader cache = ReferenceProtocol.Write(dir["cache.dlrt"], routing, slots, perLayer, halfLife, promptWeight);
+        RouteCacheEvent cfg = cache.Events.OfType<RouteCacheEvent>().Single();
+        Assert.Equal((halfLife, promptWeight), (cfg.AdmitHalfLife, cfg.AdmitPromptWeight));
+        string spec = string.Create(CultureInfo.InvariantCulture, $"lru+admit:{halfLife}:{promptWeight}");
+        AssertReplayMatches(cache, perLayer, spec);
+        RouteTraceReader plain = ReferenceProtocol.Write(dir["plain.dlrt"], routing, slots, perLayer);
+        ExpertSimResult all = ExpertCacheSim.Run(plain, new ExpertCacheSimOptions { Policy = ExpertPolicySpec.Parse("lru") });
+        ExpertSimResult admitted = ExpertCacheSim.Run(plain, new ExpertCacheSimOptions { Policy = ExpertPolicySpec.Parse(spec) });
+        Assert.True(admitted.Decode.BackgroundUploads < all.Decode.BackgroundUploads,
+            $"{admitted.Decode.BackgroundUploads} uploads with admission, {all.Decode.BackgroundUploads} without");
+    }
+
+    private static void AssertReplayMatches(RouteTraceReader cache, bool perLayer, params string[] policies)
     {
         long batches = cache.Events.OfType<RouteBatchEvent>().Count();
         ExpertSimResult recorded = ExpertCacheSim.Run(cache, new ExpertCacheSimOptions
@@ -207,7 +232,7 @@ public class RouteTraceTests
         Assert.InRange(recorded.Decode.HitRate, 0.05, 0.98);
         Assert.True(recorded.Decode.BackgroundUploads > 0);
         Assert.True(recorded.Prefill.Uploaded > 0);
-        foreach (string policy in new[] { "lru", "lru-generic" })
+        foreach (string policy in policies.Length > 0 ? policies : ["lru", "lru-generic"])
         {
             ExpertSimResult modeled = ExpertCacheSim.Run(cache, new ExpertCacheSimOptions { Policy = ExpertPolicySpec.Parse(policy) });
             Assert.True(modeled.Mismatches == 0, $"{policy}, modeled uploads: {modeled.Mismatches} batches differ, first {modeled.FirstMismatch}");
@@ -309,6 +334,11 @@ public class RouteTraceTests
     {
         ExpertPolicySpec s = ExpertPolicySpec.Parse("crf:32:0.25+admit:64");
         Assert.Equal(("crf", 32d, 0.25d, (double?)64d), (s.Name, s.HalfLife, s.PrefillWeight, s.AdmitHalfLife));
+        Assert.Equal(ExpertAdmission.DefaultPromptWeight, s.AdmitPromptWeight);
+        ExpertPolicySpec a = ExpertPolicySpec.Parse("lru+admit");
+        Assert.Equal((ExpertAdmission.DefaultHalfLife, ExpertAdmission.DefaultPromptWeight), (a.AdmitHalfLife!.Value, a.AdmitPromptWeight));
+        Assert.Equal(1d, ExpertPolicySpec.Parse("lru+admit:64:1").AdmitPromptWeight);
+        Assert.Throws<FormatException>(() => ExpertPolicySpec.Parse("lru+admit:0"));
         Assert.Equal((16d, 1d), (ExpertPolicySpec.Parse("hot").HalfLife, ExpertPolicySpec.Parse("hot").PrefillWeight));
         Assert.Equal(11, ExpertPolicySpec.ParseList("all").Count);
         Assert.Throws<FormatException>(() => ExpertPolicySpec.Parse("mru"));
@@ -331,6 +361,11 @@ public class RouteTraceTests
             private readonly List<int> _scanned = new();
 
             public bool Has(int key) => _order.Contains(key);
+
+            public bool Full => _order.Count >= capacity;
+
+            /// <summary>The key an insert would evict (null: it is pinned).</summary>
+            public int? Victim => _pinned.Contains(_order[^1]) ? null : _order[^1];
 
             public void Begin()
             {
@@ -377,7 +412,8 @@ public class RouteTraceTests
             }
         }
 
-        public static RouteTraceReader Write(string path, RouteTraceReader routing, int slots, bool perLayer)
+        public static RouteTraceReader Write(string path, RouteTraceReader routing, int slots, bool perLayer,
+            double admitHalfLife = 0, double promptWeight = 0)
         {
             RouteTraceHeader h = routing.Header;
             int layers = h.Layers, nExp = h.Experts, k = h.K;
@@ -386,10 +422,17 @@ public class RouteTraceTests
                 ? Enumerable.Range(0, layers).Select(i => new ListLru(slots / layers + (i < slots % layers ? 1 : 0))).ToArray()
                 : [new ListLru(slots)];
             var pending = new List<(int Layer, int Expert)>();
+            // Admission: per (layer, expert) a use count and the layer clock at its last use; a clock per layer that a
+            // decode row advances by 1 and a prompt row by the prompt weight; the count halves every half-life.
+            var count = new Dictionary<(int, int), (double Count, double At)>();
+            var clock = new double[layers];
+            double Decayed(int l, int x) => count.TryGetValue((l, x), out var v)
+                ? v.Count * Math.Pow(2, -(clock[l] - v.At) / admitHalfLife)
+                : 0;
             using (var w = new RouteTraceWriter(path, c, "reference"))
             {
                 w.Cache(2, slots, perLayer ? layers : 0, layers, (byte)ExpertMissPolicy.Cpu, (byte)ExpertMissPolicy.Upload,
-                    (byte)ExpertMissPolicy.Cpu, 32, 8, 1, 0, 0);
+                    (byte)ExpertMissPolicy.Cpu, 32, 8, 1, 0, 0, admitHalfLife, admitHalfLife > 0 ? promptWeight : 0);
                 foreach (RouteTraceEvent e in routing.Events)
                 {
                     if (e is RouteStepEvent s)
@@ -423,6 +466,14 @@ public class RouteTraceTests
                     int[] distinct = ids.Distinct().Order().ToArray();
                     var decision = new Dictionary<int, RouteDecision>();
                     cur.Begin();
+                    double weight = b.Phase == RoutePhase.Decode ? 1 : promptWeight;
+                    if (admitHalfLife > 0 && weight > 0)
+                    {
+                        foreach (int x in distinct)
+                        {
+                            count[(b.Layer, x)] = (Decayed(b.Layer, x) + weight, clock[b.Layer]);
+                        }
+                    }
                     int hits = 0;
                     foreach (int x in distinct)
                     {
@@ -441,20 +492,38 @@ public class RouteTraceTests
                         {
                             decision[x] = RouteDecision.Cpu;
                         }
-                        int best = -1;
-                        float bestW = -1;
-                        for (int p = 0; p < pairs; p++)
+                        // The highest-weight miss whose count beats the victim's (any, without admission).
+                        var refused = new HashSet<int>();
+                        while (true)
                         {
-                            if (decision[ids[p]] == RouteDecision.Cpu && b.Weights![p] > bestW)
+                            int best = -1;
+                            float bestW = -1;
+                            for (int p = 0; p < pairs; p++)
                             {
-                                best = ids[p];
-                                bestW = b.Weights[p];
+                                if (decision[ids[p]] == RouteDecision.Cpu && !refused.Contains(ids[p]) && b.Weights![p] > bestW)
+                                {
+                                    best = ids[p];
+                                    bestW = b.Weights[p];
+                                }
                             }
-                        }
-                        if (best >= 0)
-                        {
+                            if (best < 0)
+                            {
+                                break;
+                            }
+                            if (admitHalfLife > 0 && cur.Full)
+                            {
+                                int? victim = cur.Victim;
+                                (int vl, int vx) = victim is not { } v ? (-1, -1)
+                                    : perLayer ? (b.Layer, v) : (v / nExp, v % nExp);
+                                if (victim is null || Decayed(b.Layer, best) <= Decayed(vl, vx))
+                                {
+                                    refused.Add(best);
+                                    continue;
+                                }
+                            }
                             pending.Add((b.Layer, best));
                             begun.Add(best);
+                            break;
                         }
                     }
                     else
@@ -477,6 +546,7 @@ public class RouteTraceTests
                     }
                     w.Batch(b.Phase, b.Layer, b.Rows, 0, flags, ids, b.Weights ?? new float[pairs],
                         ids.Select(x => decision[x]).ToArray(), begun.ToArray(), []);
+                    clock[b.Layer] += b.Rows * weight;
                 }
             }
             return RouteTraceReader.Read(path);

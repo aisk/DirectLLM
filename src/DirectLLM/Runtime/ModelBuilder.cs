@@ -371,6 +371,8 @@ internal static partial class ModelBuilder
                 DecodeBound = po.DecodeBound,
                 CpuPolicyUploadsPerLayer = po.DecodeUploads,
                 DecodeUploadsStop = po.DecodeUploadsStop,
+                AdmitHalfLife = po.DecodeAdmitHalfLife,
+                AdmitPromptWeight = po.DecodeAdmitPromptWeight,
                 CopyQueue = po.ExpertCopyQueue ?? AdapterDefaults.CopyQueueFor(Gpu.Device.AdapterName, Gpu.Device.AdapterId,
                     Gpu.Device.Caps),
                 PerLayerCache = po.ExpertPerLayer,

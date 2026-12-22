@@ -152,7 +152,7 @@ public class CommandRunTests
         var rng = new Random(5);
         using (var w = new DirectLLM.Model.RouteTraceWriter(path, config, "sim.gguf"))
         {
-            w.Cache(2, 12, 0, 2, 1, 0, 1, 32, 8, 1, 0, 0);
+            w.Cache(2, 12, 0, 2, 1, 0, 1, 32, 8, 1, 0, 0, 0, 0);
             for (int step = 0; step < 40; step++)
             {
                 w.Step(DirectLLM.Model.RoutePhase.Decode, 1);

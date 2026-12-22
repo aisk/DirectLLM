@@ -3,12 +3,14 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Gpu;
 
-/// <summary>A policy of <c>dllm dev expert-sim</c>, parsed from <c>name[:a[:b]][+admit[:halflife]]</c>:
-/// <c>lru</c> (today's, the engine's own <see cref="ExpertSlotLru"/>), <c>lru-np</c> (scan hits not promoted),
+/// <summary>A policy of <c>dllm dev expert-sim</c>, parsed from <c>name[:a[:b]][+admit[:halflife[:prompt weight]]]</c>:
+/// <c>lru</c> (the engine's own <see cref="ExpertSlotLru"/>; the engine runs <c>lru+admit</c>), <c>lru-np</c> (scan hits not promoted),
 /// <c>crf[:halflife[:prefill weight]]</c> (llama.cpp's ClassLRU, default 128 and 0), <c>hot[:halflife[:prefill
-/// weight]]</c> (ds4's hotness, default 16 and 1), <c>belady</c> (the bound); <c>+admit</c> starts a background upload
-/// only when the miss's decayed use count exceeds its victim's (TinyLFU's rule, half-life default 128).</summary>
-internal sealed record ExpertPolicySpec(string Text, string Name, double HalfLife, double PrefillWeight, double? AdmitHalfLife)
+/// weight]]</c> (ds4's hotness, default 16 and 1), <c>belady</c> (the bound); <c>+admit[:halflife[:prompt weight]]</c>
+/// starts a background upload only when the miss's decayed use count exceeds its victim's: the engine's own admission
+/// (<see cref="ExpertAdmission"/>, with its defaults).</summary>
+internal sealed record ExpertPolicySpec(string Text, string Name, double HalfLife, double PrefillWeight, double? AdmitHalfLife,
+    double AdmitPromptWeight = ExpertAdmission.DefaultPromptWeight)
 {
     /// <summary>The policies <c>--policy all</c> runs.</summary>
     public const string All = "lru,lru-np,crf:32,crf:128,crf:512,crf:128:0.25,crf:128:1,hot,lru+admit,crf:128+admit,belady";
@@ -21,6 +23,7 @@ internal sealed record ExpertPolicySpec(string Text, string Name, double HalfLif
     {
         string t = text.Trim().ToLowerInvariant();
         double? admit = null;
+        double admitPrompt = ExpertAdmission.DefaultPromptWeight;
         int plus = t.IndexOf('+');
         if (plus >= 0)
         {
@@ -29,7 +32,15 @@ internal sealed record ExpertPolicySpec(string Text, string Name, double HalfLif
             {
                 throw new FormatException($"policy '{text}': unknown suffix '+{a[0]}' (only +admit)");
             }
-            admit = a.Length > 1 ? Number(a[1], text) : 128;
+            admit = a.Length > 1 ? Number(a[1], text) : ExpertAdmission.DefaultHalfLife;
+            if (admit <= 0)
+            {
+                throw new FormatException($"policy '{text}': the admission half-life must be positive");
+            }
+            if (a.Length > 2)
+            {
+                admitPrompt = Number(a[2], text);
+            }
             t = t[..plus];
         }
         string[] p = t.Split(':');
@@ -52,7 +63,7 @@ internal sealed record ExpertPolicySpec(string Text, string Name, double HalfLif
         {
             throw new FormatException($"policy '{text}': {p[0]} takes no parameters");
         }
-        return new ExpertPolicySpec(text.Trim(), p[0], h, w, admit);
+        return new ExpertPolicySpec(text.Trim(), p[0], h, w, admit, admitPrompt);
     }
 
     private static double Number(string s, string text) =>
@@ -212,8 +223,8 @@ internal sealed class ExpertCacheSim
     // Modeled background uploads in flight: (layer, expert, commit points seen).
     private readonly List<(int Layer, int Expert, int Points)> _pending = new();
 
-    // Admission's use counts (+admit): decayed per layer in decode tokens.
-    private ScoredSlotPolicy? _admit;
+    // Admission's use counts (+admit): the engine's.
+    private ExpertAdmission? _admit;
 
     // Belady's oracle: per cache batch, the next use of each distinct expert.
     private long[][]? _future;
@@ -357,7 +368,7 @@ internal sealed class ExpertCacheSim
             _slotBase = [0, slots];
         }
         _admit = _o.Policy.AdmitHalfLife is { } h
-            ? new ScoredSlotPolicy(1, _layers * _nExp, SlotScore.Hot, h, 0, experts: _nExp)
+            ? new ExpertAdmission(_layers, _nExp, h, _o.Policy.AdmitPromptWeight)
             : null;
     }
 
@@ -601,7 +612,7 @@ internal sealed class ExpertCacheSim
             {
                 policy.Future(keyBase + e, future[i]);
             }
-            _admit?.TryHit(b.Layer * _nExp + e, use);
+            _admit?.Use(b.Layer, e, use);
             if (policy.TryHit(keyBase + e, use))
             {
                 _hit[e] = true;
@@ -711,16 +722,12 @@ internal sealed class ExpertCacheSim
             return true;
         }
         int victim = policy.Victim();
-        if (victim == -1)
-        {
-            return true;
-        }
         if (victim < 0)
         {
-            return false;
+            return _admit.Admits(layer, expert, victim, 0);
         }
-        int victimGlobal = _perLayer ? layer * _nExp + victim : victim;
-        return _admit.Count(layer * _nExp + expert) > _admit.Count(victimGlobal);
+        (int vl, int ve) = _perLayer ? (layer, victim) : (victim / _nExp, victim % _nExp);
+        return _admit.Admits(layer, expert, vl, ve);
     }
 
     private bool Pending(int layer, int expert)

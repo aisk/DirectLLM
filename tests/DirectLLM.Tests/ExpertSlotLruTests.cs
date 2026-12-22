@@ -147,4 +147,49 @@ public class ExpertSlotLruTests
         Assert.Equal(-1, lru2.Allocate(4, out _)); // nothing left
         Assert.Equal(0, lru2.Used);
     }
+
+    [Fact]
+    public void VictimIsWhatAllocateEvicts()
+    {
+        var lru = new ExpertSlotLru(2, 10);
+        Assert.Equal(-1, lru.Victim()); // a free slot
+        lru.Allocate(3, out _);
+        lru.Allocate(4, out _);
+        Assert.Equal(-2, lru.Victim()); // both pinned in this batch
+        lru.BeginBatch();
+        Assert.Equal(3, lru.Victim());
+        lru.TryHit(3, out _);
+        Assert.Equal(4, lru.Victim());
+        lru.Allocate(5, out int evicted);
+        Assert.Equal(4, evicted);
+    }
+
+    [Fact]
+    public void AdmissionCountsDecayWithTheLayersClock()
+    {
+        var a = new ExpertAdmission(layers: 2, experts: 8, halfLife: 4, promptWeight: 0.5);
+        a.Use(0, 1, SlotUse.Decode);
+        a.Advance(0, 1, SlotUse.Decode);
+        a.Use(0, 1, SlotUse.Decode);
+        a.Advance(0, 3, SlotUse.Decode);
+        // 1 * 2^(-1/4) + 1 at clock 1, then 3 decode tokens: (1.8409) * 2^(-3/4).
+        Assert.Equal((Math.Pow(2, -0.25) + 1) * Math.Pow(2, -0.75), a.Count(0, 1), 12);
+        // Layer 1's clock did not move.
+        a.Use(1, 1, SlotUse.Decode);
+        Assert.Equal(1, a.Count(1, 1), 12);
+        // Prompt tokens count and age at half weight; commits neither.
+        a.Use(1, 2, SlotUse.Scan);
+        a.Advance(1, 8, SlotUse.Scan);
+        a.Use(1, 2, SlotUse.Commit);
+        a.Advance(1, 100, SlotUse.Commit);
+        Assert.Equal(0.5 * 0.5, a.Count(1, 2), 12);
+        Assert.Equal(0.5, a.Count(1, 1), 12);
+        // Admission: a free slot admits, a pinned victim refuses, else the larger count wins (ties refuse).
+        Assert.True(a.Admits(0, 7, -1, 0));
+        Assert.False(a.Admits(0, 1, -2, 0));
+        Assert.True(a.Admits(1, 1, 1, 2));
+        Assert.False(a.Admits(1, 2, 1, 1));
+        Assert.False(a.Admits(0, 6, 0, 7));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ExpertAdmission(1, 1, halfLife: 0));
+    }
 }

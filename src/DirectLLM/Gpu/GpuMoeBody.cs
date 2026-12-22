@@ -816,6 +816,14 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         }
         _m.Stats.Hits += distinct.Length - misses;
         _m.Stats.Misses += misses;
+        ExpertAdmission? admission = _m.Admission;
+        if (admission is not null)
+        {
+            foreach (int e in distinct)
+            {
+                admission.Use(Layer, e, SlotUse.Decode);
+            }
+        }
         if (lookahead)
         {
             // The next layer's likely experts that are in neither VRAM nor RAM start loading now, behind this
@@ -829,6 +837,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             // The previous layer's combine, the last reader of Extra, ran before the route fence.
             extra = RunCpuExperts(n, k, nExp, nEmbd, normBytes, misses, scan: false, requestUploads: true, warmer, out _);
         }
+        admission?.Advance(Layer, n, SlotUse.Decode);
         if (_m.Trace is { } trace)
         {
             Span<RouteDecision> decisions = Decisions(pairs);
@@ -886,8 +895,12 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             lru.BeginBatch();
         }
         int misses = 0;
+        bool scan = _plan.Tokens >= _m.Options.ScanMinTokens;
+        ExpertAdmission? admission = _m.Admission;
+        SlotUse use = _phase != RoutePhase.Prefill ? SlotUse.Decode : scan ? SlotUse.Scan : SlotUse.Prefill;
         foreach (int e in distinct)
         {
+            admission?.Use(Layer, e, use);
             _passOf[e] = 0;
             if (lru.TryHit(keyBase + e, out int slot))
             {
@@ -908,13 +921,13 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         // weight first) are copied into the cache in the background for later tokens (CommitUploads), so the
         // memcpy never blocks the layer.
         int uploads = policy == ExpertMissPolicy.Upload ? int.MaxValue : 0;
-        bool scan = _plan.Tokens >= _m.Options.ScanMinTokens;
         if (policy == ExpertMissPolicy.Cpu && misses > 0)
         {
             // Every miss runs on the CPU: read them all (in parallel) before the background uploads copy some.
             AcquireMisses(distinct, 0, int.MaxValue, scan);
             RequestBackgroundUploads();
         }
+        admission?.Advance(Layer, _plan.Tokens, use);
         int cpu = 0;
         int queued = 0;
         // The copy queue takes a pipelined layer's uploads. Every earlier reader of a slot this layer evicts ran
@@ -1059,8 +1072,10 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     }
 
     /// <summary>Starts background uploads for the misses of this layer (slot -1 in <see cref="_slotOf"/>) with the
-    /// largest routing weight, at most <see cref="GpuMoeOptions.CpuPolicyUploadsPerLayer"/>. With the arena the
-    /// misses are acquired already; each upload holds its expert until the copy is done.</summary>
+    /// largest routing weight, at most <see cref="GpuMoeOptions.CpuPolicyUploadsPerLayer"/>, each only if the
+    /// admission (<see cref="GpuMoeShared.Admission"/>) lets it evict its victim; a refused miss costs no upload and
+    /// the next one is tried. With the arena the misses are acquired already; each upload holds its expert until the
+    /// copy is done.</summary>
     private void RequestBackgroundUploads()
     {
         ExpertUploader uploader = _m.Uploader!;
@@ -1070,6 +1085,9 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         {
             return; // a measurement: the cache stops changing in decode
         }
+        ExpertAdmission? admission = _m.Admission;
+        Span<int> refused = stackalloc int[Math.Min(pairs, 256)];
+        int refusedCount = 0;
         // Per token: a speculative verify step stands for several decode steps.
         for (int u = 0; u < _m.Options.CpuPolicyUploadsPerLayer * _plan.Tokens; u++)
         {
@@ -1078,7 +1096,8 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             for (int p = 0; p < pairs; p++)
             {
                 int e = _ids[p];
-                if (_slotOf[e] < 0 && _weights[p] > bestW && !uploader.AsyncPending(Layer, e))
+                if (_slotOf[e] < 0 && _weights[p] > bestW && !uploader.AsyncPending(Layer, e) &&
+                    !refused[..refusedCount].Contains(e))
                 {
                     best = e;
                     bestW = _weights[p];
@@ -1087,6 +1106,16 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             if (best < 0 || !uploader.CanBeginAsync)
             {
                 return;
+            }
+            if (admission is not null && !Admits(admission, best))
+            {
+                if (refusedCount == refused.Length)
+                {
+                    return;
+                }
+                refused[refusedCount++] = best;
+                u--; // a refused miss stays on the CPU and uses none of the budget
+                continue;
             }
             IDisposable? hold = _experts.Hold(best);
             if (!uploader.TryBeginAsync(Layer, best, _experts.Get(best), hold))
@@ -1103,6 +1132,20 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
                 _begun[_begunCount++] = best;
             }
         }
+    }
+
+    /// <summary>Whether <paramref name="admission"/> lets the uncached <paramref name="expert"/> of this layer evict the
+    /// expert its slot would take now (the LRU victim).</summary>
+    private bool Admits(ExpertAdmission admission, int expert)
+    {
+        GpuExpertCache cache = _m.Cache!;
+        int victim = cache.LruFor(Layer, out _, out _).Victim();
+        if (victim < 0)
+        {
+            return admission.Admits(Layer, expert, victim, 0);
+        }
+        (int layer, int e) = cache.KeyOwner(Layer, victim);
+        return admission.Admits(Layer, expert, layer, e);
     }
 
     /// <summary>Records the current pass's GEMMs, submits them and starts the next pass, keeping the experts pinned:

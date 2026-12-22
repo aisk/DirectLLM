@@ -74,6 +74,12 @@ internal sealed record GpuMoeOptions
     /// what the uploads cost decode.</summary>
     public int DecodeUploadsStop { get; init; }
 
+    /// <summary>Admission of decode's background uploads (<see cref="ExpertAdmission"/>): a miss is uploaded only when
+    /// its decayed use count exceeds its victim's. The half-life of the counts in decode tokens (0: no admission, every
+    /// upload <see cref="CpuPolicyUploadsPerLayer"/> allows starts) and what a prompt token's use weighs.</summary>
+    public double AdmitHalfLife { get; init; } = ExpertAdmission.DefaultHalfLife;
+    public double AdmitPromptWeight { get; init; } = ExpertAdmission.DefaultPromptWeight;
+
     /// <summary>Batches of at least this many tokens use the grouped expert GEMM; smaller ones one matvec per pair.</summary>
     public int GemmMinTokens { get; init; } = 8;
 

@@ -131,6 +131,10 @@ public class DebugKeysTests
                 case "path":
                     yield return @"C:\Temp\Trace.dlrt";
                     break;
+                case "halflife[:prompt weight]":
+                    yield return "64";
+                    yield return "256:1";
+                    break;
                 case "seconds":
                     yield return "0";
                     yield return "5";
@@ -162,6 +166,13 @@ public class DebugKeysTests
         Assert.Null(DebugKeys.Apply(["route-trace=OFF"]).RouteTrace);
         Assert.Equal(Gpu.DecodeBound.HitNoWait, DebugKeys.Apply(["decode-bound=hit-nowait"]).DecodeBound);
         Assert.Equal((0, 128), (DebugKeys.Apply(["decode-uploads=0"]).DecodeUploads, DebugKeys.Apply(["decode-uploads-stop=128"]).DecodeUploadsStop));
+        Assert.Equal((128d, 0.25d), (new DebugOptions().DecodeAdmitHalfLife, new DebugOptions().DecodeAdmitPromptWeight));
+        Assert.Equal(0d, DebugKeys.Apply(["decode-admit=off"]).DecodeAdmitHalfLife);
+        Assert.Equal(128d, DebugKeys.Apply(["decode-admit=off", "decode-admit=on"]).DecodeAdmitHalfLife);
+        Assert.Equal((64d, 0.25d), (DebugKeys.Apply(["decode-admit=64"]).DecodeAdmitHalfLife, DebugKeys.Apply(["decode-admit=64"]).DecodeAdmitPromptWeight));
+        Assert.Equal((256d, 1d), (DebugKeys.Apply(["decode-admit=256:1"]).DecodeAdmitHalfLife, DebugKeys.Apply(["decode-admit=256:1"]).DecodeAdmitPromptWeight));
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(["decode-admit=-5"]));
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(["decode-admit=64:-1"]));
     }
 
     [Fact]

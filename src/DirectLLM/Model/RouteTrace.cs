@@ -89,7 +89,8 @@ internal enum RouteBatchFlags : byte
 /// <item>Cache (once per GPU MoE state, also after a rebuild): u8 expert mode (0 cpu, 1 resident, 2 cache), u32 slots,
 /// u16 per-layer partitions (0: one global LRU), u16 GPU layers, u8 decode / prefill / verify miss policy (0 upload,
 /// 1 cpu), u16 scan-min tokens, u16 GEMM-min tokens, u16 background uploads per layer and row, u32 decode steps after
-/// which no background upload starts (0: none), u8 decode-bound.</item>
+/// which no background upload starts (0: none), u8 decode-bound; from version 2 f32 admission half-life in decode
+/// tokens (0: no admission, <see cref="Gpu.ExpertAdmission"/>) and f32 its prompt weight.</item>
 /// <item>Step (at layer 0 of each forward pass or super-batch): u8 <see cref="RoutePhase"/>, u32 tokens.</item>
 /// <item>Batch: u8 phase, u16 layer, u16 rows, u16 sub-batch, u8 <see cref="RouteBatchFlags"/>, u16 ids
 /// [rows x k], with Weights fp16 weights [rows x k], with Decisions u8 <see cref="RouteDecision"/> [rows x k], u8
@@ -105,7 +106,7 @@ internal enum RouteBatchFlags : byte
 internal static class RouteTrace
 {
     public const uint Magic = 0x54524C44; // "DLRT"
-    public const ushort Version = 1;
+    public const ushort Version = 2;
 }
 
 /// <summary>Writes a routing trace (<see cref="RouteTrace"/>): records go into a 1 MiB buffer that a background task
@@ -151,7 +152,8 @@ internal sealed class RouteTraceWriter : IDisposable
 
     /// <summary>The expert cache of a GPU MoE state that was just built.</summary>
     public void Cache(byte mode, int slots, int partitions, int gpuLayers, byte decodeMiss, byte prefillMiss,
-        byte verifyMiss, int scanMinTokens, int gemmMinTokens, int uploadsPerLayer, int uploadsStop, byte decodeBound)
+        byte verifyMiss, int scanMinTokens, int gemmMinTokens, int uploadsPerLayer, int uploadsStop, byte decodeBound,
+        double admitHalfLife, double admitPromptWeight)
     {
         lock (_lock)
         {
@@ -168,6 +170,8 @@ internal sealed class RouteTraceWriter : IDisposable
             U16((ushort)Math.Min(uploadsPerLayer, ushort.MaxValue));
             U32((uint)Math.Max(0, uploadsStop));
             U8(decodeBound);
+            F32((float)admitHalfLife);
+            F32((float)admitPromptWeight);
         }
     }
 
@@ -378,6 +382,8 @@ internal sealed class RouteTraceWriter : IDisposable
 
     private void I64(long v) => BinaryPrimitives.WriteInt64LittleEndian(Reserve(8), v);
 
+    private void F32(float v) => BinaryPrimitives.WriteSingleLittleEndian(Reserve(4), v);
+
     private void Str(string s)
     {
         byte[] b = Encoding.UTF8.GetBytes(s);
@@ -397,7 +403,7 @@ internal abstract record RouteTraceEvent;
 /// <summary>The expert cache of a GPU MoE state (see the Cache record of <see cref="RouteTrace"/>).</summary>
 internal sealed record RouteCacheEvent(byte Mode, int Slots, int Partitions, int GpuLayers, byte DecodeMiss,
     byte PrefillMiss, byte VerifyMiss, int ScanMinTokens, int GemmMinTokens, int UploadsPerLayer, int UploadsStop,
-    byte DecodeBound) : RouteTraceEvent
+    byte DecodeBound, double AdmitHalfLife = 0, double AdmitPromptWeight = 0) : RouteTraceEvent
 {
     /// <summary>Expert mode Cache (2): the cache serves decode.</summary>
     public bool CacheMode => Mode == 2;
@@ -452,7 +458,7 @@ internal sealed class RouteTraceReader
             throw new InvalidDataException("not a DirectLLM routing trace (no DLRT magic)");
         }
         ushort version = BinaryPrimitives.ReadUInt16LittleEndian(d[4..]);
-        if (version != RouteTrace.Version)
+        if (version is < 1 or > RouteTrace.Version)
         {
             throw new InvalidDataException($"routing trace version {version}; this build reads {RouteTrace.Version}");
         }
@@ -468,7 +474,7 @@ internal sealed class RouteTraceReader
             int start = at;
             try
             {
-                events.Add(ReadEvent(d, ref at, k));
+                events.Add(ReadEvent(d, ref at, k, version));
             }
             catch (IndexOutOfRangeException)
             {
@@ -486,14 +492,17 @@ internal sealed class RouteTraceReader
         return new RouteTraceReader(header, events, truncated);
     }
 
-    private static RouteTraceEvent ReadEvent(ReadOnlySpan<byte> d, ref int at, int k)
+    private static RouteTraceEvent ReadEvent(ReadOnlySpan<byte> d, ref int at, int k, int version)
     {
         var type = (RouteTraceRecord)d[at++];
         switch (type)
         {
             case RouteTraceRecord.Cache:
-                return new RouteCacheEvent(d[at++], (int)U32(d, ref at), U16(d, ref at), U16(d, ref at), d[at++], d[at++],
-                    d[at++], U16(d, ref at), U16(d, ref at), U16(d, ref at), (int)U32(d, ref at), d[at++]);
+            {
+                var cache = new RouteCacheEvent(d[at++], (int)U32(d, ref at), U16(d, ref at), U16(d, ref at), d[at++],
+                    d[at++], d[at++], U16(d, ref at), U16(d, ref at), U16(d, ref at), (int)U32(d, ref at), d[at++]);
+                return version < 2 ? cache : cache with { AdmitHalfLife = F32(d, ref at), AdmitPromptWeight = F32(d, ref at) };
+            }
             case RouteTraceRecord.Step:
                 return new RouteStepEvent((RoutePhase)d[at++], (int)U32(d, ref at));
             case RouteTraceRecord.Batch:
@@ -565,6 +574,13 @@ internal sealed class RouteTraceReader
     private static uint U32(ReadOnlySpan<byte> d, ref int at)
     {
         uint v = BinaryPrimitives.ReadUInt32LittleEndian(d.Slice(at, 4));
+        at += 4;
+        return v;
+    }
+
+    private static float F32(ReadOnlySpan<byte> d, ref int at)
+    {
+        float v = BinaryPrimitives.ReadSingleLittleEndian(d.Slice(at, 4));
         at += 4;
         return v;
     }

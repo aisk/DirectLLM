@@ -131,14 +131,23 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             return lru.Find(keyBase + expert) >= 0;
         };
         Preload = KeepsHotExperts ? new HotExpertPreload(this, file) : null;
+        Admission = options.Mode == ExpertMode.Cache && Cache is not null && Uploader is not null &&
+                    options.AdmitHalfLife > 0
+            ? new ExpertAdmission(c.LayerCount, c.ExpertCount, options.AdmitHalfLife,
+                options.AdmitPromptWeight)
+            : null;
         Trace = cpu.RouteTrace;
         Trace?.Cache((byte)options.Mode, cacheSlotsBuilt, Cache is { PerLayer: true } ? gpuLayers : 0, gpuLayers,
             (byte)options.DecodeMissPolicy, (byte)options.PrefillMissPolicy, (byte)options.VerifyMissPolicy,
             options.ScanMinTokens, options.GemmMinTokens, options.CpuPolicyUploadsPerLayer, options.DecodeUploadsStop,
-            (byte)options.DecodeBound);
+            (byte)options.DecodeBound, Admission?.HalfLife ?? 0, Admission?.PromptWeight ?? 0);
         gpu.PendingWorkDiscarded += OnPendingWorkDiscarded;
         gpu.BatchCompleting += OnBatchCompleting;
     }
+
+    /// <summary>Admission of decode's background uploads (Cache mode; null: off), counting the uses of every cache
+    /// batch.</summary>
+    public ExpertAdmission? Admission { get; }
 
     /// <summary>The routing trace (debug key route-trace), or null.</summary>
     public RouteTraceWriter? Trace { get; }

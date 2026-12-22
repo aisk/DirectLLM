@@ -42,6 +42,11 @@ internal sealed record DebugOptions
     /// (<see cref="Gpu.GpuMoeOptions.CpuPolicyUploadsPerLayer"/>).</summary>
     public int DecodeUploads { get; init; } = 1;
 
+    /// <summary>Admission of decode's background uploads (<see cref="Gpu.ExpertAdmission"/>): the half-life of the use
+    /// counts in decode tokens (0: off, every upload the budget allows starts) and a prompt token's weight.</summary>
+    public double DecodeAdmitHalfLife { get; init; } = Gpu.ExpertAdmission.DefaultHalfLife;
+    public double DecodeAdmitPromptWeight { get; init; } = Gpu.ExpertAdmission.DefaultPromptWeight;
+
     /// <summary>No background upload starts after this many decode steps after a prompt (0: no stop;
     /// <see cref="Gpu.GpuMoeOptions.DecodeUploadsStop"/>).</summary>
     public int DecodeUploadsStop { get; init; }

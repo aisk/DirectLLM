@@ -17,8 +17,9 @@ internal static class ExpertSimCommand
         var trace = new Option<string>("--trace") { Description = "Routing trace file (--debug route-trace=PATH)", Required = true };
         var policy = new Option<string>("--policy")
         {
-            Description = "Policies, comma-separated: lru (today's), lru-np (scan hits not promoted), crf[:halflife[:prefill weight]] " +
-                          "(llama.cpp's ClassLRU), hot[:halflife[:prefill weight]] (ds4), belady (the bound), each optionally +admit[:halflife]; " +
+            Description = "Policies, comma-separated: lru (the engine's eviction; the engine runs lru+admit), lru-np (scan hits not promoted), crf[:halflife[:prefill weight]] " +
+                          "(llama.cpp's ClassLRU), hot[:halflife[:prefill weight]] (ds4), belady (the bound), each optionally +admit[:halflife[:prompt weight]] (the engine's admission, default " +
+                          $"{ExpertAdmission.DefaultHalfLife}:{ExpertAdmission.DefaultPromptWeight}); " +
                           $"all = {ExpertPolicySpec.All}",
             DefaultValueFactory = _ => "lru",
         };
