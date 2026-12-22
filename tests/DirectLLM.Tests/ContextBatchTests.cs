@@ -20,14 +20,15 @@ public class ContextBatchTests
 
     /// <summary>Over a sweep of card sizes: the batch is the batch rule's at the chosen context, the context at most
     /// the context rule's, and it keeps three quarters of the floor's turn speed; a smaller one is chosen only when
-    /// the context rule's would not. A slot cache on a small card is where this moves the context.</summary>
+    /// the context rule's would not. A slot cache on a small card is where this moves the context: the golden plans
+    /// of Qwen3-30B-A3B and Qwen4-35B-A3B pin those moves; the synthetic 30B MoE moved at 2.75-3 GiB (8192 / 512
+    /// against 4096 / 512) only while the prefill estimate charged a small cache 30-40% too little, and keeps 8192 now.</summary>
     [Theory]
     [InlineData("moe30b")]
     [InlineData("dense8b")]
     public void KeepsTheContextRuleUnlessItsBatchSlowsTheTurn(string model)
     {
         ModelInventory inv = model == "moe30b" ? Moe30B() : Dense8B();
-        int moved = 0;
         for (double gib = 1.5; gib <= 16; gib += 0.25)
         {
             HardwareInfo hw = Machine(gib, 32);
@@ -46,15 +47,10 @@ public class ContextBatchTests
             }
             if (ctx < byDecode)
             {
-                moved++;
                 Assert.True(ContextSize.AutoFullDecodeShare * Turn(inv, hw, byDecode, Batch(inv, hw, byDecode)) > floor,
                     $"{gib} GiB: {note}");
                 Assert.Contains("turn", note);
             }
-        }
-        if (model == "moe30b")
-        {
-            Assert.True(moved > 0, "no card size moved the context");
         }
     }
 

@@ -4,8 +4,35 @@ namespace DirectLLM.Runtime;
 /// exp(-<see cref="Scale"/> f^<see cref="Exponent"/>). Routing is skewed and consecutive tokens share experts, so hits
 /// beat the uniform estimate f; how much depends on the family's router (Qwen3's 128 experts concentrate more than
 /// Qwen3.5's 256), so each architecture has its own fit (<see cref="IModelArchitecture.ExpertHitCurve"/>).</summary>
-internal sealed record ExpertHitCurve(double Scale, double Exponent, double Clustering = ExpertHitCurve.DefaultClustering)
+internal sealed record ExpertHitCurve(double Scale, double Exponent, double Clustering = ExpertHitCurve.DefaultClustering,
+    double Spread = ExpertHitCurve.DefaultSpread)
 {
+    /// <summary>The <see cref="Spread"/> fitted to Qwen3-30B-A3B and Qwen4-35B-A3B (both within 5% from 128 to 1024
+    /// tokens).</summary>
+    public const double DefaultSpread = 3000;
+
+    /// <summary>The share of a layer's <paramref name="experts"/> that <paramref name="tokens"/> tokens of a prefill
+    /// batch pick at least once, <paramref name="k"/> each: the experts' popularity falls off geometrically over the
+    /// <see cref="Spread"/> from the most to the least used (log-uniform), each picked by a token with probability k
+    /// times its share. Routing is so skewed that a batch touches far fewer experts than even picks would (the uploads of
+    /// single batches on the docs: Qwen3-30B-A3B 60% of 128 experts at 128 tokens, 76% at 512, 83% at 1024, 90% at
+    /// 4096; Qwen4-35B-A3B 46% of 256 at 128, 66% at 512, 79% at 1024). What a prefill uploads per layer and batch when the cache cannot keep a layer's
+    /// experts between batches (<see cref="PlacementSolver.PrefillOf"/>).</summary>
+    public double DistinctShare(int tokens, int experts, int k)
+    {
+        if (tokens <= 0 || experts <= 0)
+        {
+            return 0;
+        }
+        double r = Math.Pow(Spread, -1.0 / Math.Max(1, experts - 1)), sum = (1 - Math.Pow(r, experts)) / (1 - r);
+        double touched = 0, w = 1;
+        for (int i = 0; i < experts; i++, w *= r)
+        {
+            touched += 1 - Math.Pow(1 - Math.Min(1, k * w / sum), tokens);
+        }
+        return touched / experts;
+    }
+
     /// <summary>Measured on Qwen3-30B-A3B and Qwen3.5-35B-A3B (top-8): the share of MoE layers with a miss is that of
     /// independent misses over 0.6 k experts (91% hits: 34% of the layers, not 1 - 0.91^8 = 53%).</summary>
     public const double DefaultClustering = 0.6;

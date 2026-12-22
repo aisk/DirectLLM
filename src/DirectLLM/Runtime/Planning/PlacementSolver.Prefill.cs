@@ -52,15 +52,22 @@ internal static partial class PlacementSolver
     /// attends to at the batch's middle position;</item>
     /// <item>a recurrent (Gated DeltaNet) layer's token-by-token state update
     /// (<see cref="PrefillConstants.RecurrentFlopsPerState"/> per state float at the calibrated rate);</item>
-    /// <item>routed experts not resident in VRAM: the distinct experts the tokens of an upload group pick
-    /// (E(1 - (1 - k/E)^n)), the share the cache misses (<see cref="PrefillConstants.MissShare"/> of the share it does
-    /// not hold; all of them in the first group when <c>cold</c>: the cache of a fresh load is empty) uploaded at the
-    /// calibrated upload rate. An upload group is a batch, or a super-batch (<see cref="PlacementPlan.SuperBatchTokens"/>,
-    /// whose sub-batches share one upload per layer); without prefill slots the experts are computed on the CPU. On
-    /// the copy queue (<see cref="PlacementPlan.ExpertCopyQueue"/>) the uploads run beside the group's kernels and cost
-    /// only what <see cref="PrefillConstants.CopyQueueOverlap"/> of its GEMM time does not cover, or
+    /// <item>routed experts not resident in VRAM: the distinct experts the tokens of an upload group pick (the family's
+    /// skewed routing, <see cref="ExpertHitCurve.DistinctShare"/>), less those the cache holds from before the group
+    /// (<see cref="PrefillConstants.RetainShare"/> times the family's decode hit rate at the share of the experts it
+    /// holds, raised to <see cref="PrefillConstants.RetainExponent"/>; none in the first group when <c>cold</c>: the
+    /// cache of a fresh load is empty, and that group's uploads reach only <see cref="PrefillConstants.ColdUploadShare"/>
+    /// of the rate), uploaded at the calibrated upload rate. An upload group
+    /// is a batch, or a super-batch (<see cref="PlacementPlan.SuperBatchTokens"/>, whose sub-batches share one upload
+    /// per layer); without prefill slots the experts are computed on the CPU. On the copy queue
+    /// (<see cref="PlacementPlan.ExpertCopyQueue"/>) the uploads run beside the group's kernels and cost only what
+    /// <see cref="PrefillConstants.CopyQueueOverlap"/> of its GEMM time does not cover, or
     /// <see cref="PrefillConstants.RouteAheadOverlap"/> with route-ahead in a super-batch of two or more sub-batches,
     /// whose first sub-batch's route readbacks then run behind the later ones' token mixers.</item>
+    /// <item>a cache that cannot keep a layer's experts between batches (per-layer partitions of a few slots, or a
+    /// global cache smaller than a token's experts of every layer) streams them: every batch uploads what it picks less
+    /// what the layer's slots hold, in passes of those slots (<see cref="PrefillConstants.StreamPassSeconds"/> per
+    /// restart), with no super-batch reuse and the copies behind the GEMMs.</item>
     /// </list>
     /// Each CPU layer is streamed through the GPU or computed on the CPU as the stream model decides (reading its
     /// weights and the experts its tokens pick at the CPU's bandwidth). A wanted MTP draft head adds its layer (the weights of
@@ -99,6 +106,21 @@ internal static partial class PlacementSolver
             return Math.Min(1, slots / ((double)count * experts));
         }
         bool gpuExperts = mode is ExpertMode.Resident or ExpertMode.Cache || p.PrefillExpertSlots > 0;
+        // A cache that cannot keep a layer's experts from one batch to the next (per-layer partitions of a few slots, or
+        // a global LRU smaller than one token's experts of every layer: GpuMoeShared.UsesPerLayerPartitions) streams
+        // them: each batch uploads the experts its tokens pick that the layer's slots do not hold, in passes of the
+        // layer's slots, each pass's copies after the GEMMs that read the slots before. Super-batches keep nothing
+        // there (the slots cannot hold a sub-batch's pins and the next one's experts).
+        int cacheSlots = mode == ExpertMode.Cache ? p.ExpertSlots : p.PrefillExpertSlots;
+        bool perLayer = GpuMoeShared.UsesPerLayerPartitions(cacheSlots, count, used, o.Debug.ExpertPerLayer);
+        bool streaming = c.IsMoe && count > 0 && gpuExperts && mode != ExpertMode.Resident && cacheSlots > 0 &&
+                         (perLayer || cacheSlots < count * used);
+        double layerSlots = perLayer ? (double)cacheSlots / count : cacheSlots, kept = perLayer ? layerSlots : 0;
+        ExpertHitCurve routing = ModelArchitectures.Of(c).ExpertHitCurve;
+        if (streaming)
+        {
+            superBatch = maxBatch;
+        }
         StreamCostModel? stream = p.StreamCost;
         double qFlopsPerKey = 4.0 * c.QDim;
         // The attention paths a load of this plan runs: the debug key attn-tile, DirectML where the plan reserved it.
@@ -113,9 +135,6 @@ internal static partial class PlacementSolver
         bool mtpGpu = mtp && p.MtpOnGpu;
         double Efficiency(double rows) => rows / (rows + k.GemmHalfRows);
         double Touched(int n) => experts * (1 - Math.Pow(1 - (double)used / experts, n));
-        // The experts an upload group's tokens pick, for the uploads: routing favours some experts, so a group's picks
-        // touch as many as fewer even picks would.
-        double TouchedSkewed(int n) => experts * (1 - Math.Pow(1 - (double)used / experts, n * k.PickShare));
 
         // The MTP layer (layer n_layer of the per-layer settings) attends as its kind does: Qwen4's selects its keys.
         double AttentionSeconds(int i, int n, int p0, bool mtpLayer)
@@ -198,10 +217,26 @@ internal static partial class PlacementSolver
                 int group = Math.Min(superBatch, position + tokens - g);
                 // Uploads: once per layer and group, of the distinct experts the group's tokens pick.
                 double uploads = 0;
-                if (c.IsMoe && count > 0)
+                if (streaming)
                 {
-                    double touched = TouchedSkewed(group);
-                    double share = cold && first ? 1 : Math.Min(1, k.MissShare * (1 - Cached(g + group / 2.0)));
+                    // Every batch: the distinct experts it picks less what the layer's slots kept (nothing when cold),
+                    // and a pass restart per filling of the slots.
+                    double distinct = experts * routing.DistinctShare(group, experts, used);
+                    double missed = Math.Max(0, distinct - (cold && first ? 0 : kept));
+                    double restarts = Math.Max(0, Math.Ceiling(missed / Math.Max(1, layerSlots)) - 1);
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (inv.ExpertBytes[i] > 0)
+                        {
+                            uploads += missed * inv.ExpertBytes[i] / m.UploadBandwidth + restarts * k.StreamPassSeconds;
+                        }
+                    }
+                }
+                else if (c.IsMoe && count > 0)
+                {
+                    double touched = experts * routing.DistinctShare(group, experts, used);
+                    double share = cold && first ? 1
+                        : Math.Max(0, 1 - Math.Min(1, k.RetainShare * Math.Pow(routing.HitRate(Cached(g + group / 2.0)), k.RetainExponent)));
                     for (int i = 0; i < count; i++)
                     {
                         if (inv.ExpertBytes[i] > 0 && gpuExperts && mode != ExpertMode.Resident)
@@ -209,6 +244,11 @@ internal static partial class PlacementSolver
                             uploads += touched * share * inv.ExpertBytes[i] / m.UploadBandwidth;
                         }
                     }
+                }
+                if (cold && first && !streaming)
+                {
+                    // A fresh load reads the experts' pages of the mapped file for the first time.
+                    uploads /= k.ColdUploadShare;
                 }
                 first = false;
                 // Route-ahead: in a super-batch of two or more sub-batches, the later sub-batches' token mixers run
@@ -243,7 +283,7 @@ internal static partial class PlacementSolver
                     }
                 }
                 // On the copy queue the uploads run beside the GPU's kernels, hidden up to a share of the GEMM time.
-                double overlap = !p.ExpertCopyQueue ? 0 : ahead ? k.RouteAheadOverlap : k.CopyQueueOverlap;
+                double overlap = !p.ExpertCopyQueue || streaming ? 0 : ahead ? k.RouteAheadOverlap : k.CopyQueueOverlap;
                 t += gpu + new PrefillTerms(0, 0, Math.Max(0, uploads - overlap * gpu.Gemm), 0);
             }
             return t;
@@ -315,9 +355,6 @@ internal sealed record PrefillConstants
     /// expert (n k / E): an expert's rows fill whole tiles.</summary>
     public required double ExpertHalfRows { get; init; }
 
-    /// <summary>The picks of an upload group touch as many experts as this share of its picks spread evenly would
-    /// (routing favours some experts): the uploads of small batches.</summary>
-    public required double PickShare { get; init; }
 
     /// <summary>Share of the calibrated GEMM rate of the tiled kernel at head dim 64 and 128 (RX 6800: 6.7-6.8
     /// TFLOP/s on Qwen3-8B and Qwen3-0.6B, GpuBench <c>attntile</c> and <c>dmlsweep</c>; 6.3 on Qwen3-30B-A3B's groups
@@ -356,10 +393,19 @@ internal sealed record PrefillConstants
     /// small GEMMs over a batch of rows: Qwen4-35B-A3B 0.26 ms a token, Ryzen 7 5700X).</summary>
     public required double CpuMtpFillShare { get; init; }
 
-    /// <summary>Share of the experts a group touches and the cache does not hold that a prefill uploads: the cache
-    /// keeps the hot experts, and a batch's cold picks are fewer than an even spread of picks says. Fitted to the
-    /// difference super-batches make (one upload per 4096 tokens instead of one per batch).</summary>
-    public required double MissShare { get; init; }
+    /// <summary>Share of the experts an upload group picks that the cache holds from before the group, against the
+    /// family's decode hit rate at the share of the GPU layers' experts the cache holds (<see cref="ExpertHitCurve"/>),
+    /// raised to <see cref="RetainExponent"/>: a group of many tokens picks colder experts than one decoded token, and
+    /// the cache's young slots hold fewer hot ones. Fitted to the measured uploads and speeds of hog-vram=0 to 12G
+    /// (Qwen3-30B-A3B, Qwen3.5-35B-A3B, Qwen4-35B-A3B, 2026-12-22).</summary>
+    public required double RetainShare { get; init; }
+
+    /// <summary>The exponent of the decode hit rate in <see cref="RetainShare"/>'s term.</summary>
+    public required double RetainExponent { get; init; }
+
+    /// <summary>The share of the upload rate the first group after a load reaches (its memcpy maps the expert pages
+    /// of the file for the first time).</summary>
+    public required double ColdUploadShare { get; init; }
 
     /// <summary>Seconds a MoE layer on the GPU costs per batch for reading its routes back (the GPU drains, the CPU
     /// sorts the tokens by expert and looks the experts up in the cache): with the expert rate, what makes a batch of
@@ -376,6 +422,11 @@ internal sealed record PrefillConstants
     /// nothing; fitted to the 2026-12-22 clean-card runs of the MoE models under super-batches, which prefill 20-30%
     /// faster than the estimate without it said).</summary>
     public required double RouteAheadOverlap { get; init; }
+
+    /// <summary>Seconds a pass restart costs a streaming layer (a cache that cannot keep a layer's experts between
+    /// batches, <see cref="PlacementSolver.PrefillOf"/>): the pass's GEMMs are submitted and the next copies wait for
+    /// them.</summary>
+    public required double StreamPassSeconds { get; init; }
 
     /// <summary>FLOPs (at the calibrated GEMM rate) per float of a recurrent layer's state and token: the Gated DeltaNet
     /// recurrence runs token by token within a batch.</summary>
@@ -399,7 +450,6 @@ internal sealed record PrefillConstants
         GemmHalfRows = 7,
         ExpertGemmScale = 3.4,
         ExpertHalfRows = 17,
-        PickShare = 0.33,
         TiledShare = 0.7,
         TiledShare256 = 0.6,
         GroupedShare = 0.35,
@@ -409,10 +459,13 @@ internal sealed record PrefillConstants
         IndexerShare = 0.4,
         CpuSparseShare = 0.14,
         CpuMtpFillShare = 0.45,
-        MissShare = 0.57,
+        RetainShare = 0.75,
+        RetainExponent = 2.6,
+        ColdUploadShare = 0.8,
         RecurrentFlopsPerState = 120,
         RouteReadbackSeconds = 1e-3,
-        CopyQueueOverlap = 0.22,
-        RouteAheadOverlap = 0.36,
+        CopyQueueOverlap = 0.24,
+        RouteAheadOverlap = 0.26,
+        StreamPassSeconds = 0.27e-3,
     };
 }

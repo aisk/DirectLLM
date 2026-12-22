@@ -139,6 +139,10 @@ internal static class CtxBenchCommand
                         ["estimatedHitRate"] = engine.Placement?.EstimatedHitRate,
                         ["cpuLayerRate"] = s.DecodeExperts is { } y && y.Syncs > 0 ? y.CpuLayerRate : null,
                         ["expertHitRate"] = s.DecodeExperts is { } x && x.Hits + x.Misses > 0 ? x.HitRate : null,
+                        // The segment's expert uploads (with the hits, what the prefill estimate's upload term prices).
+                        ["prefillExpertHitRate"] = s.PrefillExperts is { } px && px.Hits + px.Misses > 0 ? px.HitRate : null,
+                        ["prefillUploadedBytes"] = s.PrefillExperts?.UploadedBytes,
+                        ["estimatedPrefillUploadSeconds"] = engine.Placement?.Prefill?.Terms(seg, point - seg, cold: point == seg).Uploads,
                     });
                 }
                 else

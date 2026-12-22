@@ -47,12 +47,14 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
     {
         public bool Shared => !Run.StartsWith("p2", StringComparison.Ordinal) && !Run.StartsWith("tile", StringComparison.Ordinal) &&
                               !Run.StartsWith("mtp", StringComparison.Ordinal) && !Run.StartsWith("d22", StringComparison.Ordinal) &&
+                              !Run.StartsWith("h22", StringComparison.Ordinal) &&
                               Model != Q8;
 
         /// <summary>The run "p2 q4 b512" (batch-major 512, measured once) ran its segments after the first 12-16% faster
         /// than the estimate, the sweep's batch-major 512 of the same model at 16K (shared card) 14% slower: batch-major
         /// small batches spread that much between runs.</summary>
-        public double Tolerance => Shared ? SharedTolerance : Run == "p2 q4 b512" ? SpreadTolerance : CleanTolerance;
+        public double Tolerance => Shared ? SharedTolerance
+            : Run == "p2 q4 b512" || Run.StartsWith("h22", StringComparison.Ordinal) ? SpreadTolerance : CleanTolerance;
     }
 
     internal static readonly Segment[] Segments =
@@ -187,6 +189,82 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         new("d22 q4 b4096", Q4, 65968, 4096, 0, Tiled, 2806, 8256, 8128, 1371, CopyQueue: true),
         new("d22 q4 b4096", Q4, 65968, 4096, 0, Tiled, 2806, 16448, 16320, 1362, CopyQueue: true),
         new("d22 q4 b4096", Q4, 65968, 4096, 0, Tiled, 2806, 32832, 32704, 1288, CopyQueue: true),
+        // Small expert caches (hog-vram=0 to 12G, 2026-12-22): ctxbench --points 1K,3800 (after 64 decoded tokens
+        // for Qwen3-30B-A3B, 32 for Qwen4-35B-A3B and the rows marked so below), one run each (two repeats of Qwen3-30B-A3B at 12G and 512 within
+        // 1%), each at the plan's super-batch (0: off; a cache of per-layer partitions keeps none) and the run's
+        // slots; "d" rows prefill a single batch from position 0 (the distinct experts of a batch).
+        new("h22 q30 12G b128 d", Q30, 4096, 128, 0, Tiled, 209, 0, 128, 100, CopyQueue: true),
+        new("h22 q30 12G b256 d", Q30, 4096, 256, 0, Tiled, 199, 0, 256, 180, CopyQueue: true),
+        new("h22 q30 12G b512 d", Q30, 4096, 512, 0, Tiled, 172, 0, 512, 302, CopyQueue: true),
+        new("h22 q30 12G b1024 d", Q30, 4096, 1024, 0, Tiled, 139, 0, 1024, 471, CopyQueue: true),
+        new("h22 q30 12G b256", Q30, 4096, 256, 0, Tiled, 199, 0, 1024, 169, CopyQueue: true),
+        new("h22 q30 12G b256", Q30, 4096, 256, 0, Tiled, 199, 1088, 2712, 170, CopyQueue: true),
+        new("h22 q30 12G b512", Q30, 4096, 512, 0, Tiled, 172, 0, 1024, 286, CopyQueue: true),
+        new("h22 q30 12G b512", Q30, 4096, 512, 0, Tiled, 172, 1088, 2712, 263, CopyQueue: true),
+        new("h22 q30 12G b1024", Q30, 4096, 1024, 0, Tiled, 139, 0, 1024, 464, CopyQueue: true),
+        new("h22 q30 12G b1024", Q30, 4096, 1024, 0, Tiled, 139, 1088, 2712, 410, CopyQueue: true),
+        new("h22 q30 11G b512", Q30, 4096, 512, 4096, Tiled, 538, 0, 1024, 349, CopyQueue: true),
+        new("h22 q30 11G b512", Q30, 4096, 512, 4096, Tiled, 538, 1088, 2712, 324, CopyQueue: true),
+        new("h22 q30 11G b1024", Q30, 4096, 1024, 4096, Tiled, 498, 0, 1024, 539, CopyQueue: true),
+        new("h22 q30 11G b1024", Q30, 4096, 1024, 4096, Tiled, 498, 1088, 2712, 498, CopyQueue: true),
+        new("h22 q30 10G b512 sb off", Q30, 4096, 512, 0, Tiled, 857, 0, 1024, 346, CopyQueue: true),
+        new("h22 q30 10G b512 sb off", Q30, 4096, 512, 0, Tiled, 857, 1088, 2712, 377, CopyQueue: true),
+        new("h22 q30 10G b1024 sb off", Q30, 4096, 1024, 0, Tiled, 817, 0, 1024, 550, CopyQueue: true),
+        new("h22 q30 10G b1024 sb off", Q30, 4096, 1024, 0, Tiled, 817, 1088, 2712, 588, CopyQueue: true),
+        new("h22 q30 10G b512", Q30, 4096, 512, 4096, Tiled, 846, 0, 1024, 544, CopyQueue: true),
+        new("h22 q30 10G b512", Q30, 4096, 512, 4096, Tiled, 846, 1088, 2712, 1103, CopyQueue: true),
+        new("h22 q30 10G b1024", Q30, 4096, 1024, 4096, Tiled, 806, 0, 1024, 507, CopyQueue: true),
+        new("h22 q30 10G b1024", Q30, 4096, 1024, 4096, Tiled, 806, 1088, 2712, 1196, CopyQueue: true),
+        new("h22 q30 10G b2048", Q30, 4096, 2048, 4096, Tiled, 725, 0, 1024, 541, CopyQueue: true),
+        new("h22 q30 10G b2048", Q30, 4096, 2048, 4096, Tiled, 725, 1088, 2712, 675, CopyQueue: true),
+        new("h22 q30 9G b512", Q30, 4096, 512, 4096, Tiled, 1154, 0, 1024, 561, CopyQueue: true),
+        new("h22 q30 9G b512", Q30, 4096, 512, 4096, Tiled, 1154, 1088, 2712, 1113, CopyQueue: true),
+        new("h22 q30 8G b512", Q30, 4096, 512, 4096, Tiled, 1476, 0, 1024, 553, CopyQueue: true),
+        new("h22 q30 8G b512", Q30, 4096, 512, 4096, Tiled, 1476, 1088, 2712, 1098, CopyQueue: true),
+        new("h22 q30 8G b1024", Q30, 4096, 1024, 4096, Tiled, 1435, 0, 1024, 552, CopyQueue: true),
+        new("h22 q30 8G b1024", Q30, 4096, 1024, 4096, Tiled, 1435, 1088, 2712, 1274, CopyQueue: true),
+        new("h22 q30 8G b2048", Q30, 4096, 2048, 4096, Tiled, 1353, 0, 1024, 552, CopyQueue: true),
+        new("h22 q30 8G b2048", Q30, 4096, 2048, 4096, Tiled, 1353, 1088, 2712, 1189, CopyQueue: true),
+        new("h22 q30 8G b512 sb off", Q30, 4096, 512, 0, Tiled, 1487, 0, 1024, 366, CopyQueue: true),
+        new("h22 q30 8G b512 sb off", Q30, 4096, 512, 0, Tiled, 1487, 1088, 2712, 438, CopyQueue: true),
+        new("h22 q30 4G b512", Q30, 4096, 512, 4096, Tiled, 2880, 0, 1024, 548, CopyQueue: true),
+        new("h22 q30 4G b512", Q30, 4096, 512, 4096, Tiled, 2880, 1088, 2712, 1119, CopyQueue: true),
+        new("h22 q30 4G b2048", Q30, 4096, 2048, 4096, Tiled, 2758, 0, 1024, 550, CopyQueue: true),
+        new("h22 q30 4G b2048", Q30, 4096, 2048, 4096, Tiled, 2758, 1088, 2712, 1322, CopyQueue: true),
+        new("h22 q30 4G b2048 d", Q30, 8192, 2048, 4096, Tiled, 2757, 0, 2048, 895, CopyQueue: true),
+        new("h22 q30 4G b1024 d", Q30, 8192, 1024, 4096, Tiled, 2838, 0, 4096, 1295, CopyQueue: true),
+        // The same at 32 decoded tokens (each a second run of its plan; the first, from the SSD, left out).
+        new("h22 q30 0 b2048", Q30, 4096, 2048, 4096, Tiled, 4049, 0, 1024, 508, CopyQueue: true),
+        new("h22 q30 0 b2048", Q30, 4096, 2048, 4096, Tiled, 4049, 1056, 2744, 1338, CopyQueue: true),
+        new("h22 q30 2G b512", Q30, 4096, 512, 4096, Tiled, 3526, 0, 1024, 556, CopyQueue: true),
+        new("h22 q30 2G b512", Q30, 4096, 512, 4096, Tiled, 3526, 1056, 2744, 1118, CopyQueue: true),
+        new("h22 q30 6G b512", Q30, 4096, 512, 4096, Tiled, 2180, 0, 1024, 555, CopyQueue: true),
+        new("h22 q30 6G b512", Q30, 4096, 512, 4096, Tiled, 2180, 1056, 2744, 1124, CopyQueue: true),
+        new("h22 q35 6G b512", Q35, 8192, 512, 4096, Tiled, 2740, 0, 1024, 413, CopyQueue: true),
+        new("h22 q35 6G b512", Q35, 8192, 512, 4096, Tiled, 2740, 1056, 2744, 1192, CopyQueue: true),
+        new("h22 q35 6G b1024", Q35, 8192, 1024, 4096, Tiled, 2659, 0, 1024, 435, CopyQueue: true),
+        new("h22 q35 6G b1024", Q35, 8192, 1024, 4096, Tiled, 2659, 1056, 2744, 1271, CopyQueue: true),
+        new("h22 q35 10G b512", Q35, 8192, 512, 0, Tiled, 592, 0, 1024, 291, CopyQueue: true),
+        new("h22 q35 10G b512", Q35, 8192, 512, 0, Tiled, 592, 1056, 2744, 301, CopyQueue: true),
+        new("h22 q4 4G b1024", Q4, 8192, 1024, 4096, Tiled, 2023, 0, 1024, 442, CopyQueue: true),
+        new("h22 q4 4G b1024", Q4, 8192, 1024, 4096, Tiled, 2023, 1056, 2744, 1038, CopyQueue: true),
+        new("h22 q4 10G b256", Q4, 8192, 256, 0, Tiled, 159, 1056, 2744, 140, CopyQueue: true),
+        new("h22 q4 10G b512", Q4, 8192, 512, 0, Tiled, 121, 0, 1024, 258, CopyQueue: true),
+        new("h22 q4 10G b512", Q4, 8192, 512, 0, Tiled, 121, 1056, 2744, 251, CopyQueue: true),
+        new("h22 q4 9G b512", Q4, 8192, 512, 0, Tiled, 426, 0, 1024, 293, CopyQueue: true),
+        new("h22 q4 9G b512", Q4, 8192, 512, 0, Tiled, 426, 1056, 2744, 299, CopyQueue: true),
+        new("h22 q4 9G b1024", Q4, 8192, 1024, 0, Tiled, 349, 0, 1024, 434, CopyQueue: true),
+        new("h22 q4 9G b1024", Q4, 8192, 1024, 0, Tiled, 349, 1056, 2744, 437, CopyQueue: true),
+        new("h22 q4 8G b512", Q4, 8192, 512, 0, Tiled, 744, 0, 1024, 288, CopyQueue: true),
+        new("h22 q4 8G b512", Q4, 8192, 512, 0, Tiled, 744, 1056, 2744, 338, CopyQueue: true),
+        new("h22 q4 8G b1024", Q4, 8192, 1024, 0, Tiled, 667, 0, 1024, 439, CopyQueue: true),
+        new("h22 q4 8G b1024", Q4, 8192, 1024, 0, Tiled, 667, 1056, 2744, 509, CopyQueue: true),
+        new("h22 q4 6G b512", Q4, 8192, 512, 4096, Tiled, 1403, 0, 1024, 462, CopyQueue: true),
+        new("h22 q4 6G b512", Q4, 8192, 512, 4096, Tiled, 1403, 1056, 2744, 1075, CopyQueue: true),
+        new("h22 q4 6G b1024", Q4, 8192, 1024, 4096, Tiled, 1330, 0, 1024, 440, CopyQueue: true),
+        new("h22 q4 6G b1024", Q4, 8192, 1024, 4096, Tiled, 1330, 1056, 2744, 1082, CopyQueue: true),
+        new("h22 q4 6G b2048", Q4, 8192, 2048, 4096, Tiled, 1184, 0, 1024, 433, CopyQueue: true),
+        new("h22 q4 6G b2048", Q4, 8192, 2048, 4096, Tiled, 1184, 1056, 2744, 997, CopyQueue: true),
     ];
 
     private static readonly Dictionary<string, ModelInventory> Inventories = new();
@@ -213,6 +291,22 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
 
     internal static PrefillEstimator Estimator(Segment s, PrefillConstants k)
     {
+        (ModelInventory inv, PlacementPlan p, PlanOptions o) = PlanOf(s);
+        return PlacementSolver.PrefillOf(inv, p, o, k);
+    }
+
+    private static readonly Dictionary<Segment, (ModelInventory, PlacementPlan, PlanOptions)> Plans = new();
+
+    /// <summary>The plan of a segment's run (cached: the constants change only the estimate).</summary>
+    internal static (ModelInventory Inventory, PlacementPlan Plan, PlanOptions Options) PlanOf(Segment s)
+    {
+        lock (Plans)
+        {
+            if (Plans.TryGetValue(s, out var cached))
+            {
+                return cached;
+            }
+        }
         ModelInventory inv = Inventory(s.Model);
         HardwareInfo hw = Machine(15.2, 32, Measured) with { DmlAttentionUnsupported = null };
         var o = new PlanOptions
@@ -228,7 +322,11 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         };
         PlacementPlan p = PlacementSolver.Solve(inv, hw, o);
         p = s.CpuMtp ? p with { MtpBytes = 0 } : p;
-        return PlacementSolver.PrefillOf(inv, p, o, k);
+        lock (Plans)
+        {
+            Plans[s] = (inv, p, o);
+        }
+        return (inv, p, o);
     }
 
     [SkippableFact]
