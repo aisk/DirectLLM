@@ -344,9 +344,9 @@ public sealed partial class Engine
         }
         Memory.MemorySnapshot s = governor.Sample();
         // Fewer layers: the dense weights and KV Windows demoted did not fit beside what the other processes hold,
-        // though the budget and the physically free figure said they would (an RX 6800 demotes once all processes
-        // hold about 14.5 of its 15.95 GiB), so the plan leaves that much more free; planned as before it kept every
-        // layer (Qwen3.5-0.8B at hog-vram=13G: 0.7 GiB demoted, 17 tok/s).
+        // though the budget and the physically free figure said they would (Windows refuses a large buffer while
+        // smaller ones still fit, docs/design-memory.md 2.5), so the plan leaves that much more free; planned as
+        // before it kept every layer (Qwen3.5-0.8B at hog-vram=13G with 1 GiB weight chunks: 0.7 GiB demoted).
         ulong demoted = request.More ? 0 : s.KmtDemotedCritical ?? 0;
         (PlacementPlan? candidate, ulong usable) = PlanFor(s, demoted);
         PlacementPlan? band = request.More ? PlanFor(s, monitor.Policy.RebuildMargin).Plan : null;

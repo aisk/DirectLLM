@@ -9,7 +9,7 @@ namespace DirectLLM.Gpu;
 internal static class GpuModel
 {
     /// <summary>Checks after loading: the arena allocations <paramref name="made"/> against the manifest's requests
-    /// <paramref name="planned"/>, the arena's <paramref name="reserved"/> bytes against the plan's simulation, and
+    /// <paramref name="planned"/>, the arena's <paramref name="reserved"/> bytes against its packed layout of the plan's requests, and
     /// video memory usage against the budget (over budget, Windows demotes resources to system memory: a silent
     /// performance cliff).</summary>
     internal static IEnumerable<string> LoadWarnings(IReadOnlyList<(string Name, ulong Bytes)> made,
@@ -27,7 +27,7 @@ internal static class GpuModel
         }
         if (reserved != arenaPlanned)
         {
-            yield return $"the weight arena reserved {reserved >> 20} MiB, the plan assumed {arenaPlanned >> 20} MiB";
+            yield return $"the weight arena reserved {reserved >> 20} MiB, its layout of the plan's requests {arenaPlanned >> 20} MiB";
         }
         if (budget > 0 && usage > budget)
         {

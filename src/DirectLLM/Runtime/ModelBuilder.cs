@@ -179,9 +179,9 @@ internal static partial class ModelBuilder
         return true;
     }
 
-    /// <summary>The weight-arena requests a GPU build makes, in the planner's order, and the arena the planner
-    /// simulated for them.</summary>
-    private readonly record struct ArenaExpectation(ulong[] Requests, ulong Planned);
+    /// <summary>The weight-arena requests a GPU build makes, in the planner's order, the arena the planner
+    /// simulated for them (1 GiB chunks) and the bytes the arena's packed layout reserves.</summary>
+    private readonly record struct ArenaExpectation(ulong[] Requests, ulong Planned, ulong Packed);
 
     /// <summary>The blocks of a GPU build: every layer's attention and FFN, the output head and the MTP draft head.</summary>
     private sealed record GpuLayers(IAttentionBlock[] Attention, IBlockExecutor[] Ffn, IOutputHead Head, IMtpHead? Mtp,
@@ -384,14 +384,15 @@ internal static partial class ModelBuilder
             }, placement.GpuLayers, _store, _store?.RouterInput ?? _arch.CreateRouterInput(file, config));
         }
 
-        /// <summary>Tells the weight arena what it will be asked for: the planner's arena simulation's request list, so
-        /// chunks are sized the way it assumed.</summary>
+        /// <summary>Creates the weight arena's buffers for the planner's request list (<see cref="GpuArena.Reserve"/>:
+        /// packed in buffers of at most 64 MiB, the largest created first, before any other buffer of the model). The
+        /// plan still counts the arena as 1 GiB chunks (<see cref="GpuArena.Simulate"/>), whose tails stay free now.</summary>
         public ArenaExpectation ExpectArena(ModelManifest manifest, PlacementPlan placement)
         {
             ulong[] requests = manifest.ArenaRequests(placement.GpuLayers, placement.HeadOnGpu)
                 .Concat(placement.MtpOnGpu ? manifest.Mtp!.ArenaRequests : []).ToArray();
-            Gpu.Weights.ExpectedBytes = requests.Aggregate(0UL, (s, r) => s + GpuArena.Footprint(r));
-            return new ArenaExpectation(requests, GpuArena.Simulate(requests));
+            Gpu.Weights.Reserve(requests);
+            return new ArenaExpectation(requests, GpuArena.Simulate(requests), GpuArena.Packed(requests));
         }
 
         /// <summary>The prefill stream of the CPU layers (when planned), every layer's blocks (uploading the GPU
@@ -492,7 +493,7 @@ internal static partial class ModelBuilder
                 _governor.Register(new ReservationMemory("prefill stream", _stream));
             }
             foreach (string warning in GpuModel.LoadWarnings(gpu.Weights.Requests, arena.Requests,
-                         gpu.Weights.ReservedBytes, arena.Planned, usage, budget))
+                         gpu.Weights.ReservedBytes, arena.Packed, usage, budget))
             {
                 log("warning: " + warning);
             }

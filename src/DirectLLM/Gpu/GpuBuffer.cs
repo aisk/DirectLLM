@@ -363,10 +363,84 @@ internal sealed class GpuArena : IDisposable
         return reserved;
     }
 
+    /// <summary>Most bytes of one buffer of a packed layout (<see cref="Reserve"/>): a request larger than this gets a
+    /// buffer of its own. Small because Windows places a buffer in VRAM only while enough is free for its size, and
+    /// otherwise puts all of it in system memory, under budget and silently: on the RX 6800 (15.95 GiB) a 1 GiB or
+    /// 512 MiB buffer went to system memory with 2,089 MiB free, a 256 MiB one with 1,322, a 128 MiB one with 1,064
+    /// and a 64 MiB one with 808, while a 4 MiB buffer was still placed with 628 MiB free (`dllm dev memory --step`,
+    /// docs/design-memory.md 2.5). A model's weights in 1 GiB chunks next to a full card lost a whole chunk that way
+    /// (Qwen3.5-0.8B beside 13 GiB: 763 MiB of weights in system memory, 17 tok/s).</summary>
+    public const ulong PackedChunkSize = 64UL << 20;
+
+    /// <summary>The buffers a packed layout of <paramref name="requests"/> (in this order) creates: consecutive requests
+    /// share a buffer of at most <paramref name="chunkSize"/>, sized to exactly what it holds; a larger request gets its
+    /// own. Each entry is the buffer's size and, for each request, the buffer it lands in and its offset.</summary>
+    public static (List<ulong> Buffers, (int Buffer, ulong Offset)[] Places) Pack(IReadOnlyList<ulong> requests,
+        ulong chunkSize = PackedChunkSize)
+    {
+        var buffers = new List<ulong>();
+        var places = new (int, ulong)[requests.Count];
+        int open = -1;
+        ulong used = 0;
+        for (int i = 0; i < requests.Count; i++)
+        {
+            ulong padded = Padded(requests[i]);
+            if (padded > chunkSize)
+            {
+                places[i] = (buffers.Count, 0);
+                buffers.Add((padded + 15) & ~15UL);
+                continue;
+            }
+            ulong offset = (used + Alignment - 1) & ~(Alignment - 1);
+            if (open < 0 || offset + padded > chunkSize)
+            {
+                open = buffers.Count;
+                buffers.Add(0);
+                offset = 0;
+            }
+            used = offset + padded;
+            buffers[open] = (used + 15) & ~15UL;
+            places[i] = (open, offset);
+        }
+        return (buffers, places);
+    }
+
+    /// <summary>Device bytes the packed layout of <paramref name="requests"/> reserves (<see cref="Pack"/>).</summary>
+    public static ulong Packed(IReadOnlyList<ulong> requests, ulong chunkSize = PackedChunkSize) =>
+        Pack(requests, chunkSize).Buffers.Aggregate(0UL, (s, b) => s + b);
+
+    private List<GpuBuffer?>? _packed;
+    private (int Buffer, ulong Offset)[]? _places;
+    private IReadOnlyList<ulong>? _packedRequests;
+    private int _next;
+
+    /// <summary>Creates every buffer of the packed layout of <paramref name="requests"/> up front, the largest first,
+    /// so the buffers that need the most free VRAM to be placed (see <see cref="PackedChunkSize"/>) are created while
+    /// the most is free; <see cref="Allocate"/> then hands out the requests in this order. A request that does not
+    /// match the layout gets a buffer of its own.</summary>
+    public void Reserve(IReadOnlyList<ulong> requests, ulong chunkSize = PackedChunkSize)
+    {
+        (List<ulong> sizes, (int, ulong)[] places) = Pack(requests, chunkSize);
+        var buffers = new GpuBuffer?[sizes.Count];
+        foreach (int b in Enumerable.Range(0, sizes.Count).OrderByDescending(b => sizes[b]))
+        {
+            buffers[b] = _device.CreateWeightBuffer(sizes[b], Kind, $"{_name}#{b}");
+            _chunks.Add(buffers[b]!);
+        }
+        _packed = [.. buffers];
+        _places = places;
+        _packedRequests = requests;
+        _next = 0;
+    }
+
     /// <summary>Reserve <paramref name="bytes"/> (plus padding). The returned
     /// range includes the padding.</summary>
     public GpuBufferRange Allocate(ulong bytes, string name)
     {
+        if (_packed is not null)
+        {
+            return AllocatePacked(bytes, name);
+        }
         Cursor next = _cursor;
         (ulong created, bool dedicated, ulong offset) = next.Place(bytes, _chunkSize);
         ulong padded = Padded(bytes);
@@ -393,6 +467,29 @@ internal sealed class GpuArena : IDisposable
         return range;
     }
 
+    private GpuBufferRange AllocatePacked(ulong bytes, string name)
+    {
+        ulong padded = Padded(bytes);
+        GpuBufferRange range;
+        if (_next < _places!.Length && _packedRequests![_next] == bytes)
+        {
+            (int b, ulong offset) = _places[_next];
+            range = _packed![b]!.Slice(offset, padded);
+        }
+        else
+        {
+            // Off the layout (another request order than planned): a buffer of its own, and no more layout.
+            GpuBuffer own = _device.CreateWeightBuffer(padded, Kind, $"{_name}:{name}");
+            _chunks.Add(own);
+            range = own.Slice(0, padded);
+            _next = _places.Length;
+        }
+        _next++;
+        _requests.Add((name, bytes));
+        AllocatedBytes += padded;
+        return range;
+    }
+
     public void Dispose()
     {
         foreach (GpuBuffer chunk in _chunks)
@@ -402,5 +499,8 @@ internal sealed class GpuArena : IDisposable
         _chunks.Clear();
         _current = null;
         _cursor = default;
+        _packed = null;
+        _places = null;
+        _packedRequests = null;
     }
 }

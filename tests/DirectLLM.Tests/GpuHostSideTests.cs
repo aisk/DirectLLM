@@ -96,4 +96,33 @@ public class GpuHostSideTests
         // A single chunk sized for everything would have needed only the footprint sum.
         Assert.True(simulated >= sum - 4 * GpuArena.Alignment, $"{simulated} vs {sum}");
     }
+    [Fact]
+    public void PackedArenaFillsBuffersExactlyAndGivesLargeRequestsTheirOwn()
+    {
+        const ulong chunk = 1UL << 20;
+        ulong[] requests = [600 << 10, 300 << 10, 3UL << 20, 100 << 10, 600 << 10, 100 << 10];
+        (List<ulong> buffers, (int Buffer, ulong Offset)[] places) = GpuArena.Pack(requests, chunk);
+        // 600 + 300 KiB share a buffer, the 3 MiB request has its own without closing it, so the 100 KiB one joins
+        // the first; 600 + 100 KiB start the next.
+        Assert.Equal(3, buffers.Count);
+        Assert.Equal([0, 0, 1, 0, 2, 2], places.Select(p => p.Buffer));
+        Assert.Equal(3UL << 20, buffers[1] - GpuArena.TailPadding);
+        for (int i = 0; i < requests.Length; i++)
+        {
+            (int b, ulong offset) = places[i];
+            Assert.Equal(0UL, offset % GpuArena.Alignment);
+            Assert.True(offset + requests[i] + GpuArena.TailPadding <= buffers[b], $"request {i}");
+            Assert.True(buffers[b] <= chunk || places.Count(p => p.Buffer == b) == 1);
+        }
+        // Each buffer ends at its last request: nothing past the padding and the 16-byte rounding.
+        foreach (int b in Enumerable.Range(0, buffers.Count))
+        {
+            int last = Array.FindLastIndex(places, p => p.Buffer == b);
+            Assert.True(buffers[b] - (places[last].Offset + requests[last] + GpuArena.TailPadding) < 32);
+        }
+        Assert.Equal(buffers.Aggregate(0UL, (s, b) => s + b), GpuArena.Packed(requests, chunk));
+        // The packed layout never takes more than the 1 GiB chunk simulation the planner counts.
+        ulong[] model = Enumerable.Range(0, 300).Select(i => (ulong)(7 + i % 11) << 20).ToArray();
+        Assert.True(GpuArena.Packed(model) <= GpuArena.Simulate(model));
+    }
 }

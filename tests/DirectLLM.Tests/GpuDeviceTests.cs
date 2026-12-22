@@ -88,6 +88,34 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal(GpuArena.Simulate(requests, chunk), arena.ReservedBytes);
     }
 
+    [SkippableFact]
+    public void ReservedArenaCreatesTheLargestBuffersFirstAndHandsOutThePackedRanges()
+    {
+        GpuDevice gpu = fixture.Require();
+        const ulong chunk = 1UL << 20;
+        ulong[] requests = [300 << 10, 3UL << 20, 500 << 10, 600 << 10, 2UL << 20, 100 << 10];
+        using var arena = new GpuArena(gpu, "packed-test", chunk);
+        arena.Reserve(requests, chunk);
+        (List<ulong> sizes, (int Buffer, ulong Offset)[] places) = GpuArena.Pack(requests, chunk);
+        Assert.Equal(sizes.OrderByDescending(s => s), arena.Chunks.Select(c => c.Size));
+        var data = new byte[requests.Length][];
+        var ranges = new GpuBufferRange[requests.Length];
+        for (int i = 0; i < requests.Length; i++)
+        {
+            ranges[i] = arena.Allocate(requests[i], $"t{i}");
+            Assert.Equal(places[i].Offset, ranges[i].Offset);
+            data[i] = Enumerable.Range(0, 256).Select(x => (byte)(x * 7 + i)).ToArray();
+            gpu.Upload(ranges[i].Buffer, data[i], ranges[i].Offset);
+        }
+        Assert.Equal(GpuArena.Packed(requests, chunk), arena.ReservedBytes);
+        for (int i = 0; i < requests.Length; i++)
+        {
+            Assert.Equal(data[i], gpu.Readback<byte>(ranges[i].Buffer, 256, ranges[i].Offset));
+        }
+        // A request off the layout still gets memory.
+        Assert.True(arena.Allocate(1000, "extra").Length >= 1000);
+    }
+
     /// <summary>A wait that times out inside Submit (allocator still busy) leaves the device unusable: it must be
     /// marked lost (DeviceRemovedException) instead of leaving a closed, un-reset list behind.</summary>
     [SkippableFact]
