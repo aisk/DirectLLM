@@ -103,9 +103,131 @@ internal sealed unsafe partial class GpuDevice
     /// <summary>Bytes currently held in buffers of one kind created by this device.</summary>
     public ulong AllocatedBytes(GpuBufferKind kind) => _allocated.GetValueOrDefault(kind);
 
+    /// <summary>Bytes of one tile of a reserved resource (D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES).</summary>
+    public const ulong TileBytes = 64UL << 10;
+
+    /// <summary>Most bytes of one heap behind a tiled buffer: Windows places each heap in VRAM or system memory on its
+    /// own, and the room it needs grows with its size, as for a committed buffer (<see cref="GpuArena.PackedChunkSize"/>).</summary>
+    public const ulong TileHeapBytes = GpuArena.PackedChunkSize;
+
+    /// <summary>Whether this device makes tiled buffers (<see cref="CreateTiledBuffer"/>): tiled resources of tier 2 or
+    /// more (a read of an unmapped tile returns 0) on an adapter with its own VRAM. Elsewhere the callers create
+    /// committed buffers.</summary>
+    public bool TiledBuffers => Caps.TiledResourcesTier >= 2 && !Caps.Uma;
+
+    /// <summary>A device buffer of <paramref name="size"/> virtual bytes, a reserved resource whose first
+    /// <paramref name="mapped"/> bytes are backed by heaps of at most <see cref="TileHeapBytes"/>
+    /// (<see cref="MapTiles"/> grows or shrinks that later). A buffer that grows this way needs no copy and no second
+    /// buffer, and each heap needs only the room of a small buffer to be placed in VRAM. Only for work on the compute
+    /// queue: the mappings are ordered on it, not on the copy queue. Needs <see cref="TiledBuffers"/>.</summary>
+    public GpuBuffer CreateTiledBuffer(ulong size, ulong mapped, string name)
+    {
+        ThrowIfLost();
+        if (!TiledBuffers)
+        {
+            throw new NotSupportedException($"{name}: {AdapterName} has no tiled buffers");
+        }
+        ulong rounded = (size + TileBytes - 1) & ~(TileBytes - 1);
+        if (size == 0 || rounded >= GpuBuffer.MaxSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(size), $"{name}: {size} bytes");
+        }
+        ID3D12Resource resource;
+        try
+        {
+            resource = _device.CreateReservedResource<ID3D12Resource>(
+                ResourceDescription.Buffer(rounded, ResourceFlags.AllowUnorderedAccess), ResourceStates.Common);
+        }
+        catch (SharpGenException exception)
+        {
+            CheckDeviceRemoved(exception, name);
+            throw new OutOfVideoMemoryException($"cannot reserve {name} ({rounded >> 20} MiB)", exception);
+        }
+        resource.Name = name;
+        var buffer = new GpuBuffer(this, resource, rounded, GpuBufferKind.Device, name) { Heaps = new() };
+        try
+        {
+            MapTiles(buffer, mapped);
+        }
+        catch
+        {
+            buffer.ReleaseNative();
+            throw;
+        }
+        return buffer;
+    }
+
+    /// <summary>Maps the tiles of <paramref name="buffer"/> (<see cref="CreateTiledBuffer"/>) so that at least its first
+    /// <paramref name="bytes"/> are backed: new heaps of at most <see cref="TileHeapBytes"/> for the tiles past the
+    /// mapped ones, or the heaps that lie wholly past <paramref name="bytes"/> unmapped and released (once the GPU work
+    /// that used them is done). Mapped tiles keep their contents. On failure (<see cref="OutOfVideoMemoryException"/>)
+    /// the mapping is unchanged.</summary>
+    public void MapTiles(GpuBuffer buffer, ulong bytes)
+    {
+        ThrowIfLost();
+        List<(ID3D12Heap Heap, uint FirstTile, uint Tiles)> heaps = buffer.Heaps
+            ?? throw new ArgumentException($"{buffer.Name} is not a tiled buffer");
+        uint need = (uint)((Math.Min(bytes, buffer.Size) + TileBytes - 1) / TileBytes);
+        uint mapped = (uint)(buffer.MappedBytes / TileBytes);
+        if (need > mapped)
+        {
+            var added = new List<(ID3D12Heap Heap, uint FirstTile, uint Tiles)>();
+            uint perHeap = (uint)(TileHeapBytes / TileBytes);
+            try
+            {
+                for (uint first = mapped; first < need; first += perHeap)
+                {
+                    uint tiles = Math.Min(perHeap, need - first);
+                    ID3D12Heap heap = _device.CreateHeap<ID3D12Heap>(new HeapDescription(
+                        (ulong)tiles * TileBytes, new HeapProperties(HeapType.Default), 0, HeapFlags.AllowOnlyBuffers));
+                    heap.Name = $"{buffer.Name}@{first}";
+                    added.Add((heap, first, tiles));
+                }
+            }
+            catch (SharpGenException exception)
+            {
+                foreach ((ID3D12Heap heap, _, _) in added)
+                {
+                    heap.Dispose();
+                }
+                CheckDeviceRemoved(exception, buffer.Name);
+                throw new OutOfVideoMemoryException(
+                    $"cannot map {buffer.Name} to {(ulong)need * TileBytes >> 20} MiB{DescribeBudget()}", exception);
+            }
+            foreach ((ID3D12Heap heap, uint first, uint tiles) in added)
+            {
+                _queue.UpdateTileMappings(buffer.Resource, [new TiledResourceCoordinate(first, 0, 0)],
+                    [new TileRegionSize(tiles)], heap, [TileRangeFlags.None], [0], [(int)tiles]);
+                heaps.Add((heap, first, tiles));
+            }
+            _allocated[GpuBufferKind.Device] = AllocatedBytes(GpuBufferKind.Device) + (ulong)(need - mapped) * TileBytes;
+            return;
+        }
+        int keep = heaps.FindIndex(h => h.FirstTile >= need);
+        if (keep < 0)
+        {
+            return;
+        }
+        // Work recorded in the open list may still read the tiles: it runs before the unmapping only once submitted.
+        if (buffer.Epoch == _epoch && _recorded)
+        {
+            Submit("tile unmapping");
+        }
+        uint from = heaps[keep].FirstTile;
+        _queue.UpdateTileMappings(buffer.Resource, [new TiledResourceCoordinate(from, 0, 0)],
+            [new TileRegionSize(mapped - from)], null!, [TileRangeFlags.Null], [0], [(int)(mapped - from)]);
+        ulong fence = buffer.LastUseFence;
+        foreach ((ID3D12Heap heap, _, _) in heaps.Skip(keep))
+        {
+            ReleaseLater(heap, fence, PendingCopyFence(buffer));
+        }
+        heaps.RemoveRange(keep, heaps.Count - keep);
+        _allocated[GpuBufferKind.Device] = AllocatedBytes(GpuBufferKind.Device) - (ulong)(mapped - from) * TileBytes;
+    }
+
     internal void ReleaseBuffer(GpuBuffer buffer)
     {
-        _allocated[buffer.Kind] = AllocatedBytes(buffer.Kind) - buffer.Size;
+        _allocated[buffer.Kind] = AllocatedBytes(buffer.Kind) - buffer.MappedBytes;
         ulong fence = buffer.Epoch == _epoch ? ulong.MaxValue : buffer.LastUseFence;
         ReleaseLater(new BufferRelease(buffer), fence, PendingCopyFence(buffer));
     }

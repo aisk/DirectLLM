@@ -56,6 +56,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Layer rebuild only at a turn's start](#layer-rebuild-only-at-a-turns-start)
 - [Weights in buffers of 64 MiB, the largest first](#weights-in-buffers-of-64-mib-the-largest-first)
 - [The library picks an adapter by index only](#the-library-picks-an-adapter-by-index-only)
+- [KV cache in tiled buffers](#kv-cache-in-tiled-buffers)
 
 # GPU and DirectML
 
@@ -644,7 +645,7 @@ Qwen4-35B-A3B with `--speculative auto`: 60.9 → 65.2 (+7.2%, 570 of 685 drafts
 **What would change it.** A GPU whose copy engine contends with its kernels for VRAM bandwidth (an integrated GPU: `copy-queue` is off there by default, and so is this). A trace where the copy is not done by the time the next batch reads its slot (the wait would show as GPU idle before that layer).
 
 ## KV cache grows on demand
-**Decision (2026-12-12).** A GPU KV layer starts with 4096 positions and grows before the forward pass that needs it, in steps of 4096, one layer at a time, waiting until each layer's old buffers are gone. The plan decides everything with the full context's KV and lends a slot cache the VRAM in between; a growing KV takes cache pages back through the memory governor and a shrinking one returns them ([design.md](design.md#planner-and-calibration)).
+**Decision (2026-12-12).** A GPU KV layer starts with 4096 positions and grows before the forward pass that needs it, in steps of 4096, one layer at a time, waiting until each layer's old buffers are gone (since 2026-12-22 in place, in tiled buffers: [KV cache in tiled buffers](#kv-cache-in-tiled-buffers)). The plan decides everything with the full context's KV and lends a slot cache the VRAM in between; a growing KV takes cache pages back through the memory governor and a shrinking one returns them ([design.md](design.md#planner-and-calibration)).
 
 **Why.** With KV allocated for the whole context, Qwen4-35B-A3B's 128K context cost about 1000 expert slots from the first token, and a short chat was estimated 17% slower than at 4096 (42.1 → 35.0 tok/s).
 
@@ -1089,7 +1090,7 @@ The other cells (Qwen3-0.6B and Qwen3.5-0.8B at 0 to 12G, Qwen3-8B at 0 and 8G, 
 
 The layer rebuild had these cases to recover; with nothing demoted after the load it has none of them left, so it stays opt-in, as does a post-load rebuild: no measured load needs one.
 
-**What would change it.** Another card whose sizes differ (`dllm dev memory --step --segments` measures them): a smaller chunk if a 64 MiB buffer needs much more than the planner's margin there. KV layers past about 32K tokens (one buffer per layer and kind, grown in steps of 4096) and the expert cache's 1 GiB pages are larger than 64 MiB and created later; a demotion measured in those would split them the same way ([roadmap](roadmap.md)).
+**What would change it.** Another card whose sizes differ (`dllm dev memory --step --segments` measures them): a smaller chunk if a 64 MiB buffer needs much more than the planner's margin there. KV layers past about 32K tokens and the expert cache's 1 GiB pages are larger than 64 MiB; the KV cache now maps 64 MiB heaps as it grows, and the pages were never demoted at creation ([KV cache in tiled buffers](#kv-cache-in-tiled-buffers)).
 
 ## The library picks an adapter by index only
 **Decision (2026-12-22).** `EngineOptions.AdapterIndex` stays the library's only adapter choice: an index in DXGI's high-performance order, null for the first hardware adapter. It may name WARP, as documented on the property (1a4c041); the library neither lists adapters nor offers a WARP option. The CLI's `--device warp` and `gpu:N` find the index.
@@ -1097,3 +1098,15 @@ The layer rebuild had these cases to recover; with nothing demoted after the loa
 **Why.** WARP runs every kernel on the CPU and is a device for correctness checks, not for an application; a public adapter listing or WARP switch would be API to keep for no user of the library today, and an explicit index already reaches WARP for those who need it.
 
 **What would change it.** A library user that has to choose among several GPUs by name, or to run on WARP without the CLI's lookup; then a public adapter listing in `PublicAPI.Unshipped.txt`.
+
+## KV cache in tiled buffers
+**Decision (2026-12-22).** Where the device has tiled resources of tier 2 or more and VRAM of its own (`GpuDevice.TiledBuffers`), a GPU KV layer's K and V, and a Qwen4 QSA layer's indexer keys and pools, are reserved resources of the full capacity whose tiles are mapped to heaps of at most 64 MiB as the context grows (`GpuDevice.CreateTiledBuffer`, `MapTiles`); a growth maps the new tiles in place, with no copy and no second buffer, and a shrink releases the heaps past the rows kept. Elsewhere (UMA adapters, WARP) a resize still makes new buffers and copies the rows. The expert cache keeps its pages of up to 1 GiB, and the plan, the KV accounting (`TakeKv`, exact row bytes) and the step sizes do not change.
+
+**Why.** Measured where large buffers are created late on the RX 6800 (`hog-vram` sweeps, another process holding 4.4 GiB, a dense model filling the card at 128K, the KV cache lending and returning expert-cache pages, the MTP head), only one case moved memory to system memory: a KV layer of 200-340 MiB, regrown past about 200K tokens with 1.7-1.9 GiB free. Windows placed the new KV buffer and demoted a whole 586 MiB expert-cache page to make room for it (the lowest residency class, as 4.5 of [design-memory](design-memory.md#45-residency-priorities) intends), which the governor then dropped, at every growth step. The committed resize also held the old and the new storage of a layer at once. With 64 MiB heaps and no copy nothing is demoted and no page is lost. Expert-cache pages, scratch and the MTP head's experts were never demoted at creation: they are created first, or with at least 2.8 GiB free.
+
+**Evidence** (RX 6800, `dllm dev ctxbench` over docs/, `--speculative off`, prefix cache off, decode 64 tokens; master abfa851 against the branch; demoted is D3DKMT's figure, logged at each buffer's creation in a measurement build):
+- Qwen4-35B-A3B at `-c 393216`, nothing else on the card: master demoted a 586 MiB cache page at the KV growths to 233K, 307K and 348K tokens (`dropped expert cache pages 1`); decode at 200K 20.5 tok/s and at 300K 18.6, with 53% and 21% expert hits. The branch demoted nothing: 35.7 and 29.7 tok/s, 63% and 42% hits; prefill 604 / 559 against 626 / 559.
+- No regression on an idle card: Qwen4-35B-A3B at `-c 73728`, 2 runs alternating: 16K prefill 1093-1349 against 1379-1390, decode 43.5-44.5 against 45.0-46.8; 64K prefill 1464-1489 against 1488-1489, decode 45.0-45.3 against 48.6-49.8. `dllm run`, 256 tokens, 3 runs alternating: Qwen3-8B decode 78.7-80.2 against 80.0; Qwen3-30B-A3B 81.8-83.0 against 82.1-82.5. Greedy outputs identical on Qwen3-0.6B, Qwen3.5-0.8B, Qwen3-8B, Qwen3.5-9B and Qwen4-35B-A3B over a 6.9K-token prompt (past the first growth).
+- No demotion before or after in the rest of the sweep: Qwen3-30B-A3B at `hog-vram=4G` to 13G (the last cache page created with 2.9-3.2 GiB free); Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B beside another process holding 4.4 GiB; Qwen3.5-9B at `hog-vram=4900M` and `-c 131072` to 126K (the plan's 9.66 of 9.68 GiB: the last 256 MiB KV buffer was placed with 954 MiB free); `dllm serve` with Qwen4-35B-A3B after a 122K-token request, the three lent pages grown back with 4.8, 3.8 and 2.8 GiB free; the MTP head's 432 MiB expert buffer created with 3.2-3.6 GiB free at `hog-vram=0` to 3G (from 4G the plan has no GPU MTP head).
+
+**What would change it.** A demotion measured in an expert-cache page at its creation or regrowth: pages backed by 64 MiB heaps the same way (the kernels bind 16 pages as root descriptors, so a page stays one resource), with a probe that reads every heap. A driver where tiled buffers read slower: `TiledBuffers` off there.

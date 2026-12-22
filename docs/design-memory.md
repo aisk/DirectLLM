@@ -88,6 +88,8 @@ So there is no single threshold of the card: the room a buffer needs grows with 
 
 The weight arena therefore packs the weights in buffers of at most 64 MiB, the largest created first ([decisions](decisions.md#weights-in-buffers-of-64-mib-the-largest-first)): a tensor larger than that (an output head, an embedding) gets its own buffer while the most VRAM is free, and the last buffers a load creates need the least room. The planner's margin of 816 MiB on the physically free figure is about what a 64 MiB buffer needs.
 
+Near the limit Windows may also make room for a new buffer by demoting one already placed, from the lowest residency class (4.5): a Qwen4-35B-A3B KV layer of 228-340 MiB regrown past 200K tokens with 1.7-1.9 GiB free was placed, and a 586 MiB expert-cache page went to system memory instead, at every growth step. The KV cache therefore grows in place, in tiled buffers whose tiles map heaps of at most 64 MiB ([decisions](decisions.md#kv-cache-in-tiled-buffers)); since then nothing measured is demoted at a creation. The expert cache's pages are created before the weights, with the most VRAM free, and every page creation measured (load, governor grow, KV loan returned) had at least 2.8 GiB free.
+
 ## 3. Structure
 
 - **The planner plans once.** `PlacementSolver.Solve` stays pure. Its plan is the starting layout and the upper bound: dense weights, KV, scratch and MoE tables are fixed; each elastic item shrinks to a floor and grows back to its planned size, never past it, so `--vram-limit` holds.

@@ -29,6 +29,7 @@ internal sealed class GpuQsaKvLayer : IKvLayer
         try
         {
             (Raw, Pooled) = CreateIndex(Kv.Allocated);
+            _indexAllocated = Kv.Allocated;
         }
         catch
         {
@@ -39,13 +40,22 @@ internal sealed class GpuQsaKvLayer : IKvLayer
 
     private ulong RawBytes(int positions) => (ulong)positions * (ulong)_dim * 2;
 
+    private ulong IndexBytes(int positions) => RawBytes(positions) + PooledBytes(_c, positions);
+
     private (GpuBuffer Raw, GpuBuffer Pooled) CreateIndex(int positions)
     {
-        ulong bytes = RawBytes(positions) + PooledBytes(_c, positions);
+        ulong bytes = IndexBytes(positions);
         _owner?.TakeKv(bytes);
         GpuBuffer? raw = null;
         try
         {
+            if (_device.TiledBuffers)
+            {
+                // Tiled like the K/V cache (GpuKvLayer): the capacity reserved, the positions mapped.
+                raw = _device.CreateTiledBuffer(RawBytes(Capacity), RawBytes(positions), $"idx.{_layer}.raw");
+                return (raw, _device.CreateTiledBuffer(PooledBytes(_c, Capacity), PooledBytes(_c, positions),
+                    $"idx.{_layer}.pooled"));
+            }
             raw = _device.CreateBuffer(RawBytes(positions), GpuBufferKind.Device, $"idx.{_layer}.raw");
             return (raw, _device.CreateBuffer(PooledBytes(_c, positions), GpuBufferKind.Device, $"idx.{_layer}.pooled"));
         }
@@ -63,7 +73,7 @@ internal sealed class GpuQsaKvLayer : IKvLayer
     public int Capacity => Kv.Capacity;
     public int Allocated => Kv.Allocated;
     public string Device => "gpu";
-    public long Bytes => Kv.Bytes + (long)Raw.Size + (long)Pooled.Size;
+    public long Bytes => Kv.Bytes + (long)IndexBytes(_indexAllocated);
 
     public long BytesAt(int positions) => (long)BytesFor(_c, positions);
 
@@ -76,6 +86,11 @@ internal sealed class GpuQsaKvLayer : IKvLayer
         {
             return;
         }
+        if (Raw.Tiled)
+        {
+            ResizeTiles(positions, length);
+            return;
+        }
         (GpuBuffer raw, GpuBuffer pooled) = CreateIndex(positions);
         try
         {
@@ -83,15 +98,51 @@ internal sealed class GpuQsaKvLayer : IKvLayer
         }
         catch
         {
-            ReleaseIndex(raw, pooled);
+            ReleaseIndex(raw, pooled, positions);
             throw;
         }
         _device.Copy(raw, 0, Raw, 0, RawBytes(length));
         ulong pools = (ulong)CpuQsaKvLayer.PoolsOf(length, _ratio, _pools) * (ulong)_dim * 2;
         _device.Copy(pooled, 0, Pooled, 0, Math.Min(pools, Math.Min(pooled.Size, Pooled.Size)));
-        ReleaseIndex(Raw, Pooled);
+        ReleaseIndex(Raw, Pooled, _indexAllocated);
         (Raw, Pooled) = (raw, pooled);
+        _indexAllocated = positions;
         _device.Flush("kv resize");
+    }
+
+    /// <summary>The positions the indexer keys hold (the K/V cache's <see cref="Allocated"/> moves first).</summary>
+    private int _indexAllocated;
+
+    /// <summary>Resize of tiled buffers (<see cref="GpuDevice.MapTiles"/>): the indexer keys and pools map or release
+    /// tiles in place, and K/V do the same (<see cref="GpuKvLayer"/>).</summary>
+    private void ResizeTiles(int positions, int length)
+    {
+        ulong before = IndexBytes(_indexAllocated), after = IndexBytes(positions);
+        if (after > before)
+        {
+            _owner?.TakeKv(after - before);
+            try
+            {
+                _device.MapTiles(Raw, RawBytes(positions));
+                _device.MapTiles(Pooled, PooledBytes(_c, positions));
+                Kv.Resize(positions, length);
+            }
+            catch
+            {
+                _device.MapTiles(Raw, RawBytes(_indexAllocated));
+                _device.MapTiles(Pooled, PooledBytes(_c, _indexAllocated));
+                _owner?.GiveKv(after - before);
+                throw;
+            }
+        }
+        else
+        {
+            Kv.Resize(positions, length);
+            _device.MapTiles(Raw, RawBytes(positions));
+            _device.MapTiles(Pooled, PooledBytes(_c, positions));
+            _owner?.GiveKv(before - after);
+        }
+        _indexAllocated = positions;
     }
 
     private static ulong PooledBytes(ModelConfig c, int capacity)
@@ -143,9 +194,9 @@ internal sealed class GpuQsaKvLayer : IKvLayer
         _device.Upload<ushort>(Pooled, pooled);
     }
 
-    private void ReleaseIndex(GpuBuffer raw, GpuBuffer pooled)
+    private void ReleaseIndex(GpuBuffer raw, GpuBuffer pooled, int positions)
     {
-        _owner?.GiveKv(raw.Size + pooled.Size);
+        _owner?.GiveKv(IndexBytes(positions));
         raw.Dispose();
         pooled.Dispose();
     }
@@ -153,6 +204,6 @@ internal sealed class GpuQsaKvLayer : IKvLayer
     public void Dispose()
     {
         Kv.Dispose();
-        ReleaseIndex(Raw, Pooled);
+        ReleaseIndex(Raw, Pooled, _indexAllocated);
     }
 }

@@ -77,6 +77,10 @@ internal sealed record DeviceCaps
     /// <summary>D3D12_RESOURCE_HEAP_TIER (1 or 2).</summary>
     public int ResourceHeapTier { get; init; }
 
+    /// <summary>D3D12_TILED_RESOURCES_TIER (0 = not supported). From tier 2 a read of an unmapped tile returns 0
+    /// (<see cref="GpuDevice.TiledBuffers"/>).</summary>
+    public int TiledResourcesTier { get; init; }
+
     /// <summary>The CPU can write VRAM directly through a GPU upload heap (resizable BAR, Options16).</summary>
     public bool GpuUploadHeap { get; init; }
 
@@ -243,6 +247,7 @@ internal sealed record DeviceCaps
             WaveMmaTier = (int)options9.WaveMMATier,
             GpuUploadHeap = options16.GPUUploadHeapSupported,
             ResourceHeapTier = (int)options.ResourceHeapTier,
+            TiledResourcesTier = (int)options.TiledResourcesTier,
             Uma = architecture.Uma,
             CacheCoherentUma = architecture.CacheCoherentUMA,
             DirectMLVersion = DirectMLInfo.Version is "none" ? null : DirectMLInfo.Version,

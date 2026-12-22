@@ -332,8 +332,10 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
 
 /// <summary>KV storage of one layer in VRAM: K and V as fp16, [allocated x n_kv_head x head_dim] each. It starts with
 /// <see cref="KvCache.InitialPositions"/> (or the capacity when that is smaller) and grows as the context fills
-/// (<see cref="Resize"/>: new buffers, the valid rows copied on the GPU, the old ones released after the GPU is done
-/// with them), so a long context costs its VRAM only once a conversation uses it.</summary>
+/// (<see cref="Resize"/>), so a long context costs its VRAM only once a conversation uses it. Where the device has
+/// tiled buffers (<see cref="GpuDevice.TiledBuffers"/>) K and V reserve the capacity and map heaps of at most 64 MiB as
+/// they grow, in place; elsewhere a resize makes new buffers, copies the valid rows on the GPU and releases the old
+/// ones after the GPU is done with them.</summary>
 internal sealed class GpuKvLayer : IKvLayer
 {
     private readonly GpuDevice _device;
@@ -354,13 +356,22 @@ internal sealed class GpuKvLayer : IKvLayer
         Allocated = positions;
     }
 
+    private ulong RowBytes(int positions) => (ulong)positions * (ulong)_kvDim * 2;
+
     private (GpuBuffer K, GpuBuffer V) Create(int positions)
     {
-        ulong bytes = (ulong)positions * (ulong)_kvDim * 2;
+        ulong bytes = RowBytes(positions);
         _owner?.TakeKv(2 * bytes);
         GpuBuffer? k = null;
         try
         {
+            if (_device.TiledBuffers)
+            {
+                // Tiled: the capacity reserved, the positions mapped; Resize maps more without a copy (KvTiles).
+                ulong size = RowBytes(Capacity);
+                k = _device.CreateTiledBuffer(size, bytes, $"kv.{_layer}.k");
+                return (k, _device.CreateTiledBuffer(size, bytes, $"kv.{_layer}.v"));
+            }
             k = _device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{_layer}.k");
             return (k, _device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{_layer}.v"));
         }
@@ -372,12 +383,42 @@ internal sealed class GpuKvLayer : IKvLayer
         }
     }
 
+    /// <summary>Resize of tiled K and V (<see cref="GpuDevice.MapTiles"/>): the rows stay where they are, so growing
+    /// maps the new tiles (heaps of at most 64 MiB, each placed in VRAM on its own) and needs neither a copy nor old and
+    /// new storage at once; shrinking releases the heaps past the rows kept.</summary>
+    private void ResizeTiles(int positions)
+    {
+        ulong before = RowBytes(Allocated), after = RowBytes(positions);
+        if (after > before)
+        {
+            _owner?.TakeKv(2 * (after - before));
+            try
+            {
+                _device.MapTiles(K, after);
+                _device.MapTiles(V, after);
+            }
+            catch
+            {
+                _device.MapTiles(K, before);
+                _owner?.GiveKv(2 * (after - before));
+                throw;
+            }
+        }
+        else
+        {
+            _device.MapTiles(K, after);
+            _device.MapTiles(V, after);
+            _owner?.GiveKv(2 * (before - after));
+        }
+        Allocated = positions;
+    }
+
     public GpuBuffer K { get; private set; }
     public GpuBuffer V { get; private set; }
     public int Capacity { get; }
     public int Allocated { get; private set; }
     public string Device => "gpu";
-    public long Bytes => (long)(K.Size + V.Size);
+    public long Bytes => (long)(2 * RowBytes(Allocated));
 
     public long BytesAt(int positions) => (long)BytesFor(positions, _kvDim);
 
@@ -386,6 +427,11 @@ internal sealed class GpuKvLayer : IKvLayer
         positions = Math.Clamp(positions, Math.Max(1, length), Capacity);
         if (positions == Allocated)
         {
+            return;
+        }
+        if (K.Tiled)
+        {
+            ResizeTiles(positions);
             return;
         }
         (GpuBuffer k, GpuBuffer v) = Create(positions);
@@ -433,7 +479,7 @@ internal sealed class GpuKvLayer : IKvLayer
 
     private void Release()
     {
-        _owner?.GiveKv(K.Size + V.Size);
+        _owner?.GiveKv(2 * RowBytes(Allocated));
         K.Dispose();
         V.Dispose();
     }

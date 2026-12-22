@@ -169,6 +169,20 @@ internal sealed unsafe class GpuBuffer : IDisposable
         Device.ReleaseBuffer(this);
     }
 
+    /// <summary>The heaps behind a tiled buffer's mapped tiles, in tile order (<see cref="GpuDevice.CreateTiledBuffer"/>);
+    /// null for a committed buffer.</summary>
+    internal List<(ID3D12Heap Heap, uint FirstTile, uint Tiles)>? Heaps { get; init; }
+
+    /// <summary>Whether the buffer is a reserved resource whose tiles are mapped to heaps as it grows
+    /// (<see cref="GpuDevice.MapTiles"/>): <see cref="Size"/> is its virtual size, <see cref="MappedBytes"/> what
+    /// holds memory.</summary>
+    public bool Tiled => Heaps is not null;
+
+    /// <summary>Bytes of video memory behind the buffer: <see cref="Size"/>, or the mapped tiles of a tiled buffer.</summary>
+    public ulong MappedBytes => Heaps is { } heaps
+        ? heaps.Count == 0 ? 0 : (ulong)(heaps[^1].FirstTile + heaps[^1].Tiles) * GpuDevice.TileBytes
+        : Size;
+
     /// <summary>Called by the device when the GPU no longer uses the buffer.</summary>
     internal void ReleaseNative()
     {
@@ -178,6 +192,14 @@ internal sealed unsafe class GpuBuffer : IDisposable
             MappedPointer = null;
         }
         Resource.Dispose();
+        if (Heaps is { } heaps)
+        {
+            foreach ((ID3D12Heap heap, _, _) in heaps)
+            {
+                heap.Dispose();
+            }
+            heaps.Clear();
+        }
     }
 }
 

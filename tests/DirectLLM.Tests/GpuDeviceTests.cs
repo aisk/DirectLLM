@@ -267,6 +267,71 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
         gpu.SetResidencyPriority(a, Vortice.Direct3D12.ResidencyPriority.High);
     }
 
+    /// <summary>A tiled buffer (the KV cache's storage) grows and shrinks in place: rows written before a growth read
+    /// back after it and after a shrink that keeps them, no heap holds more than 64 MiB, and a shrink keeps the heaps
+    /// that still hold kept rows.</summary>
+    [SkippableFact]
+    public void TiledBufferGrowsAndShrinksInPlace()
+    {
+        GpuDevice gpu = fixture.Require();
+        Skip.IfNot(gpu.TiledBuffers, "no tiled buffers on this adapter");
+        const ulong MiB = 1UL << 20;
+        using GpuBuffer b = gpu.CreateTiledBuffer(200 * MiB, 1 * MiB, "tiled-test");
+        Assert.True(b.Tiled);
+        Assert.Equal(200 * MiB, b.Size);
+        Assert.Equal(1 * MiB, b.MappedBytes);
+        var rng = new Random(64);
+        byte[] head = new byte[1 << 20];
+        byte[] tail = new byte[1 << 20];
+        rng.NextBytes(head);
+        rng.NextBytes(tail);
+        gpu.Upload(b, head);
+        gpu.MapTiles(b, 150 * MiB);
+        Assert.Equal(150 * MiB, b.MappedBytes);
+        Assert.All(b.Heaps!, h => Assert.True(h.Tiles * GpuDevice.TileBytes <= GpuDevice.TileHeapBytes));
+        Assert.Equal(4, b.Heaps!.Count); // 1 + 64 + 64 + 21 MiB
+        gpu.Upload(b, tail, 140 * MiB);
+        Assert.Equal(head, gpu.Readback<byte>(b, head.Length));
+        Assert.Equal(tail, gpu.Readback<byte>(b, tail.Length, 140 * MiB));
+
+        gpu.MapTiles(b, 2 * MiB); // keeps the 1 MiB heap and the 64 MiB one the second MiB lies in
+        Assert.Equal(65 * MiB, b.MappedBytes);
+        Assert.Equal(head, gpu.Readback<byte>(b, head.Length));
+        gpu.MapTiles(b, 100 * MiB);
+        Assert.Equal(100 * MiB, b.MappedBytes);
+        Assert.Equal(head, gpu.Readback<byte>(b, head.Length));
+    }
+
+    /// <summary>A GPU KV layer keeps its rows across a growth and a shrink (tiled buffers where the adapter has them,
+    /// else new buffers and a copy).</summary>
+    [SkippableFact]
+    public void KvLayerKeepsRowsAcrossResize()
+    {
+        GpuDevice gpu = fixture.Require();
+        const int kvDim = 256, length = 3000;
+        using var layer = new GpuKvLayer(gpu, 0, 70000, kvDim);
+        var rng = new Random(3);
+        byte[] k = new byte[length * kvDim * 2];
+        byte[] v = new byte[length * kvDim * 2];
+        rng.NextBytes(k);
+        rng.NextBytes(v);
+        layer.Load(new KvLayerState { Length = length, K = k, V = v });
+        long small = layer.Bytes;
+        layer.Resize(65536, length);
+        Assert.Equal(65536, layer.Allocated);
+        Assert.True(layer.Bytes >= 2L * 65536 * kvDim * 2);
+        KvLayerState grown = layer.Save(length);
+        Assert.Equal(k, grown.K);
+        Assert.Equal(v, grown.V);
+        layer.Resize(4096, length);
+        Assert.Equal(4096, layer.Allocated);
+        Assert.True(layer.Bytes < 2L * 65536 * kvDim * 2, $"{layer.Bytes} bytes after the shrink");
+        KvLayerState shrunk = layer.Save(length);
+        Assert.Equal(k, shrunk.K);
+        Assert.Equal(v, shrunk.V);
+        output.WriteLine($"tiled {layer.K.Tiled}: {small >> 20} -> {grown.Length} rows, {layer.Bytes >> 20} MiB after the shrink");
+    }
+
     [SkippableFact]
     public void HostVisibleReadbackGoesThroughACopy()
     {
