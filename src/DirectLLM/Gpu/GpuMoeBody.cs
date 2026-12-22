@@ -853,23 +853,25 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     }
 
     /// <summary>Computes the routed experts that run on the CPU (<paramref name="count"/> distinct ones, marked in
-    /// <c>_isOnCpu</c>) from the read-back norm: builds their plan, acquires them (then, with
-    /// <paramref name="requestUploads"/>, queues the background uploads), runs them, stops the
-    /// <paramref name="warmer"/> and copies the result <paramref name="o"/> into Extra, whose slice it returns.</summary>
+    /// <c>_isOnCpu</c>) from the read-back norm: builds their plan, acquires them, runs them (then, with
+    /// <paramref name="requestUploads"/>, queues the background uploads), stops the <paramref name="warmer"/> and
+    /// copies the result <paramref name="o"/> into Extra, whose slice it returns.</summary>
     private GpuBufferRange RunCpuExperts(int n, int k, int nExp, int nEmbd, ulong normBytes, int count, bool scan,
         bool requestUploads, ExpertWarmer? warmer, out float* o)
     {
         _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
         AcquireExperts(_cpuPlan.Experts, scan);
-        if (requestUploads)
-        {
-            RequestBackgroundUploads();
-        }
         float* x = (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Norm);
         o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
         long t1 = CpuProfiler.Start();
         _m.Compute.Run(x, _cpuPlan, _weights, _experts, o, lora: _hostLora);
         CpuProfiler.Stop("moe.cpu-experts", t1);
+        if (requestUploads)
+        {
+            // After the compute, not beside it: the upload's memcpy reads an expert the compute just read (from the
+            // CPU caches, not DRAM again) and does not take memory bandwidth from the layer's critical path.
+            RequestBackgroundUploads();
+        }
         warmer?.Stop();
         Buffer.MemoryCopy(o, _m.Extra.MappedPointer, (long)_m.Extra.Size, (long)normBytes);
         _m.Stats.CpuExperts += count;
