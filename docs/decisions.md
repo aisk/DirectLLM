@@ -53,6 +53,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [CPU workers bound to their cores (CPU-only models)](#cpu-workers-bound-to-their-cores-cpu-only-models)
 - [The app's tools: a chat bot, not an agent](#the-apps-tools-a-chat-bot-not-an-agent)
 - [Prior art from strata and ds4](#prior-art-from-strata-and-ds4)
+- [Hot-expert preload stays on when the model is larger than RAM](#hot-expert-preload-stays-on-when-the-model-is-larger-than-ram)
 - [Layer rebuild only at a turn's start](#layer-rebuild-only-at-a-turns-start)
 - [Weights in buffers of 64 MiB, the largest first](#weights-in-buffers-of-64-mib-the-largest-first)
 - [The library picks an adapter by index only](#the-library-picks-an-adapter-by-index-only)
@@ -501,7 +502,7 @@ Average prefill from 0 to 32K after the change: Qwen3-8B 219, Qwen3-30B-A3B 224 
 - `nosync` reads every routed expert from cache slots as if all were cached (one cache page per layer, the same reads per token, wrong output), with no readback.
 - `hit` does the same but still reads the routing back and waits for it.
 
-Removing the waits alone would gain 8-15%, at or under the +15% the plan set to go on, and the misses cost more. The item is closed. The roadmap points at the misses instead.
+Removing the waits alone would gain 8-15%, at or under the +15% the plan set to go on, and the misses cost more. The item is closed. The roadmap points at the misses instead; they were taken up the same day ([Decode expert misses](#decode-expert-misses-the-uploads-cost-most-lru-stays), then [admission](#decode-uploads-by-admission-after-the-cpu-compute) and [decode copies on the copy queue](#decode-copies-on-the-copy-queue)), and the wait is the open part ([roadmap](roadmap.md#performance)).
 
 **Why.** A sync-free design (recording layer L+1 before reading L's route and redoing it on a miss) removes only the waits: the misses must still be computed somewhere. The two keys split the step:
 - From normal decode to `hit`: the misses.
@@ -577,7 +578,7 @@ Policies (whole decode of each trace; decode hits and background uploads per ste
 - 95-99% of the decode misses weigh 0.05 or more after renormalization. Skipping misses under 0.05 would keep 0.5-3.5% of the CPU-path layers off the CPU, so option E is not worth a key.
 - After 16K, Qwen3-30B-A3B runs at 93.4% hits on the slots the KV left it against 96.0% on all 4,057. Most of the long-prompt loss is slots and the prompt's experts, not order: Belady's bound itself falls from 97.6 to 94.0% on Qwen4.
 
-**What would change it.** An upload that costs less than a CPU miss: decode copies on the copy queue (plan B3) or the memcpy after the CPU compute (B2), measured again with `decode-uploads-stop`. A model whose CPU misses cost more than 0.3 ms each. A cache close to all experts, where every policy converges (Qwen4 at 6,500 slots: LRU 98.5%, Belady 99.5%).
+**What would change it.** An upload that costs less than a CPU miss: decode copies on the copy queue (plan B3) or the memcpy after the CPU compute (B2), measured again with `decode-uploads-stop`. Both were built the same day: [Decode uploads by admission, after the CPU compute](#decode-uploads-by-admission-after-the-cpu-compute), [Decode copies on the copy queue](#decode-copies-on-the-copy-queue). A model whose CPU misses cost more than 0.3 ms each. A cache close to all experts, where every policy converges (Qwen4 at 6,500 slots: LRU 98.5%, Belady 99.5%).
 
 ## Decode uploads by admission, after the CPU compute
 **Decision (2026-12-22).** A Cache-mode decode starts a background upload of a missed expert only when the expert's decayed use count exceeds the count of the LRU victim its slot would take (`decode-admit`, on; `ExpertAdmission`: half-life 128 decode tokens per layer, a prompt token at a quarter of a decode token, counts kept across evictions, a free slot admits). A refused miss stays on the CPU and the next miss by weight is tried. The upload's memcpy starts after the layer's CPU expert compute instead of before it. Eviction stays LRU. This is step 4 (B1 and B2) of the decode-miss plan, after [the measurements](#decode-expert-misses-the-uploads-cost-most-lru-stays).
@@ -841,7 +842,7 @@ A first version without the decode tolerance took 4096 everywhere: prefill to 16
 
 At 127K (one ctxbench segment of 130,048 tokens, Qwen4-35B-A3B, `--speculative off`), 512 prefilled at 381 tok/s and a forced 2048 at 711 (1958 slots against 2249; decode 22.0 and 23.9 tok/s over 32 tokens). With the MTP head loaded (`--speculative auto`, the default) the rule takes 1024 there: 231 tok/s on master, 275 with 1024 (the head's own prefill costs about 40% at this length, on both). The 128K needle test passed at 1024 (prefill 211 tok/s on the shared card), as did the 16K and 32K needle tests and `dllm dev parity` of Qwen4-35B-A3B at 2048 and 4096 (c256: top-1 96.1%, median KL 4.3e-4; c3072: top-1 97.1% and 97.0%, median KL 1.0e-5 and 1.2e-5).
 
-**Decode at 16K was not measurable on the shared card.** With 4.4 GiB held by another program, every load of the 35B models, master and new alike, at every batch, had one or two expert-cache pages placed in system memory; the memory governor dropped them and grew them back at times that vary from run to run, and ctxbench's decode hit rate at 16K came out at either about 74% or about 90% (Qwen3.5-35B-A3B at 1024: 35 and 38 tok/s at 74%; at 512 and 4096: 50 and 52 tok/s at 90%). The decode columns above are the bench prompt's, where the ranges were tight.
+**Decode at 16K was not measurable on the shared card.** With 4.4 GiB held by another program, every load of the 35B models, master and new alike, at every batch, had one or two expert-cache pages placed in system memory; the memory governor dropped them and grew them back at times that vary from run to run, and ctxbench's decode hit rate at 16K came out at either about 74% or about 90% (Qwen3.5-35B-A3B at 1024: 35 and 38 tok/s at 74%; at 512 and 4096: 50 and 52 tok/s at 90%). The decode columns above are the bench prompt's, where the ranges were tight. The same three models beside another process holding 4.4 GiB placed no page in system memory on 2026-12-22, with the weights in 64 MiB buffers ([KV cache in tiled buffers](#kv-cache-in-tiled-buffers), evidence).
 
 **Evidence: the 3% on a clean card (2026-12-22).** With today's defaults (super-batches, the copy queue and route-ahead), the planner's batch against forced ones (`--debug prefill-batch=N`): ctxbench `--text docs --speculative off --decode 64 --points 2K,8K,16K,32K,64K`, context 65968, a warm-up run, then the three arms alternated three times; segment prefill and decode at each point, tok/s, the range of the three runs.
 
@@ -984,6 +985,8 @@ Pre-staging missed its gate (+15% over super-batches): with 32 staging buffers i
 **Why.** The first turn after a load decoded at about half the warm speed (Qwen3-30B-A3B 34 against 73 tok/s, Qwen4 15 against 36) while CPU misses filled the cache, and the app loads a model on first use, so that turn is the one a user sees first. The cache's own recent experts are a better guess for the next session than a static tier from route traces (strata's, [Prior art](#prior-art-from-strata-and-ds4)), and uploading only into free slots while idle costs a request at most the wait for one preload step to leave the gate.
 
 **Evidence.** The first turn's prefill and decode with and without the list, page cache warm and cold, are measured in design.md ("Hot-expert preload", Measured). The first turn of a new topic still decodes below a second turn: the caches hold half the experts or less, so its misses run on the CPU with the list as without it, and demoting the inserts of every prefill did not raise its hit rate.
+
+Measured from an equally cold page cache on a model larger than the RAM, it stays on: [Hot-expert preload stays on when the model is larger than RAM](#hot-expert-preload-stays-on-when-the-model-is-larger-than-ram).
 
 **What would change it.** A card whose cache holds most experts (the first turn would reach the warm speed), the CPU side of the misses getting cheaper (the open part, [roadmap](roadmap.md)), or a preload that delays a request measurably.
 

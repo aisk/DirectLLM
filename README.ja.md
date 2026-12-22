@@ -78,8 +78,8 @@ RX 6800 16 GB、Ryzen 7 5700X、RAM 32 GB、SATA SSD の環境で、既定の配
 | Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~252 | ~69 |
 | Qwen4-35B-A3B Q4_K_M (37 GB) | ~256 | ~66（投機なしで ~57） |
 | Qwen2.5-0.5B Instruct Q8_0 | ~5700 | ~400 |
-| Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
-| Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
+| Llama 3.2 1B Instruct Q8_0 | ~4000 | ~256 |
+| Granite 4.2 3B Q4_K_M | ~1740 | ~123 |
 | Qwen3-30B-A3B、4 GB カードを模擬（`--debug hog-vram=12G`） | ~173 | ~29 |
 | Qwen3-30B-A3B、CPU のみ | ~41 | ~14 |
 
