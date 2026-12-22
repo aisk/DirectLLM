@@ -33,6 +33,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Decode route sync: measured, not the bottleneck](#decode-route-sync-measured-not-the-bottleneck)
 - [Decode expert misses: the uploads cost most, LRU stays](#decode-expert-misses-the-uploads-cost-most-lru-stays)
 - [Decode uploads by admission, after the CPU compute](#decode-uploads-by-admission-after-the-cpu-compute)
+- [Decode copies on the copy queue](#decode-copies-on-the-copy-queue)
 - [KV cache grows on demand](#kv-cache-grows-on-demand)
 - [Qwen4 decode past 2K follows the expert cache](#qwen4-decode-past-2k-follows-the-expert-cache)
 - [Long prefill of Qwen4](#long-prefill-of-qwen4)
@@ -612,7 +613,33 @@ Later sessions on the same machine, alternating master and branch: Qwen4 bench w
 - What the uploads cost now: with the memcpy after the compute and admission off, uploads stopped at step 128 save about what they did before (Qwen4 0.22 ms an upload, Qwen3.5 0.17 ms, solved as in the plan from 3 rounds: noisy), so the memcpy order did not make the steady-state upload cheaper. With admission Qwen4 still starts 4.5 uploads a step in steps 128-255 (Qwen3.5 6.2), about 1 ms: more than the 0.5 ms that decode copies on the copy queue (plan B3) need.
 - The planner prices one background upload per CPU-path layer. With admission its decode estimate at the measured hit rate is low: Qwen4 at 16K 38.6 against 46.9 tok/s (was 38.7 against 40.9), Qwen3-30B 48.7 against 52.7, Qwen3.5 56.9 against 57.8. The hit rates moved by at most 0.6 points, so the hit curves stay; the uploads per CPU-path layer are plan step 6.
 
-**What would change it.** Decode copies on the copy queue (B3) that make an upload cheaper than a CPU miss, where admitting more would pay. A trace on which admission loses more than a point of hits.
+**What would change it.** A trace on which admission loses more than a point of hits. Decode copies on the copy queue ([built](#decode-copies-on-the-copy-queue)) made an upload cheaper than a CPU miss, but admitting everything did not decode faster there, and admission still pays on small caches.
+
+## Decode copies on the copy queue
+**Decision (2026-12-22).** With `copy-queue` on, a Cache-mode decode's background uploads copy on the D3D12 copy queue, detached from the decode kernels (`decode-copies=queue|inline`, queue). `GpuMoeShared.CommitUploads` still evicts and maps in stream order; `GpuDevice.QueueCopy(detached)` submits the copy list right after the next compute submission, waiting for it on the GPU, so the copy runs after every kernel that read the victim. No compute submission waits for it: the layer's next batch orders itself after the copy (`OrderAfterCopies`, `RequestCopyWait`), and so does a compute-queue write into a slot still being filled. A staging buffer is refilled once its copy is submitted, the memcpy waiting for the copy on its worker, so uploads start at the same points as in line. Discarded work submits the open copies and waits for them before the cache resets. The planner prices the copies only in line, 0.7 uploads per CPU-path layer with admission, and no memcpy (plan steps 7 and 6).
+
+**Why.** After admission Qwen4-35B-A3B still started 4.5 uploads a step, about 1 ms of copies in line with the decode kernels ([admission](#decode-uploads-by-admission-after-the-cpu-compute)). On the copy queue they run beside the kernels: the PCIe copy and the VRAM-bound kernels hardly contend.
+
+**Evidence** (RX 6800, 2026-12-22, the same build with `decode-copies=inline` and `queue`; bench chat prompt, 256 greedy tokens, `--speculative off` unless noted; median of 5 alternating runs, 3 for 16K and `hog-vram`):
+
+| Model | bench inline → queue | ctxbench 16K (`--decode 256`) inline → queue |
+|---|---|---|
+| Qwen4-35B-A3B | 52.9 → 57.1 (+8.0%) | 47.6 → 51.9 (+9.1%) |
+| Qwen3.5-35B-A3B | 63.5 → 69.0 (+8.7%) | 52.2 → 58.3 (+11.9%) |
+| Qwen3-30B-A3B | 82.5 → 85.5 (+3.7%) | 53.7 → 57.8 (+7.7%) |
+
+Qwen4-35B-A3B with `--speculative auto`: 60.9 → 65.2 (+7.2%, 570 of 685 drafts accepted in both arms). Qwen3-30B-A3B at `hog-vram=8G`: 48.2 → 50.9 (+5.6%).
+
+- Greedy output: the same in both arms on the bench prompt of all three models and with speculation. At `hog-vram=8G` one of four queue runs diverged at a near tie: whether a memcpy is done by the next layer decides which misses the CPU computes there, in line as well. With the commits forced to wait for every memcpy, 3 + 3 runs of Qwen3-30B at `hog-vram=8G` and 2 + 2 of Qwen4 at `hog-vram=6G` printed the same bytes and statistics in both arms. With `decode-miss=upload` master and branch print the same text on all three models.
+- The first version freed a staging buffer only when its copy completed; uploads then started later than in line and the outputs differed from run to run. Freeing it once the copy is submitted, the memcpy spinning on the copy fence (`SpinUntilCopied`), fixed that.
+- Fidelity: Qwen4 traces with the queue replay with `--uploads recorded` to the same decisions in every batch (bench 10320 of 10320, speculative 5760 of 5760) at the engine's hits.
+- What an upload costs now (uploads stopped at step 128, `decode-uploads-stop`, admission off): Qwen4 0.03-0.06 ms (in line 0.19-0.24), Qwen3.5 0.02-0.07 (0.18). Stopping the uploads now loses decode speed, since the hits they bring outweigh them.
+- Admission on the copy queue: Qwen4 bench 56.9 with against 57.3 without, 16K 52.2 against 51.6, Qwen3.5 68.6 against 69.1 (noise); Qwen3-30B at `hog-vram=8G` 51.2 against 46.5 (+10%). It stays on: it costs nothing where the cache is large and still pays where it churns.
+- Planner (step 6): the old terms (one upload per CPU-path layer, its copy and its memcpy at 38.7-58.6 µs) estimated 6.3% low on average and up to 11.2% on 18 ctxbench points (1K / 4K / 16K, `--decode 256`, the second of 2 runs; the default cache, and 2000 slots, Qwen3.5 3000). Its memcpy reads what the CPU compute just cached, and Qwen4's family term (75 µs per CPU-path layer) had absorbed part of the in-line copies: without the memcpy and with 40 µs, the estimate is within 3.9% (mean 1.6%, mean bias -1.1%). The planner now keeps a small cache over the CPU experts: Qwen3-30B-A3B with 64 slots decodes 25.1 against 23.3 tok/s with `experts=cpu` (+7.7%), and at `hog-vram=12G` (194 slots, 35% hits) 28.6 against 23.1 (+24%). Golden plans: estimates rise for every Cache plan; some contexts and prefill batches move with the estimate (the 75% rule), and plans that had dropped a small cache for the CPU experts keep it.
+- Speculation: the speculative/plain ratio on Qwen4 is the same in both arms (1.14 against 1.15), so `VerifyStepShare` stays.
+- The performance table's rows, master 47ae5e1 against the branch (`bench.ps1 -Runs 3 -Tokens 256 -Speculative auto`): Qwen3-30B-A3B 82.5 → 85.7, at `hog-vram=8G` 48.2 → 51.2; Qwen3.5-35B-A3B 64.0 → 69.2; Qwen4-35B-A3B 61.0 → 65.7 (off: 53.1 → 57.1); prefill unchanged. At `hog-vram=12G` (a 4 GB card) the plan now keeps a 187-slot cache instead of CPU experts: decode 23.2 → 28.5, but prefill 308 → 173, since the cache plan takes batch 256 to keep the 8K context (at batch 512 the 4K context's plan prefills 293 and decodes 28.3). The bench turn is shorter (12.6 → 11.8 s), a 4K prompt's longer. The context rule and the batch choice do not weigh each other there: a roadmap item.
+
+**What would change it.** A GPU whose copy engine contends with its kernels for VRAM bandwidth (an integrated GPU: `copy-queue` is off there by default, and so is this). A trace where the copy is not done by the time the next batch reads its slot (the wait would show as GPU idle before that layer).
 
 ## KV cache grows on demand
 **Decision (2026-12-12).** A GPU KV layer starts with 4096 positions and grows before the forward pass that needs it, in steps of 4096, one layer at a time, waiting until each layer's old buffers are gone. The plan decides everything with the full context's KV and lends a slot cache the VRAM in between; a growing KV takes cache pages back through the memory governor and a shrinking one returns them ([design.md](design.md#planner-and-calibration)).

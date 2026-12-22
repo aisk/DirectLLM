@@ -55,9 +55,9 @@ Each tier down costs speed. Here is Qwen3-30B-A3B Q4_K_M (18.6 GB, 17 GB of it M
 
 | Where the experts are | Decode (tok/s) | |
 |---|---|---|
-| VRAM: 12 GB of them cached on a 16 GB card | ~82 | ██████████████ |
-| VRAM and RAM: a smaller cache on an 8 GB card, the CPU computes the misses | ~48 | ████████ |
-| RAM: all on the CPU, as with a 4 GB card | ~23 | ████ |
+| VRAM: 12 GB of them cached on a 16 GB card | ~86 | ███████████████ |
+| VRAM and RAM: a smaller cache on an 8 GB card, the CPU computes the misses | ~51 | █████████ |
+| RAM: all computed on the CPU (`--debug experts=cpu`; a 4 GB card keeps a small cache, ~29) | ~23 | ████ |
 | Disk, NVMe SSD (8 GB of RAM for experts; est.) | ~10 | ██ |
 | Disk, SATA SSD (8 GB of RAM for experts) | ~6 | █ |
 | Disk, HDD (est.) | ~1 | ▏ |
@@ -72,15 +72,15 @@ These figures come from an RX 6800 16 GB, a Ryzen 7 5700X, 32 GB of RAM and a SA
 |---|---|---|
 | Qwen3-0.6B Q8_0 | ~4700 | ~294 |
 | Qwen3-8B Q4_K_M | ~1060 | ~78 |
-| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~310 | ~82 |
+| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~310 | ~86 |
 | Qwen3.5-0.8B Q8_0 | ~4200 | ~324 (~306 without speculation) |
 | Qwen3.5-9B Q4_K_M | ~980 | ~70 |
-| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~251 | ~64 |
-| Qwen4-35B-A3B Q4_K_M (37 GB) | ~255 | ~61 (~53 without speculation) |
+| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~252 | ~69 |
+| Qwen4-35B-A3B Q4_K_M (37 GB) | ~256 | ~66 (~57 without speculation) |
 | Qwen2.5-0.5B Instruct Q8_0 | ~5700 | ~400 |
 | Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
 | Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
-| Qwen3-30B-A3B on a simulated 4 GB card (`--debug hog-vram=12G`) | ~310 | ~23 |
+| Qwen3-30B-A3B on a simulated 4 GB card (`--debug hog-vram=12G`) | ~173 | ~29 |
 | Qwen3-30B-A3B, CPU only | ~41 | ~14 |
 
 Measured on 2026-12-22, except Qwen2.5, Llama and Granite (2026-12-12). Speculation applies to the models whose GGUF keeps the MTP layer (here Qwen3.5-0.8B and Qwen4); the Qwen3.5-9B file measured does not have it.
