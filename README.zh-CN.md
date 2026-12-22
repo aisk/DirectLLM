@@ -17,7 +17,7 @@ DirectLLM 是一个用 C# 编写的 Windows 本地 LLM 推理引擎。它加载 
 | **LoRA 适配器** | 在运行时套用 llama.cpp 格式的 GGUF LoRA 适配器，GPU 和 CPU 均可，覆盖密集矩阵、MoE 专家和词嵌入，可同时加载多个：`--lora FILE`、`--lora-scaled FILE:SCALE`，或在桌面应用的设置中选择 |
 | **图像输入** | Qwen3.5 与 Qwen4，需配合模型的 mmproj GGUF（Qwen3-VL 视觉编码器，在 GPU 或 CPU 上运行）：`dllm run --image`、对话中的 `/image`、桌面应用，以及服务端所有接口中的图像内容 |
 | **投机解码** | 用模型自带的 MTP 层起草后续 token，再一次性验证（Qwen4，以及保留了该层的 Qwen3.5 GGUF）。Qwen4 默认开启，Qwen3.5 在 GPU 上默认开启，且只在实测比普通解码快时才投机 |
-| **长上下文** | `--context auto` 会在不牺牲任何 GPU 层、上下文占满时解码速度仍不低于 4K 时 75% 的前提下，把上下文向模型训练长度（最多 128K）扩展：16 GB 显卡上密集的 Qwen3 为 8K-16K，Qwen3.5-35B-A3B 为 64K，Qwen4-35B-A3B 为 128K。KV 缓存随对话增长，从专家缓存收回显存，所以短对话保持 4K 上下文时的速度；`max` 则用到模型训练时的最大长度 |
+| **长上下文** | `--context auto` 会在不牺牲任何 GPU 层、上下文占满时解码速度仍不低于 4K 时 75%、短对话轮次（预填充加解码）也不低于 4K 时 75% 的前提下，把上下文向模型训练长度（最多 128K）扩展：16 GB 显卡上密集的 Qwen3 为 8K-16K，Qwen3.5-35B-A3B 为 64K，Qwen4-35B-A3B 为 128K。KV 缓存随对话增长，从专家缓存收回显存，所以短对话保持 4K 上下文时的速度；`max` 则用到模型训练时的最大长度 |
 | **内存** | 按 Windows 分配的显存预算做规划。运行中其他程序需要显存或内存时，会收缩显存和内存里的 MoE 专家缓存，等它们释放后再扩回来 |
 | **模型获取** | `dllm recommend` 在这台电脑上为内置的 Qwen、Llama 和 Granite GGUF 目录逐一做规划并推荐两个；`dllm pull` 负责下载，也可以下载 Hugging Face 上任何受支持的 GGUF 仓库 |
 | **服务端** | `/v1/chat/completions`、`/v1/completions`、`/v1/responses` 以及 Anthropic 的 `/v1/messages`：SSE 流式输出、思考内容、工具调用、按 JSON schema 约束的结构化输出、按需加载模型 |
