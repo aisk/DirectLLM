@@ -155,30 +155,64 @@ internal static class DevCommand
 
     private static Command Memory()
     {
-        var probe = new Option<int>("--probe-gib") { Description = "Also allocate this many 1 GiB buffers and time a GPU read of each (VRAM or system memory)" };
+        var probe = new Option<int>("--probe-gib") { Description = "Also allocate this many GiB in buffers of --buffer-mib and time a GPU read of each (VRAM or system memory)" };
+        var bufferMib = new Option<int>("--buffer-mib") { Description = "Size of a probe buffer (default 1024)", DefaultValueFactory = _ => 1024 };
+        var sizes = new Option<string>("--sizes-mib") { Description = "Probe buffers of these sizes in this order instead (comma-separated MiB, e.g. 1024,256,64,4)" };
+        var step = new Option<bool>("--step") { Description = "Allocate the probe buffers one at a time, sampling and probing after each (where the card starts to demote)" };
+        var segments = new Option<bool>("--segments") { Description = "Also print the adapter's D3DKMT segments (all processes: commit limit, committed, resident) at each sample" };
+        var hold = new Option<double>("--hold-gib") { Description = "Hold this many GiB in this process first, as hog-vram does, before the probe buffers" };
         var watch = new Option<int>("--watch") { Description = "Sample every second for this many seconds" };
         var elastic = new Option<int>("--elastic") { Description = "Give the last N probe buffers the expert-cache pages' residency priority (below normal) instead of the default (high)" };
         var cmd = new Command("memory", "Print the memory signals (DXGI, PDH, D3DKMT, RAM) and optionally probe buffers")
         {
-            CliOptions.Device, probe, watch, elastic,
+            CliOptions.Device, probe, bufferMib, sizes, step, segments, hold, watch, elastic,
         };
         cmd.SetAction(r =>
         {
             using var device = new GpuDevice(new GpuDeviceOptions { AdapterIndex = CliOptions.ParseDevice(r.GetValue(CliOptions.Device)).Adapter ?? -1 });
             using var p = new WindowsMemoryProbe(device);
             Console.WriteLine($"{device.AdapterName}: sources {p.Sources}");
+            ulong size = (ulong)Math.Max(64, r.GetValue(bufferMib)) << 20;
+            List<ulong> plan = r.GetValue(sizes) is { Length: > 0 } list
+                ? list.Split(',').Select(x => ulong.Parse(x.Trim()) << 20).ToList()
+                : Enumerable.Repeat(size, (int)(((ulong)r.GetValue(probe) << 30) / size)).ToList();
+            int count = plan.Count;
             var buffers = new List<GpuBuffer>();
+            using GpuDevice.HeldVideoMemory? held = r.GetValue(hold) > 0
+                ? device.HoldVideoMemory((ulong)(r.GetValue(hold) * (1UL << 30))) : null;
+            using var rp = new ResidencyProbe(device);
+            void Report(double sampleMs)
+            {
+                MemorySnapshot s = p.Sample();
+                Console.WriteLine($"{s.Describe()} (sample {sampleMs:F2} ms, PDH collect {p.PdhCollectMilliseconds:F1} ms)");
+                if (r.GetValue(segments))
+                {
+                    PrintSegments(device);
+                }
+                if (buffers.Count > 0)
+                {
+                    var sw = Stopwatch.StartNew();
+                    double[] bw = rp.MeasureReadBandwidth(buffers.Select(b => (GpuBufferRange)b).ToList());
+                    Console.WriteLine($"  read probe ({sw.Elapsed.TotalMilliseconds:F1} ms): " +
+                        string.Join(" ", bw.Select(b => $"{b / 1e9:F0}")) + " GB/s");
+                }
+            }
             try
             {
-                for (int i = 0; i < r.GetValue(probe); i++)
+                for (int i = 0; i < count; i++)
                 {
-                    buffers.Add(device.CreateBuffer(1UL << 30, GpuBufferKind.Device, $"probe-{i}"));
-                    if (i >= r.GetValue(probe) - r.GetValue(elastic))
+                    buffers.Add(device.CreateBuffer(plan[i], GpuBufferKind.Device, $"probe-{i}"));
+                    if (i >= count - r.GetValue(elastic))
                     {
                         device.SetResidencyPriority(buffers[i], GpuDevice.ElasticPriority(i));
                     }
+                    if (r.GetValue(step))
+                    {
+                        Thread.Sleep(1100); // PDH collects once a second
+                        Console.WriteLine($"[{buffers.Count}: {plan[i] >> 20} MiB]");
+                        Report(0);
+                    }
                 }
-                using var rp = new ResidencyProbe(device);
                 for (int t = 0; t <= r.GetValue(watch); t++)
                 {
                     if (t > 0)
@@ -186,16 +220,8 @@ internal static class DevCommand
                         Thread.Sleep(1000);
                     }
                     var sw = Stopwatch.StartNew();
-                    MemorySnapshot s = p.Sample();
-                    double sampleMs = sw.Elapsed.TotalMilliseconds;
-                    Console.WriteLine($"{s.Describe()} (sample {sampleMs:F2} ms, PDH collect {p.PdhCollectMilliseconds:F1} ms)");
-                    if (buffers.Count > 0)
-                    {
-                        sw.Restart();
-                        double[] bw = rp.MeasureReadBandwidth(buffers.Select(b => (GpuBufferRange)b).ToList());
-                        Console.WriteLine($"  read probe ({sw.Elapsed.TotalMilliseconds:F1} ms): " +
-                            string.Join(" ", bw.Select(b => $"{b / 1e9:F0}")) + " GB/s");
-                    }
+                    p.Sample();
+                    Report(sw.Elapsed.TotalMilliseconds);
                 }
             }
             finally
@@ -207,6 +233,30 @@ internal static class DevCommand
             }
         });
         return cmd;
+    }
+
+    private static void PrintSegments(GpuDevice device)
+    {
+        static string M(ulong b) => $"{b >> 20}";
+        if (KmtStatistics.QuerySegments(device.AdapterLuid) is not { } segs)
+        {
+            Console.WriteLine("  segments: query failed");
+            return;
+        }
+        foreach (KmtStatistics.Segment g in segs)
+        {
+            Console.WriteLine($"  segment {g.Id}{(g.Aperture ? " (aperture)" : "")}: limit {M(g.CommitLimit)} MiB, committed " +
+                              $"{M(g.Committed)}, resident {M(g.Resident)}, evicted by class " +
+                              string.Join("/", g.EvictedByClass.Select(M)) + " MiB");
+        }
+        foreach (bool local in new[] { true, false })
+        {
+            if (KmtStatistics.QueryGroupUsage(device.AdapterLuid, local) is { } u)
+            {
+                Console.WriteLine($"  {(local ? "local" : "non-local")} group: allocated {M(u[0])}, free {M(u[1])}, zero " +
+                                  $"{M(u[2])}, modified {M(u[3])}, standby {M(u[4])} MiB");
+            }
+        }
     }
 
     /// <summary>RAM a RAM hog always leaves available, whatever it is asked for: the machine must not run out.</summary>

@@ -145,6 +145,81 @@ internal sealed class KmtStatistics
         return new Group(r[0], r[1], r[2], sum, demoted);
     }
 
+    /// <summary>One memory segment of the adapter, for all processes (D3DKMT_QUERYSTATISTICS_SEGMENT_INFORMATION):
+    /// its commit limit, the bytes committed to it and the bytes resident in it, whether it is an aperture (system
+    /// memory the GPU maps), and the bytes Windows evicted from it by priority class since boot.</summary>
+    public readonly record struct Segment(int Id, ulong CommitLimit, ulong Committed, ulong Resident, bool Aperture,
+        ulong[] EvictedByClass);
+
+    /// <summary>Every segment of adapter <paramref name="luid"/> (D3DKMT_QUERYSTATISTICS_ADAPTER for the count, then
+    /// D3DKMT_QUERYSTATISTICS_SEGMENT), or null when a query fails. Diagnostic only (<c>dllm dev memory</c>): the
+    /// layout is the SDK header's (Windows SDK 10.0.28000.0) and is not checked beyond the call's status.</summary>
+    public static unsafe List<Segment>? QuerySegments((uint Low, int High) luid)
+    {
+        if (!OperatingSystem.IsWindows() || IntPtr.Size != 8)
+        {
+            return null;
+        }
+        byte* buffer = stackalloc byte[BufferSize];
+        new Span<byte>(buffer, BufferSize).Clear();
+        *(uint*)buffer = 0; // D3DKMT_QUERYSTATISTICS_ADAPTER
+        *(uint*)(buffer + 4) = luid.Low;
+        *(int*)(buffer + 8) = luid.High;
+        if (D3DKMTQueryStatistics(buffer) != 0)
+        {
+            return null;
+        }
+        uint count = *(uint*)(buffer + ResultOffset); // NbSegments
+        var segments = new List<Segment>();
+        for (uint id = 0; id < Math.Min(count, 32u); id++)
+        {
+            new Span<byte>(buffer, BufferSize).Clear();
+            *(uint*)buffer = 3; // D3DKMT_QUERYSTATISTICS_SEGMENT
+            *(uint*)(buffer + 4) = luid.Low;
+            *(int*)(buffer + 8) = luid.High;
+            *(uint*)(buffer + QueryOffset) = id;
+            if (D3DKMTQueryStatistics(buffer) != 0)
+            {
+                return null;
+            }
+            // CommitLimit, BytesCommitted, BytesResident @0, 8, 16; Memory (TotalBytesEvicted u64, two u32) @24;
+            // Aperture u32 @40; TotalBytesEvictedByPriority[5] @48.
+            byte* r = buffer + ResultOffset;
+            var evicted = new ulong[5];
+            for (int i = 0; i < 5; i++)
+            {
+                evicted[i] = *(ulong*)(r + 48 + 8 * i);
+            }
+            segments.Add(new Segment((int)id, *(ulong*)r, *(ulong*)(r + 8), *(ulong*)(r + 16), *(uint*)(r + 40) != 0,
+                evicted));
+        }
+        return segments;
+    }
+
+    /// <summary>The adapter's local (VRAM) or non-local memory by state, for all processes
+    /// (D3DKMT_QUERYSTATISTICS_SEGMENT_GROUP_USAGE, WDDM 3.1): allocated, free, zeroed, modified and standby bytes;
+    /// null when the query fails. Diagnostic only.</summary>
+    public static unsafe ulong[]? QueryGroupUsage((uint Low, int High) luid, bool local)
+    {
+        if (!OperatingSystem.IsWindows() || IntPtr.Size != 8)
+        {
+            return null;
+        }
+        byte* buffer = stackalloc byte[BufferSize];
+        new Span<byte>(buffer, BufferSize).Clear();
+        *(uint*)buffer = 17; // D3DKMT_QUERYSTATISTICS_SEGMENT_GROUP_USAGE
+        *(uint*)(buffer + 4) = luid.Low;
+        *(int*)(buffer + 8) = luid.High;
+        *(ushort*)(buffer + QueryOffset) = 0; // physical adapter 0
+        *(ushort*)(buffer + QueryOffset + 2) = local ? (ushort)0 : (ushort)1;
+        if (D3DKMTQueryStatistics(buffer) != 0)
+        {
+            return null;
+        }
+        ulong* r = (ulong*)(buffer + ResultOffset);
+        return [r[0], r[1], r[2], r[3], r[4]];
+    }
+
     // A real handle (the pseudo-handle -1 is not accepted by every kernel query), kept open for the process's life.
     private static readonly System.Diagnostics.Process s_self = System.Diagnostics.Process.GetCurrentProcess();
 
