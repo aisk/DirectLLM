@@ -325,9 +325,9 @@ internal static partial class PlacementSolver
                 double ram = PlanHostTier(d.Inv, hw, o, d.Count, d.HeadOnGpu, experts.Mode,
                     experts.VramBytes).RamExpertBytes;
                 cacheBase ??= Estimate(d.Inv, hw.Cost, d.Count, d.HeadOnGpu, experts.Mode, experts.Slots,
-                    o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                    o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys, uploads: DecodeUploadsOf(hw, o));
                 DecodeEstimate smaller = Estimate(d.Inv, hw.Cost, d.Count, d.HeadOnGpu, with.Mode, with.Slots,
-                    o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                    o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys, uploads: DecodeUploadsOf(hw, o));
                 if (with.Slots < MinSlots(c) ||
                     smaller.TokensPerSecond < (1 - DmlCacheTolerance) * cacheBase.Value.TokensPerSecond)
                 {
@@ -369,7 +369,7 @@ internal static partial class PlacementSolver
             d.Mode == ExpertMode.Cache ? d.ExpertVram : 0);
         CostModel cost = hw.Cost;
         d.Est = Estimate(inv, cost, count, headOnGpu, d.Mode, d.Slots, o.Debug.DecodeMissPolicy, null,
-            d.Tier.RamExpertBytes, o.DecodeKeys);
+            d.Tier.RamExpertBytes, o.DecodeKeys, uploads: DecodeUploadsOf(hw, o));
         if (PlansAsUma(hw) && d.Mode == ExpertMode.Resident && o.Debug.ExpertMode is null)
         {
             // UMA: resident experts and CPU experts read the same RAM, through the GPU or the CPU cores; the cost
@@ -556,7 +556,7 @@ internal static partial class PlacementSolver
         {
             int s = SlotsAt(keys);
             return Estimate(inv, cost, count, headOnGpu, mode == ExpertMode.Cache && s == 0 ? ExpertMode.Cpu : mode, s,
-                o.Debug.DecodeMissPolicy, null, tier.RamExpertBytes, keys, hit);
+                o.Debug.DecodeMissPolicy, null, tier.RamExpertBytes, keys, hit, DecodeUploadsOf(hw, o));
         }
         if (lends)
         {
@@ -623,8 +623,7 @@ internal static partial class PlacementSolver
             EstimatedFullHitRate = count > 0 && mode == ExpertMode.Cache ? EstimateAt(o.ContextSize, null).HitRate : est.HitRate,
             ScratchBytes = d.ScratchOf(count) + autoSuperBatch,
             SuperBatchTokens = superBatch,
-            ExpertCopyQueue = count > 0 && (o.Debug.ExpertCopyQueue ?? AdapterDefaults.CopyQueueFor(hw.Adapter, hw.AdapterId,
-                (hw.Caps ?? new DeviceCaps()) with { Uma = hw.Uma || hw.Caps?.Uma == true })),
+            ExpertCopyQueue = count > 0 && CopyQueueOf(hw, o),
             AvailableBytes = d.Available,
             VramBound = hw.GpuAvailable ? hw.VramBoundBy : null,
             RamBytes = ramBytes,

@@ -264,8 +264,11 @@ internal sealed class Qwen4Architecture : QwenArchitecture
     /// <summary>Qwen4-35B-A3B decode (ctxbench at 1K to 31K, the CPU miss policy) ran 8-10% under the estimate at the
     /// measured hit rate after the n-gram gather was counted, the same at every cache size: about 75 us per layer
     /// on the CPU expert path that Qwen3 and Qwen3.5 do not pay (the warmer's router input over the four
-    /// hyper-connection streams, read back whole, takes 52 us a layer against Qwen3.5's 35).</summary>
-    public override double CpuExpertLayerSeconds => 75e-6;
+    /// hyper-connection streams, read back whole, takes 52 us a layer against Qwen3.5's 35). Refitted to 40 us
+    /// with the background uploads admitted, their memcpy after the CPU compute and their copies on the copy queue
+    /// (ctxbench at 1K, 4K and 16K with the default cache and 2000 slots: within 3.9% at the measured hit rate;
+    /// docs/decisions.md, "Decode copies on the copy queue").</summary>
+    public override double CpuExpertLayerSeconds => 40e-6;
 
     public override IOutputHead CreateHead(BlockBuild b, bool onGpu) =>
         onGpu ? GpuOutputHead.HyperConnection(b.RequireGpu(), b.File) : CpuOutputHead.HyperConnection(b.Cpu, b.File);

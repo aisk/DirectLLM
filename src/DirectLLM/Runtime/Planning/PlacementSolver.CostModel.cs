@@ -116,6 +116,35 @@ internal static partial class PlacementSolver
             draft, adaptive);
     }
 
+    /// <summary>Background uploads a Cache-mode decode starts per CPU-path layer with admission on
+    /// (<see cref="Gpu.ExpertAdmission"/>, <c>decode-admit</c>): the uploads per step the simulator replayed with
+    /// admission (<c>dllm dev expert-sim</c>, <c>lru+admit</c>) over the CPU-path layers of the same traces, 0.49-1.0
+    /// on the bench prompt and after 16K of Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B (fewer where the cache
+    /// misses more); without admission every CPU-path layer starts one.</summary>
+    public const double AdmittedUploadsPerCpuLayer = 0.7;
+
+    /// <summary>What a Cache-mode decode's background uploads cost (<see cref="Gpu.GpuMoeShared.CommitUploads"/>):
+    /// uploads per CPU-path layer (and row), and whether their GPU copies run on the copy queue, beside the decode
+    /// kernels, instead of in line with them.</summary>
+    public readonly record struct DecodeUploads(double PerCpuLayer, bool CopyQueue)
+    {
+        /// <summary>One upload per CPU-path layer, copied in line with the decode kernels.</summary>
+        public static DecodeUploads InLine => new(1, false);
+    }
+
+    /// <summary>The background uploads the build of <paramref name="o"/> runs on <paramref name="hw"/>: the uploads
+    /// per layer and row (<c>decode-uploads</c>), a share of them with admission, on the copy queue when the load
+    /// puts the expert uploads there (<see cref="CopyQueueOf"/>) and <c>decode-copies=queue</c>.</summary>
+    internal static DecodeUploads DecodeUploadsOf(HardwareInfo hw, PlanOptions o) =>
+        new(o.Debug.DecodeUploads * (o.Debug.DecodeAdmitHalfLife > 0 ? AdmittedUploadsPerCpuLayer : 1),
+            o.Debug.DecodeCopyQueue && CopyQueueOf(hw, o));
+
+    /// <summary>Whether a load on <paramref name="hw"/> puts its expert uploads on the copy queue
+    /// (<c>copy-queue</c>, else <see cref="AdapterDefaults.CopyQueueFor"/>).</summary>
+    internal static bool CopyQueueOf(HardwareInfo hw, PlanOptions o) =>
+        o.Debug.ExpertCopyQueue ?? AdapterDefaults.CopyQueueFor(hw.Adapter, hw.AdapterId,
+            (hw.Caps ?? new DeviceCaps()) with { Uma = hw.Uma || hw.Caps?.Uma == true });
+
     /// <summary>Per-token decode estimate of a placement (see <see cref="Estimate"/>).</summary>
     public readonly record struct DecodeEstimate(double Seconds, double HitRate, ulong VramRead, ulong RamRead,
         ulong Pcie)
@@ -159,17 +188,23 @@ internal static partial class PlacementSolver
     /// per dependent kernel), host syncs (a submit/fence round trip and two submits per cache- or CPU-mode MoE layer,
     /// the GPU->CPU boundary, the logits), and CPU time (CPU layers, the head when on the CPU, and expert misses at
     /// <see cref="CostModel.CpuBandwidth"/> plus a fixed cost per CPU expert call). Misses with the Upload policy
-    /// are copied synchronously; with the Cpu policy one per layer that missed is copied in the background: the
-    /// memcpy runs on a worker (taking memory bandwidth from the CPU experts), the GPU copy sits in the queue in
-    /// line with the decode work (<see cref="CostModel.CopyBandwidth"/>). Attention reads the K and V of
+    /// are copied synchronously; with the Cpu policy <paramref name="uploads"/> (null:
+    /// <see cref="DecodeUploads.InLine"/>) says how many per layer that missed are copied in the background: the
+    /// memcpy runs on a worker after the layer's CPU experts, beside the wait for the next layer's routing, and costs
+    /// the step nothing measurable; the GPU copy either sits in the compute queue in line with the decode work
+    /// (<see cref="CostModel.CopyBandwidth"/>) or runs on the copy queue beside it, where it costs nothing measurable
+    /// either (decisions.md, "Decode copies on the copy queue": an upload of 1.8 MiB costs 0.19-0.24 ms in line, about
+    /// its copy at the PCIe rate, and 0.03-0.07 ms on the copy queue). Attention reads the K and V of
     /// <paramref name="keys"/> cached positions per layer (<see cref="DecodeAttentionBytes"/>) at the bandwidth of the
     /// layer's device: the grouped decode kernel streams them at about the matvec rate (Qwen3-8B, RX 6800: 445 GB/s
     /// against 405 calibrated; ctxbench in docs/decisions.md). <paramref name="cacheHitRate"/> replaces the
     /// estimated hit rate of a slot cache (a measured one, to check the rest of the model).</summary>
     public static DecodeEstimate Estimate(ModelInventory inv, CostModel m, int count, bool headOnGpu, ExpertMode mode,
         int slots, ExpertMissPolicy missPolicy, bool? perLayerOption = null,
-        double ramExpertBytes = double.PositiveInfinity, int keys = 0, double? cacheHitRate = null)
+        double ramExpertBytes = double.PositiveInfinity, int keys = 0, double? cacheHitRate = null,
+        DecodeUploads? uploads = null)
     {
+        DecodeUploads up = uploads ?? DecodeUploads.InLine;
         ModelConfig c = inv.Config;
         int layers = c.LayerCount, k = c.ExpertUsedCount;
         double hit = !c.IsMoe || count == 0 ? 0 : mode switch
@@ -248,8 +283,8 @@ internal static partial class PlacementSolver
                 {
                     ramRead += missBytes;
                     cpu += missBytes / m.CpuBandwidth + pLayerMiss * (m.CpuCallSeconds + inv.CpuExpertLayerSeconds);
-                    // One background upload per layer that missed (GpuMoeOptions.CpuPolicyUploadsPerLayer).
-                    background += (ulong)(pLayerMiss * inv.ExpertBytes[i]);
+                    // Background uploads per layer that missed (GpuMoeOptions.CpuPolicyUploadsPerLayer, admission).
+                    background += (ulong)(up.PerCpuLayer * pLayerMiss * inv.ExpertBytes[i]);
                 }
             }
             else
@@ -278,8 +313,10 @@ internal static partial class PlacementSolver
         // Qwen4's n-gram embedding gathers its rows from the mmap on the forward thread before the first layer.
         host += inv.PleRowsPerToken * m.MappedRowSeconds;
         pcie += background;
-        cpu += background / m.CpuBandwidth; // the background memcpy reads RAM too
-        gpu += background / m.CopyBandwidth;
+        if (!up.CopyQueue)
+        {
+            gpu += background / m.CopyBandwidth;
+        }
         double ssd = ssdBytes / m.SsdRandomBandwidth; // serial with the rest: the step waits for its misses
         double seconds = gpu + host + cpu + ssd;
         return new DecodeEstimate(seconds, hit, vramRead, ramRead, pcie)

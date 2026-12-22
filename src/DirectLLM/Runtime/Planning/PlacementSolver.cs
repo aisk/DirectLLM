@@ -252,9 +252,9 @@ internal static partial class PlacementSolver
         {
             double ram = PlanHostTier(inv, hw, o, count, headOnGpu, experts.Mode, experts.VramBytes).RamExpertBytes;
             DecodeEstimate full = Estimate(inv, hw.Cost, count, headOnGpu, experts.Mode, experts.Slots,
-                o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys, uploads: DecodeUploadsOf(hw, o));
             DecodeEstimate smaller = Estimate(inv, hw.Cost, count, headOnGpu, with.Mode, with.Slots,
-                o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys);
+                o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys, uploads: DecodeUploadsOf(hw, o));
             if (with.Slots < MinSlots(c) || smaller.TokensPerSecond < (1 - MtpCacheTolerance) * full.TokensPerSecond)
             {
                 return (0, $"its {bytes >> 20} MiB would cost the expert cache {experts.Slots - with.Slots} slots, " +

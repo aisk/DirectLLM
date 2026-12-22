@@ -210,9 +210,15 @@ public class PlannerTests
         Assert.True(PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Debug = Ctx4K.Debug with { DecodeMissPolicy = ExpertMissPolicy.Upload } })
             .PcieBytesPerToken > 0);
 
-        // 100 slots: two per layer (a quarter of a token's experts hit at best); the CPU experts are estimated
-        // faster, so the solver drops the cache unless it is forced.
-        PlacementPlan capped = PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with { Debug = Ctx4K.Debug with { MaxExpertSlots = 100 } });
+        // 100 slots: two per layer (a quarter of a token's experts hit at best). With the background uploads' copies
+        // on the copy queue they cost the decode nothing and the hits are pure gain: the cache stays (measured 7.7%
+        // over the CPU experts with 64 slots on Qwen3-30B-A3B).
+        Assert.Equal(ExpertMode.Cache, PlacementSolver.Solve(inv, Machine(15.2, 16),
+            Ctx4K with { Debug = Ctx4K.Debug with { MaxExpertSlots = 100 } }).ExpertMode);
+        // In line (decode-copies=inline) and without admission (decode-admit=off) every CPU-path layer's upload stalls
+        // the decode: the CPU experts are estimated faster, so the solver drops the cache unless it is forced.
+        PlanOptions inline = Ctx4K with { Debug = Ctx4K.Debug with { DecodeCopyQueue = false, DecodeAdmitHalfLife = 0 } };
+        PlacementPlan capped = PlacementSolver.Solve(inv, Machine(15.2, 16), inline with { Debug = inline.Debug with { MaxExpertSlots = 100 } });
         Assert.Equal(ExpertMode.Cpu, capped.ExpertMode);
         // Prefill keeps the slots (its misses are uploaded for the grouped GEMM); decode uses none.
         Assert.Equal(0, capped.ExpertSlots);
@@ -222,7 +228,7 @@ public class PlannerTests
         Assert.True(capped.TotalBytes <= capped.AvailableBytes);
         PlacementPlan cpuPrefill = PlacementSolver.Solve(inv, Machine(15.2, 16), Ctx4K with
         {
-            Debug = new DebugOptions { MaxExpertSlots = 100, PrefillMissPolicy = ExpertMissPolicy.Cpu },
+            Debug = new DebugOptions { MaxExpertSlots = 100, PrefillMissPolicy = ExpertMissPolicy.Cpu, DecodeCopyQueue = false, DecodeAdmitHalfLife = 0 },
         });
         Assert.Equal(0, cpuPrefill.PrefillExpertSlots);
         Assert.Equal(0UL, cpuPrefill.ExpertVramBytes);
@@ -518,6 +524,32 @@ public class PlannerTests
         double layers = inv.HitCurve.LayerMissRate(0.9, inv.Config.ExpertUsedCount) * 48;
         Assert.Equal(baseCache + 16 * m.MappedRowSeconds + layers * 75e-6, Run(family, ExpertMode.Cache).Seconds, 9);
         Assert.Equal(baseCpu + 16 * m.MappedRowSeconds + 48 * 75e-6, Run(family, ExpertMode.Cpu).Seconds, 9);
+    }
+
+    /// <summary>Decode's background uploads cost their GPU copy in line with the decode kernels, per upload, and
+    /// nothing on the copy queue; admission scales how many a CPU-path layer starts, and the plan takes both from its
+    /// options.</summary>
+    [Fact]
+    public void BackgroundUploadsCostTheirCopyInLineOnly()
+    {
+        ModelInventory inv = Moe30B();
+        CostModel m = Machine(15.2, 32, Measured).Cost;
+        double Seconds(PlacementSolver.DecodeUploads uploads) => PlacementSolver.Estimate(inv, m, 48, true,
+            ExpertMode.Cache, 2000, ExpertMissPolicy.Cpu, cacheHitRate: 0.9, uploads: uploads).Seconds;
+        double none = Seconds(new(0, false));
+        double copy = inv.HitCurve.LayerMissRate(0.9, inv.Config.ExpertUsedCount) * 48 * inv.ExpertBytes[0] /
+                      m.CopyBandwidth;
+        Assert.Equal(none + copy, Seconds(PlacementSolver.DecodeUploads.InLine), 6);
+        Assert.Equal(none + 0.7 * copy, Seconds(new(0.7, false)), 6);
+        Assert.Equal(none, Seconds(new(1, true)), 9);
+
+        HardwareInfo hw = Machine(15.2, 32, Measured);
+        PlanOptions admit = Ctx4K, inline = Ctx4K with { Debug = Ctx4K.Debug with { DecodeCopyQueue = false } };
+        Assert.Equal(PlacementSolver.CopyQueueOf(hw, admit), PlacementSolver.DecodeUploadsOf(hw, admit).CopyQueue);
+        Assert.False(PlacementSolver.DecodeUploadsOf(hw, inline).CopyQueue);
+        Assert.Equal(PlacementSolver.AdmittedUploadsPerCpuLayer, PlacementSolver.DecodeUploadsOf(hw, admit).PerCpuLayer);
+        Assert.Equal(1, PlacementSolver.DecodeUploadsOf(hw,
+            Ctx4K with { Debug = Ctx4K.Debug with { DecodeAdmitHalfLife = 0 } }).PerCpuLayer);
     }
 
     [Fact]
