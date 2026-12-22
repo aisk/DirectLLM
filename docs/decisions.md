@@ -31,6 +31,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Decode attention reads each K/V row once per GQA group](#decode-attention-reads-each-kv-row-once-per-gqa-group)
 - [Expert hit rate per family, misses clustered by layer](#expert-hit-rate-per-family-misses-clustered-by-layer)
 - [Decode route sync: measured, not the bottleneck](#decode-route-sync-measured-not-the-bottleneck)
+- [Decode expert misses: the uploads cost most, LRU stays](#decode-expert-misses-the-uploads-cost-most-lru-stays)
 - [KV cache grows on demand](#kv-cache-grows-on-demand)
 - [Qwen4 decode past 2K follows the expert cache](#qwen4-decode-past-2k-follows-the-expert-cache)
 - [Long prefill of Qwen4](#long-prefill-of-qwen4)
@@ -516,6 +517,62 @@ The tail of the step times comes from the misses too. Both all-hit runs are flat
 - Over all 256 steps, normal decode of Qwen4 had p99 31.5 ms and max 36.3 against p50 18.5. The cold first steps dominate that tail, and there are no spikes at a readback.
 
 **What would change it.** A cache that holds nearly every expert, where the waits are most of what is left (Qwen3-30B-A3B is closest: 1.40 ms of waits against 1.12 of misses); a GPU fast enough that 1.1-1.5 ms per step is a larger share; a model with more MoE layers per token.
+
+## Decode expert misses: the uploads cost most, LRU stays
+**Decision (2026-12-22).** The next change to Cache-mode decode is admission of its background uploads: upload a miss only when its decayed use count beats its victim's, and otherwise compute it on the CPU and leave the cache alone. LRU eviction stays. Uploading a layer ahead, other eviction policies and skipping low-weight misses are dropped. The measurements came from routing traces (`--debug route-trace`) replayed by `dllm dev expert-sim` and from the keys `decode-uploads-stop` and `decode-bound=hit-nowait`.
+
+**Why.** A background upload costs more decode time than the CPU miss it saves, and today every CPU-path layer starts one:
+- In steady state the uploads are 58-65% of the miss cost.
+- Qwen4-35B-A3B uploads 12 experts a step at 95% hits and replaces more than its 3,255 slots in 256 tokens.
+- An upload pays for itself only if the expert is hit about twice before it is evicted.
+
+Admission keeps the hits within 0.6 points and cuts the uploads by up to half (8-50%). No online eviction policy beats LRU by more than a point anywhere: ClassLRU, ds4's hotness and LRU without prefill promotion move decode hits by -2.1 to +1.0 points. Belady's bound lies 1.5-10 points above LRU, but only an oracle reaches it.
+
+The two other hypotheses fail or matter little:
+- Prefill hits do not break the decode order. Not promoting them changes decode hits after 16K by -0.1 to +0.5 points. Policies that count prompt uses beat the ones that ignore them, so a prompt's experts predict its decode.
+- The route wait is mostly submission boundaries, not idle GPU time. Recording ahead (D1) could gain 0.1-0.8 ms a step at most.
+
+**Evidence** (RX 6800, 2026-12-22; traces in `D:\traces`, not in the repository).
+
+Fidelity. `expert-sim --uploads recorded` reproduced the engine's decisions in every layer batch of all 7 traces (6,040 to 12,672 a trace). Each trace's hits equal the engine's statistics. With uploads modeled (committed one MoE layer later, as the engine does), decode hits match the trace within 0.01 points on all 7, with 99.9-100% of the decisions the same. With uploads stopped after 128 steps, the model also matched the engine's measured hits: 98.23, 91.98 and 90.30% against 98.23, 91.98 and 90.32%.
+
+Miss cost (bench chat prompt, 256 tokens, `--speculative off --hot-experts off`; steps 128-255 timed as decodeSeconds(256) - decodeSeconds(128), 2-3 alternating runs per arm; uploads and misses per step from the trace over the same steps). The `hit` arm is the all-hit floor. Per-miss and per-upload costs are solved from the stop arm, then from the plain arm:
+
+| Model | plain ms | uploads stopped at 128 | `hit` | uploads / step | misses / step, plain → stopped | ms / miss | ms / upload | uploads' share of the miss cost |
+|---|---|---|---|---|---|---|---|---|
+| Qwen3-30B-A3B | 10.98 | 10.54 | 9.81 | 1.12 | 1.2 → 2.1 | 0.35 | 0.66 | 64% (small, noisy) |
+| Qwen3.5-35B-A3B | 14.24 | 13.46 | 11.13 | 7.80 | 9.6 → 20.8 | 0.11 | 0.26 | 65% |
+| Qwen4-35B-A3B | 18.75 | 16.53 | 12.95 | 12.06 | 15.6 → 22.9 | 0.16 | 0.28 | 58% |
+
+Stopping the uploads made steps 128-255 faster on every model, even with 1.4-2.2 times the misses: by 0.44, 0.78 and 2.22 ms. Over the whole reply, every CPU-path layer starts exactly one upload (Qwen4 15.5 a step, Qwen3.5 10.2, Qwen3-30B 3.0). Speculative verify steps start 1.5 per CPU-path layer.
+
+Route wait (`decode-bound`, whole replies of 256 steps, median of 3, ms per step):
+
+| Model | `hit` | `hit-nowait` | `nosync` | idle wait per MoE layer | readback and submission per MoE layer |
+|---|---|---|---|---|---|
+| Qwen3-30B-A3B | 9.81 | 9.74 | 8.37 | 1.5 µs | 28.6 µs |
+| Qwen3.5-35B-A3B | 11.13 | 10.91 | 9.78 | 5.6 µs | 28.4 µs |
+| Qwen4-35B-A3B | 12.95 | 12.18 | 11.31 | 19 µs | 22 µs |
+
+Policies (whole decode of each trace; decode hits and background uploads per step; "est." is the change of the step from lru to lru+admit at the ms per miss and per upload above):
+
+| Trace | lru | lru-np | crf:128:0.25 | hot:32 | lru+admit | belady | est. lru+admit |
+|---|---|---|---|---|---|---|---|
+| Qwen3-30B-A3B bench | 98.34% / 3.0 | 98.34% | 98.01% | 98.01% | 98.34% / 3.0 | 99.82% | 0 |
+| Qwen3-30B-A3B 16K | 93.39% / 11.6 | 93.30% | 93.97% | 93.92% | 93.48% / 8.0 | 98.75% | -1.6 to -2.5 ms (+7-12%) |
+| Qwen3.5-35B-A3B bench | 93.74% / 10.2 | 93.74% | 92.09% | 92.09% | 93.60% / 9.3 | 98.93% | -0.17 ms (+1%) |
+| Qwen3.5-35B-A3B 16K | 89.17% / 16.4 | 89.62% | 88.23% | 88.30% | 88.76% / 13.0 | 97.32% | -0.73 ms (+4%) |
+| Qwen4-35B-A3B bench | 91.44% / 15.5 | 91.44% | 91.01% | 90.93% | 90.83% / 10.1 | 97.55% | -1.2 ms (+6%) |
+| Qwen4-35B-A3B 16K | 84.15% / 23.7 | 84.24% | 84.68% | 85.18% | 84.01% / 11.7 | 93.98% | -3.3 ms (+13%) |
+| Qwen4-35B-A3B bench, speculative auto (verify) | 88.39% / 37.2 | 88.39% | 88.72% | 88.62% | 88.29% / 19.5 | 96.07% | -4.9 ms a verify step (+13%) |
+
+- ClassLRU across a global cache keeps the late layers' frequent experts and starves the early ones. Qwen4's layer 0 misses 26% of its experts against 5% under LRU, and the total is lower.
+- ClassLRU's half-life (32-512 tokens) changes hits by 0.2 points or less. Admission with a 32-token half-life admits nearly every miss. One of 512 cuts a few more uploads than 128 and loses up to 0.7 points more.
+- The warmer names about 2 uncached experts per layer. They hold 59% of Qwen4's CPU misses on the bench prompt (54% at 16K), 73% (68%) of Qwen3.5's and 89% (85%) of Qwen3-30B's. That is below the 80% that uploading a layer ahead needed, on the two models with the most misses.
+- 95-99% of the decode misses weigh 0.05 or more after renormalization. Skipping misses under 0.05 would keep 0.5-3.5% of the CPU-path layers off the CPU, so option E is not worth a key.
+- After 16K, Qwen3-30B-A3B runs at 93.4% hits on the slots the KV left it against 96.0% on all 4,057. Most of the long-prompt loss is slots and the prompt's experts, not order: Belady's bound itself falls from 97.6 to 94.0% on Qwen4.
+
+**What would change it.** An upload that costs less than a CPU miss: decode copies on the copy queue (plan B3) or the memcpy after the CPU compute (B2), measured again with `decode-uploads-stop`. A model whose CPU misses cost more than 0.3 ms each. A cache close to all experts, where every policy converges (Qwen4 at 6,500 slots: LRU 98.5%, Belady 99.5%).
 
 ## KV cache grows on demand
 **Decision (2026-12-12).** A GPU KV layer starts with 4096 positions and grows before the forward pass that needs it, in steps of 4096, one layer at a time, waiting until each layer's old buffers are gone. The plan decides everything with the full context's KV and lends a slot cache the VRAM in between; a growing KV takes cache pages back through the memory governor and a shrinking one returns them ([design.md](design.md#planner-and-calibration)).
