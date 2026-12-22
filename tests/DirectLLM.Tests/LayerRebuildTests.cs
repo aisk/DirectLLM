@@ -210,12 +210,14 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
             int[] first = Turn(" begins with");
             Assert.Equal(full.GpuLayers, engine.Placement!.GpuLayers);
 
-            // Others hold all but half the model's VRAM, and 1 GiB of our dense weights sits in system memory.
+            // 320 MiB of our dense weights sits in system memory, and others hold all but that and half the model's
+            // VRAM: the re-plan leaves the demoted bytes free too, so half the model's bytes remain.
             ulong margin = HardwareInfo.DefaultVramMargin(total);
+            const ulong demoted = 320UL << 20;
             ScriptedProbe.State = idle with
             {
-                AdapterDedicatedUsed = total - margin - full.TotalBytes / 2 + idle.ProcessDedicated!.Value,
-                KmtDemoted = GiB, KmtDemotedCritical = GiB,
+                AdapterDedicatedUsed = total - margin - full.TotalBytes / 2 - demoted + idle.ProcessDedicated!.Value,
+                KmtDemoted = demoted, KmtDemotedCritical = demoted,
             };
             int[] second = Turn(" and then");
             Assert.False(monitor.Pending?.More);
