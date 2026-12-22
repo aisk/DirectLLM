@@ -154,6 +154,11 @@ internal sealed class ExpertSimResult
     public long[] SkippableLayers { get; } = new long[3];
     public static double[] SkipThresholds { get; } = [0.02, 0.05, 0.1];
 
+    /// <summary>Decode layer batches with the warmer's prediction recorded: the experts predicted, the distinct
+    /// routed experts, those of them predicted, the replay's CPU misses and those of them predicted (the warmer's
+    /// recall over the misses).</summary>
+    public long PredictedBatches, Predicted, PredictedRouted, PredictedRoutedHits, PredictedMisses, PredictedMissHits;
+
     /// <summary>Batches with recorded decisions whose replayed decisions differ, and the first of them.</summary>
     public long Mismatches { get; set; }
     public long Compared { get; set; }
@@ -517,6 +522,22 @@ internal sealed class ExpertCacheSim
             {
                 _r.LayerMisses[b.Layer] += cpu;
                 _r.LayerDistinct[b.Layer] += _distinct.Count;
+            }
+            if (b.Predicted.Length > 0)
+            {
+                _r.PredictedBatches++;
+                _r.Predicted += b.Predicted.Length;
+                _r.PredictedRouted += _distinct.Count;
+                foreach (int e in _distinct)
+                {
+                    bool predicted = Array.IndexOf(b.Predicted, (ushort)e) >= 0;
+                    _r.PredictedRoutedHits += predicted ? 1 : 0;
+                    if (_cpu[e])
+                    {
+                        _r.PredictedMisses++;
+                        _r.PredictedMissHits += predicted ? 1 : 0;
+                    }
+                }
             }
             if (cpu > 0 && b.Weights is { } w)
             {

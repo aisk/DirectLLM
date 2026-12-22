@@ -154,6 +154,13 @@ internal static class ExpertSimCommand
                     double mean = layers.Average(x => x.Rate);
                     Console.WriteLine($"  mean {mean * 100:F1}%, min {layers.Min(x => x.Rate) * 100:F1}%, max {layers.Max(x => x.Rate) * 100:F1}%");
                 }
+                if (res.PredictedBatches > 0)
+                {
+                    Console.WriteLine($"  warmer: {(double)res.Predicted / res.PredictedBatches:F1} experts predicted per layer, " +
+                                      $"{100.0 * res.PredictedRoutedHits / Math.Max(1, res.PredictedRouted):F1}% of the routed experts " +
+                                      $"and {100.0 * res.PredictedMissHits / Math.Max(1, res.PredictedMisses):F1}% of the CPU misses " +
+                                      $"({res.PredictedMisses}) among them");
+                }
                 long misses = res.MissWeights.Sum();
                 if (misses > 0)
                 {
