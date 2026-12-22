@@ -375,6 +375,7 @@ internal static partial class ModelBuilder
                 AdmitPromptWeight = po.DecodeAdmitPromptWeight,
                 CopyQueue = po.ExpertCopyQueue ?? AdapterDefaults.CopyQueueFor(Gpu.Device.AdapterName, Gpu.Device.AdapterId,
                     Gpu.Device.Caps),
+                DecodeCopyQueue = po.DecodeCopyQueue,
                 PerLayerCache = po.ExpertPerLayer,
                 MaxPageBytes = placement.ExpertPageSlots > 0
                     ? Math.Min(new GpuMoeOptions().MaxPageBytes,

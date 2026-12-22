@@ -111,6 +111,10 @@ internal sealed record DebugOptions
     /// <see cref="Gpu.AdapterDefaults.CopyQueueFor"/>.</summary>
     public bool? ExpertCopyQueue { get; init; }
 
+    /// <summary>With the copy queue: decode's background uploads are copied on it too
+    /// (<see cref="Gpu.GpuMoeOptions.DecodeCopyQueue"/>).</summary>
+    public bool DecodeCopyQueue { get; init; } = true;
+
     /// <summary>The super-batch <c>super-batch=auto</c> takes.</summary>
     public const int AutoSuperBatchTokens = 4096;
 

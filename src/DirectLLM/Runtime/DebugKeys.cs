@@ -87,6 +87,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { RouteAhead = Bool(v) } },
         new("copy-queue", "auto / on / off", "auto", "a prefill layer's expert uploads run on a D3D12 copy queue, concurrently with the compute queue's kernels, instead of in line with them; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else on for a discrete GPU and off for an integrated or software one")
             { Apply = (t, v) => t with { ExpertCopyQueue = Auto(v) ? null : Bool(v) } },
+        new("decode-copies", "queue / inline", "queue", "with the copy queue on: the GPU copies of a Cache-mode decode's background uploads run on it, detached from the decode kernels (queue), or in line with them on the compute queue (inline)")
+            { Apply = (t, v) => t with { DecodeCopyQueue = Choice(v, ("queue", true), ("inline", false)) } },
         new("gpu-frames", "auto / N", "auto", $"GPU command allocators in flight (at least 2); auto: {GpuDevice.DefaultFramesInFlight}")
             { Apply = (t, v) => t with { GpuFrames = Auto(v) ? null : Int(v, 2) } },
         new("gpu-frame-spin-us", "auto / N", "auto", $"microseconds to spin on a frame fence before blocking; auto: {PerAdapter(AdapterDefaults.Fallback.FrameSpinMicroseconds)}")

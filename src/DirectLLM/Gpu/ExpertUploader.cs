@@ -71,8 +71,7 @@ internal sealed unsafe class ExpertUploader : IDisposable
             GpuDevice device = _b.Device;
             for (int i = 0; i < _async.Length; i++)
             {
-                if (_asyncCopy[i] is null && _async[i].Epoch != device.OpenEpoch &&
-                    device.IsComplete(_async[i].LastUseFence))
+                if (_asyncCopy[i] is null && AsyncIdle(device, _async[i]))
                 {
                     return true;
                 }
@@ -90,7 +89,7 @@ internal sealed unsafe class ExpertUploader : IDisposable
         for (int i = 0; i < _async.Length; i++)
         {
             GpuBuffer staging = _async[i];
-            if (_asyncCopy[i] is not null || staging.Epoch == device.OpenEpoch || !device.IsComplete(staging.LastUseFence))
+            if (_asyncCopy[i] is not null || !AsyncIdle(device, staging))
             {
                 continue;
             }
@@ -99,10 +98,13 @@ internal sealed unsafe class ExpertUploader : IDisposable
             (nint Src, long Bytes) u = ((nint)w.Up.Data, w.Up.ByteSize);
             (nint Src, long Bytes) d = ((nint)w.Down.Data, w.Down.ByteSize);
             _asyncWhat[i] = (layer, expert, (ulong)w.Bytes);
+            ulong copyFence = staging.LastCopyFence;
             _asyncCopy[i] = Task.Run(() =>
             {
                 try
                 {
+                    // A detached copy may still read the buffer (submitted, about done): the memcpy waits for it.
+                    device.SpinUntilCopied(copyFence);
                     Buffer.MemoryCopy((void*)g.Src, (void*)dst, g.Bytes, g.Bytes);
                     Buffer.MemoryCopy((void*)u.Src, (void*)(dst + (nint)g.Bytes), u.Bytes, u.Bytes);
                     Buffer.MemoryCopy((void*)d.Src, (void*)(dst + (nint)(g.Bytes + u.Bytes)), d.Bytes, d.Bytes);
@@ -116,6 +118,15 @@ internal sealed unsafe class ExpertUploader : IDisposable
         }
         return false;
     }
+
+    /// <summary>Whether background staging buffer <paramref name="staging"/> may be refilled: no compute-queue copy
+    /// reads it any more, and a copy-queue one (<see cref="GpuDevice.QueueCopy"/>, decode's detached copies) is
+    /// submitted at least (the memcpy waits for it, <see cref="TryBeginAsync"/>). A detached copy is submitted right
+    /// after the compute submission that would have held it in line, so a staging buffer is free at the same points
+    /// either way, and so are the uploads that start.</summary>
+    private static bool AsyncIdle(GpuDevice device, GpuBuffer staging) =>
+        staging.Epoch != device.OpenEpoch && device.IsComplete(staging.LastUseFence) &&
+        device.CopySubmitted(staging.LastCopyFence);
 
     /// <summary>Whether a background upload of (layer, expert) is in flight.</summary>
     public bool AsyncPending(int layer, int expert)
@@ -170,7 +181,8 @@ internal sealed unsafe class ExpertUploader : IDisposable
         GpuDevice device = _b.Device;
         for (int i = 0; i < _async.Length; i++)
         {
-            if (_asyncCopy[i] is null && _async[i].Epoch == device.OpenEpoch)
+            if (_asyncCopy[i] is null &&
+                (_async[i].Epoch == device.OpenEpoch || !device.CopySubmitted(_async[i].LastCopyFence)))
             {
                 return false;
             }
@@ -180,6 +192,10 @@ internal sealed unsafe class ExpertUploader : IDisposable
             if (_asyncCopy[i] is null && !device.IsComplete(_async[i].LastUseFence))
             {
                 device.Wait(_async[i].LastUseFence);
+            }
+            if (_asyncCopy[i] is null && !device.CopyComplete(_async[i].LastCopyFence))
+            {
+                device.WaitCopy(_async[i].LastCopyFence);
             }
         }
         return true;

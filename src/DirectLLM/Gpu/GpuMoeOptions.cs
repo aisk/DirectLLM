@@ -103,6 +103,11 @@ internal sealed record GpuMoeOptions
     /// concurrently with the compute queue's GEMMs and attention, instead of in line with them.</summary>
     public bool CopyQueue { get; init; }
 
+    /// <summary>With <see cref="CopyQueue"/>: the GPU copies of decode's background uploads run on the copy queue too,
+    /// detached from the compute queue (<see cref="GpuMoeShared.CommitUploads"/>), instead of in line with the decode
+    /// kernels.</summary>
+    public bool DecodeCopyQueue { get; init; } = true;
+
     /// <summary>Largest slot page (each page is one buffer). 1 GiB like the weight arena chunks: Windows places a
     /// buffer whole, and with other processes holding VRAM, buffers of 1.5 GiB and up landed in system memory
     /// past about 8 GiB on a 16 GiB card while 1 GiB ones filled it (Qwen3-30B-A3B: 4 GiB pages, 31 tok/s; 1 GiB, 70+).</summary>

@@ -134,6 +134,8 @@ internal sealed unsafe partial class GpuDevice
         next.Regions.Clear();
         DrainDebugMessages();
         ReleaseCompleted();
+        // Detached copies recorded before this list run after it (they may overwrite what it reads).
+        SubmitDetachedCopies(value);
         return value;
     }
 
@@ -182,6 +184,7 @@ internal sealed unsafe partial class GpuDevice
         catch (SharpGenException)
         {
         }
+        FlushDetachedOnDiscard();
         if (hadWork)
         {
             try

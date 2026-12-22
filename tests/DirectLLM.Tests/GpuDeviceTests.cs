@@ -177,6 +177,51 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
         }
     }
 
+    /// <summary>A detached copy (decode's background uploads) runs after the compute work recorded before it, which
+    /// still reads the old bytes, a reader ordered by <see cref="GpuDevice.RequestCopyWait"/> sees the new ones, and
+    /// discarded compute work leaves the copy complete (its destination may be handed out again at once).</summary>
+    [SkippableFact]
+    public void DetachedCopiesRunAfterTheOpenList()
+    {
+        fixture.Require();
+        var gpu = new GpuDevice();
+        try
+        {
+            const int count = 16 << 20;
+            float[] oldData = Enumerable.Range(0, count).Select(i => i * 0.5f).ToArray();
+            float[] newData = Enumerable.Range(0, count).Select(i => -i * 0.25f).ToArray();
+            using GpuBuffer slot = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.Device, "slot");
+            using GpuBuffer before = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.Device, "before");
+            using GpuBuffer after = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.Device, "after");
+            using GpuBuffer staging = gpu.CreateBuffer((ulong)count * 4, GpuBufferKind.HostVisible, "staging");
+            gpu.Upload<float>(slot, oldData);
+            gpu.Upload<float>(staging, newData);
+
+            gpu.Copy(before.Slice(0, before.Size), slot.Slice(0, slot.Size)); // a reader of the old expert
+            ulong fence = gpu.QueueCopy(slot.Slice(0, slot.Size), staging.Slice(0, staging.Size), detached: true);
+            Assert.False(gpu.CopySubmitted(fence));
+            gpu.Submit("readers");
+            Assert.True(gpu.CopySubmitted(fence));
+            gpu.RequestCopyWait(fence);
+            gpu.Copy(after.Slice(0, after.Size), slot.Slice(0, slot.Size)); // a reader of the new one
+            gpu.Flush();
+            Assert.Equal(oldData, gpu.Readback<float>(before, count));
+            Assert.Equal(newData, gpu.Readback<float>(after, count));
+
+            // Discarded readers: the copy still runs, and is complete when the discard returns.
+            gpu.Upload<float>(staging, oldData);
+            gpu.Copy(before.Slice(0, before.Size), slot.Slice(0, slot.Size));
+            fence = gpu.QueueCopy(slot.Slice(0, slot.Size), staging.Slice(0, staging.Size), detached: true);
+            gpu.DiscardPendingWork();
+            Assert.True(gpu.CopyComplete(fence));
+            Assert.Equal(oldData, gpu.Readback<float>(slot, count));
+        }
+        finally
+        {
+            gpu.Dispose();
+        }
+    }
+
     [SkippableFact]
     public void TransfersAreNotCountedAsSubmissions()
     {

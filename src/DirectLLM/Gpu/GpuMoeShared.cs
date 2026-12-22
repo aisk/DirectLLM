@@ -136,6 +136,11 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             ? new ExpertAdmission(c.LayerCount, c.ExpertCount, options.AdmitHalfLife,
                 options.AdmitPromptWeight)
             : null;
+        if (Cache is not null)
+        {
+            _slotCopyFence = new ulong[Cache.Slots];
+            _layerCopyFence = new ulong[c.LayerCount];
+        }
         Trace = cpu.RouteTrace;
         Trace?.Cache((byte)options.Mode, cacheSlotsBuilt, Cache is { PerLayer: true } ? gpuLayers : 0, gpuLayers,
             (byte)options.DecodeMissPolicy, (byte)options.PrefillMissPolicy, (byte)options.VerifyMissPolicy,
@@ -349,9 +354,17 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         _mapNext++;
     }
 
+    // Per global slot: the copy-queue fence of the last detached copy into it (CommitUploads; 0: none). Per layer:
+    // the newest such fence of the layer's experts.
+    private readonly ulong[]? _slotCopyFence;
+    private readonly ulong[]? _layerCopyFence;
+
     /// <summary>Takes a cache slot for (layer, expert) (see <see cref="ExpertSlotLru.Allocate"/>) and updates the
-    /// slot map for it and for the evicted expert. Returns the global slot, or -1.</summary>
-    public int AllocateSlot(int layer, int expert, bool scan = false)
+    /// slot map for it and for the evicted expert. Returns the global slot, or -1. Unless <paramref name="detached"/>
+    /// (the caller copies into the slot on the copy queue, after an earlier detached copy into it), the next
+    /// compute submission waits for a detached copy into the slot still running, so the caller's copy into it
+    /// lands after it.</summary>
+    public int AllocateSlot(int layer, int expert, bool scan = false, bool detached = false)
     {
         GpuExpertCache cache = Cache!;
         ExpertSlotLru lru = cache.LruFor(layer, out int slotBase, out int keyBase);
@@ -359,6 +372,10 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         if (slot < 0)
         {
             return -1;
+        }
+        if (!detached)
+        {
+            AfterDetachedCopy(slotBase + slot);
         }
         if (evicted >= 0)
         {
@@ -428,6 +445,10 @@ internal sealed unsafe class GpuMoeShared : IDisposable
                 continue; // uploaded meanwhile by a synchronous miss
             }
             int slot;
+            // A forward pass's upload goes to the copy queue, detached: it runs after the work recorded so far (the
+            // readers of the evicted expert) and beside the work that follows, and the layer's next batch waits for
+            // it (OrderAfterCopies). The preload's copies run while the engine is idle: in line.
+            bool detached = !preload && Options.CopyQueue && Options.DecodeCopyQueue;
             if (preload)
             {
                 // Into a free slot at the LRU end, never evicting what a forward pass used.
@@ -439,7 +460,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
                 // (the copy is ordered after it), so they no longer matter. Without this, a per-layer partition
                 // with fewer slots than k (all pinned by the layer's last token) dropped every background upload.
                 lru.BeginBatch();
-                slot = AllocateSlot(layer, expert);
+                slot = AllocateSlot(layer, expert, detached: detached);
             }
             if (slot < 0)
             {
@@ -448,7 +469,17 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             Trace?.Commit(layer, expert, preload);
             try
             {
-                Gpu.Device.Copy(Cache.SlotRange(slot).Slice(0, staging.Length), staging);
+                GpuBufferRange destination = Cache.SlotRange(slot).Slice(0, staging.Length);
+                if (detached)
+                {
+                    ulong fence = Gpu.Device.QueueCopy(destination, staging, detached: true);
+                    _slotCopyFence![slot] = fence;
+                    _layerCopyFence![layer] = fence;
+                }
+                else
+                {
+                    Gpu.Device.Copy(destination, staging);
+                }
             }
             catch
             {
@@ -466,6 +497,38 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             }
         }
         return recorded;
+    }
+
+    /// <summary>Before a batch of <paramref name="layer"/> records work that reads its cache slots: the next compute
+    /// submission waits for the detached copies into them that may still run (<see cref="CommitUploads"/>). Usually
+    /// they finished long ago (an upload is committed a layer after it started and read a step later).</summary>
+    public void OrderAfterCopies(int layer)
+    {
+        if (_layerCopyFence is { } fences && fences[layer] != 0)
+        {
+            if (Gpu.Device.CopyComplete(fences[layer]))
+            {
+                fences[layer] = 0;
+            }
+            else
+            {
+                Gpu.Device.RequestCopyWait(fences[layer]);
+            }
+        }
+    }
+
+    /// <summary>A compute-queue copy into global slot <paramref name="slot"/> is about to be recorded: the next compute
+    /// submission waits for a detached copy into it that may still run, so the two never race.</summary>
+    private void AfterDetachedCopy(int slot)
+    {
+        if (_slotCopyFence is { } fences && fences[slot] != 0)
+        {
+            if (!Gpu.Device.CopyComplete(fences[slot]))
+            {
+                Gpu.Device.RequestCopyWait(fences[slot]);
+            }
+            fences[slot] = 0;
+        }
     }
 
     /// <summary><see cref="ExpertUploader.TryTakeCompleted"/>; when it rethrows a failed copy, the preload's marks
@@ -495,6 +558,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         {
             return -1;
         }
+        AfterDetachedCopy(slotBase + slot);
         MapSet(layer, expert, (uint)(slotBase + slot));
         return slotBase + slot;
     }

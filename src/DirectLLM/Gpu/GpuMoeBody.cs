@@ -330,6 +330,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
                 // Committing a background upload starts a new LRU batch: not between the sub-batches of a layer.
                 _m.CommitUploads(wait: n > 1);
             }
+            _m.OrderAfterCopies(Layer);
         }
         _router.MatMul(kr, input, n, _m.Logits);
         kr.MoeTopK(_m.Logits, _m.Ids, _m.Weights, n, nExp, k, _m.Status, Layer);
