@@ -55,14 +55,14 @@ Each tier down costs speed. Here is Qwen3-30B-A3B Q4_K_M (18.6 GB, 17 GB of it M
 
 | Where the experts are | Decode (tok/s) | |
 |---|---|---|
-| VRAM: 12 GB of them cached on a 16 GB card | ~81 | ██████████████ |
-| VRAM and RAM: a smaller cache on an 8 GB card, the CPU computes the misses | ~34 | ██████ |
+| VRAM: 12 GB of them cached on a 16 GB card | ~82 | ██████████████ |
+| VRAM and RAM: a smaller cache on an 8 GB card, the CPU computes the misses | ~48 | ████████ |
 | RAM: all on the CPU, as with a 4 GB card | ~23 | ████ |
 | Disk, NVMe SSD (8 GB of RAM for experts; est.) | ~10 | ██ |
 | Disk, SATA SSD (8 GB of RAM for experts) | ~6 | █ |
 | Disk, HDD (est.) | ~1 | ▏ |
 
-Measured as in the table below (after a 486-token prompt; after a short prompt the first two rows give about 77 and 33). Smaller cards and less RAM are simulated (`--debug hog-vram=N`, `--debug expert-arena=SIZE`), and the estimates come from the bytes read per token (65 MiB) and the compute time measured alongside. While the model fits in RAM, the disk only matters for loading. Once experts are read from it during decode, the disk sets the pace, so an NVMe SSD is recommended. All the measurements: [`docs/design.md`](docs/design.md#performance-measured).
+Measured as in the table below (after a 486-token prompt; after a short prompt the first row gives about 77). Smaller cards and less RAM are simulated (`--debug hog-vram=N`, `--debug expert-arena=SIZE`), and the estimates come from the bytes read per token (65 MiB) and the compute time measured alongside. While the model fits in RAM, the disk only matters for loading. Once experts are read from it during decode, the disk sets the pace, so an NVMe SSD is recommended. All the measurements: [`docs/design.md`](docs/design.md#performance-measured).
 
 ## Performance
 
@@ -72,11 +72,11 @@ These figures come from an RX 6800 16 GB, a Ryzen 7 5700X, 32 GB of RAM and a SA
 |---|---|---|
 | Qwen3-0.6B Q8_0 | ~4700 | ~294 |
 | Qwen3-8B Q4_K_M | ~1060 | ~78 |
-| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~310 | ~81 |
+| Qwen3-30B-A3B Q4_K_M (18.6 GB) | ~310 | ~82 |
 | Qwen3.5-0.8B Q8_0 | ~4200 | ~324 (~306 without speculation) |
 | Qwen3.5-9B Q4_K_M | ~980 | ~70 |
-| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~256 | ~62 |
-| Qwen4-35B-A3B Q4_K_M (37 GB) | ~258 | ~54 (~50 without speculation) |
+| Qwen3.5-35B-A3B Q4_K_M (22 GB) | ~251 | ~64 |
+| Qwen4-35B-A3B Q4_K_M (37 GB) | ~255 | ~61 (~53 without speculation) |
 | Qwen2.5-0.5B Instruct Q8_0 | ~5700 | ~400 |
 | Llama 3.2 1B Instruct Q8_0 | ~4000 | ~257 |
 | Granite 4.2 3B Q4_K_M | ~1740 | ~124 |
@@ -85,7 +85,7 @@ These figures come from an RX 6800 16 GB, a Ryzen 7 5700X, 32 GB of RAM and a SA
 
 Measured on 2026-12-22, except Qwen2.5, Llama and Granite (2026-12-12). Speculation applies to the models whose GGUF keeps the MTP layer (here Qwen3.5-0.8B and Qwen4); the Qwen3.5-9B file measured does not have it.
 
-This prompt is a single batch that starts with an empty expert cache, so the MoE models' prefill above is bound by copying experts to the GPU. Long prompts run much faster: from 8K to 64K tokens of context Qwen4-35B-A3B prefills about 1400 tokens/s, and Qwen3.5-35B-A3B about 1500 at 8K, falling to about 520 at 64K as attention grows (`dllm dev ctxbench`).
+This prompt is a single batch that starts with an empty expert cache, so the MoE models' prefill above is bound by copying experts to the GPU. Long prompts run much faster: from 8K to 64K tokens of context Qwen4-35B-A3B prefills about 1400 tokens/s, and Qwen3.5-35B-A3B about 1500 at 8K, falling to about 500 at 64K as attention grows (`dllm dev ctxbench`).
 
 More setups, the exact conditions and llama.cpp numbers for comparison are in [`docs/design.md`](docs/design.md#performance-measured).
 

@@ -32,6 +32,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Expert hit rate per family, misses clustered by layer](#expert-hit-rate-per-family-misses-clustered-by-layer)
 - [Decode route sync: measured, not the bottleneck](#decode-route-sync-measured-not-the-bottleneck)
 - [Decode expert misses: the uploads cost most, LRU stays](#decode-expert-misses-the-uploads-cost-most-lru-stays)
+- [Decode uploads by admission, after the CPU compute](#decode-uploads-by-admission-after-the-cpu-compute)
 - [KV cache grows on demand](#kv-cache-grows-on-demand)
 - [Qwen4 decode past 2K follows the expert cache](#qwen4-decode-past-2k-follows-the-expert-cache)
 - [Long prefill of Qwen4](#long-prefill-of-qwen4)
@@ -573,6 +574,45 @@ Policies (whole decode of each trace; decode hits and background uploads per ste
 - After 16K, Qwen3-30B-A3B runs at 93.4% hits on the slots the KV left it against 96.0% on all 4,057. Most of the long-prompt loss is slots and the prompt's experts, not order: Belady's bound itself falls from 97.6 to 94.0% on Qwen4.
 
 **What would change it.** An upload that costs less than a CPU miss: decode copies on the copy queue (plan B3) or the memcpy after the CPU compute (B2), measured again with `decode-uploads-stop`. A model whose CPU misses cost more than 0.3 ms each. A cache close to all experts, where every policy converges (Qwen4 at 6,500 slots: LRU 98.5%, Belady 99.5%).
+
+## Decode uploads by admission, after the CPU compute
+**Decision (2026-12-22).** A Cache-mode decode starts a background upload of a missed expert only when the expert's decayed use count exceeds the count of the LRU victim its slot would take (`decode-admit`, on; `ExpertAdmission`: half-life 128 decode tokens per layer, a prompt token at a quarter of a decode token, counts kept across evictions, a free slot admits). A refused miss stays on the CPU and the next miss by weight is tried. The upload's memcpy starts after the layer's CPU expert compute instead of before it. Eviction stays LRU. This is step 4 (B1 and B2) of the decode-miss plan, after [the measurements](#decode-expert-misses-the-uploads-cost-most-lru-stays).
+
+**Why.** An upload costs a decode step more than the CPU miss it saves, so only experts that will be hit again are worth one. Admission cuts Qwen4-35B-A3B's background uploads by a third on the bench prompt (7.2 → 4.7 GB in 256 tokens) at 0.6 points fewer hits, and by half on the speculative verify steps (10.1 → 5.3 GB). The memcpy after the compute no longer reads the expert from DRAM beside the compute that reads it: it mostly helps the first steps of a reply, where most layers upload.
+
+**Evidence** (RX 6800, 2026-12-22; master b71adf1 against the branch, the same build with `decode-admit=off` as "memcpy after"; bench chat prompt, 256 greedy tokens, `--speculative off --hot-experts off`; median of 8 alternating rounds on Qwen4 and of master and both on Qwen3-30B, 3 elsewhere; steps 128-255 are (decodeSeconds(256) - decodeSeconds(128)) / 128 as in the plan):
+
+| Model | tok/s master | admission | memcpy after | both | steps 128-255 ms, master → both | decode hits, master → both |
+|---|---|---|---|---|---|---|
+| Qwen4-35B-A3B | 49.97 | 51.91 | 51.35 | 53.05 (+6.2%) | 17.62 → 16.41 (-6.9%) | 91.4 → 90.9% |
+| Qwen3.5-35B-A3B | 64.53 | 65.19 | 65.30 | 66.05 (+2.4%) | 13.49 → 13.21 (-2.1%) | 93.7 → 93.6% |
+| Qwen3-30B-A3B | 80.73 | 81.05 | 83.00 | 81.96 (+1.5%) | 10.70 → 10.58 (-1.1%) | 98.3 → 98.3% |
+
+`dllm dev ctxbench --text docs --points 16K --decode 256 --speculative off`, median of 3 alternating rounds, decode tok/s (prefill unchanged):
+
+| Model | master | admission | memcpy after | both |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | 40.93 | 45.79 | 40.30 | 46.93 (+14.7%) |
+| Qwen3.5-35B-A3B | 56.71 | 57.16 | 58.24 | 57.81 (+1.9%) |
+| Qwen3-30B-A3B | 49.41 | 51.63 | 52.36 | 52.69 (+6.6%) |
+
+Qwen4-35B-A3B with `--speculative auto` on the bench prompt: 53.3 → 60.1 tok/s (+12.8%, rounds 2-4 of 4; the first master run was 48.6).
+
+A small cache churned most: Qwen3-30B-A3B at `hog-vram=8G` (1406 slots, about an 8 GB card) decodes 34.1 → 47.0 tok/s (+38%, 3 alternating rounds), uploading 6.0 instead of 23.5 GB in 256 tokens at 77.8 instead of 79.0% hits.
+
+Right after a long prompt (`ctxbench --decode 64 --points 2K,8K,16K,32K,64K`, the second of 2 alternating rounds), the 64 tokens decode 1-7% faster: Qwen4-35B-A3B 38.6 / 43.5 / 43.9 / 44.7 / 41.4 → 39.2 / 44.0 / 44.7 / 45.7 / 44.1, Qwen3.5-35B-A3B 47.6 / 56.8 / 45.9 / 51.0 / 41.4 → 50.0 / 58.7 / 48.2 / 52.8 / 44.0, at the same hit rates (admission refuses little while the victims are cold).
+
+Later sessions on the same machine, alternating master and branch: Qwen4 bench without speculation 49.3 → 52.0 (+5.4%, 4 rounds, the same with hot experts on and off) and 49.4 → 51.5 (+4.3%, 4 rounds); with speculation and hot experts on 51.4 → 55.7 (+8.4%, 4 rounds; speculative runs spread by up to 10%).
+
+- On the Qwen3-30B-A3B bench prompt admission changes no decision (the same hits, CPU experts and uploads in every run): its victims are colder than every miss. The simulator said the same (98.34% / 3.0 uploads a step either way).
+- The simulator's estimate held: Qwen4 +6% on the bench prompt and +13% at 16K predicted, +6.2% and +14.7% measured; the speculative verify +13% predicted, +12.8% measured. Qwen3.5 gained less at 16K than the 4% estimated (1.9%).
+- Tuning on the 7 traces of the plan (`expert-sim --policy lru+admit:H:W`, H 32-512, W 0 / 0.25 / 1): a half-life of 32 admits nearly every miss; 64 keeps 0.1-0.4 more points of hits but cuts fewer uploads; 512 cuts 0.4-1.8 uploads a step more and loses up to 0.7 points more (Qwen4 at 16K), 256 lies between. The prompt weight moves hits by 0.1 points or less (0.5 on the speculative trace). 128 and 0.25 kept.
+- Greedy output: with `decode-miss=upload` (no CPU misses, so the output cannot depend on what the cache holds) master and branch print the same 256 tokens on all three models. With CPU misses Qwen4's text diverges after 640-1200 characters at near ties, since the experts run on the CPU change and CPU misses quantize the activations (Qwen3.5 and Qwen3-30B print the same text). Prefill, and so `dllm dev parity`, does not use background uploads.
+- Fidelity: fresh Qwen4 traces with admission (bench, speculative auto, ctxbench 16K) replay with `--uploads recorded` to the same decisions in every batch, and their hits equal the engine's statistics. With modeled uploads (`lru+admit`), decode hits come within 0.04 points of the traced ones (90.78 against 90.82%, 77.44 / 87.89% exactly, 83.23 against 83.22%) and the uploads within 8%; 80-100% of the batches decide the same (99.9-100% without admission: whether an upload is done by the next layer decides its victim, and the next victim decides admission).
+- What the uploads cost now: with the memcpy after the compute and admission off, uploads stopped at step 128 save about what they did before (Qwen4 0.22 ms an upload, Qwen3.5 0.17 ms, solved as in the plan from 3 rounds: noisy), so the memcpy order did not make the steady-state upload cheaper. With admission Qwen4 still starts 4.5 uploads a step in steps 128-255 (Qwen3.5 6.2), about 1 ms: more than the 0.5 ms that decode copies on the copy queue (plan B3) need.
+- The planner prices one background upload per CPU-path layer. With admission its decode estimate at the measured hit rate is low: Qwen4 at 16K 38.6 against 46.9 tok/s (was 38.7 against 40.9), Qwen3-30B 48.7 against 52.7, Qwen3.5 56.9 against 57.8. The hit rates moved by at most 0.6 points, so the hit curves stay; the uploads per CPU-path layer are plan step 6.
+
+**What would change it.** Decode copies on the copy queue (B3) that make an upload cheaper than a CPU miss, where admitting more would pay. A trace on which admission loses more than a point of hits.
 
 ## KV cache grows on demand
 **Decision (2026-12-12).** A GPU KV layer starts with 4096 positions and grows before the forward pass that needs it, in steps of 4096, one layer at a time, waiting until each layer's old buffers are gone. The plan decides everything with the full context's KV and lends a slot cache the VRAM in between; a growing KV takes cache pages back through the memory governor and a shrinking one returns them ([design.md](design.md#planner-and-calibration)).
