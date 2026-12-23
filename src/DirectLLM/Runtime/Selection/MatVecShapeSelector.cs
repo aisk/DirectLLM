@@ -43,7 +43,7 @@ internal sealed class MatVecShapeSelector : IKernelSelector
 
     public double Margin => 1.05;
 
-    public double EstimatedSeconds => 0.04;
+    public double EstimatedSeconds => 0.08;
 
     public static MatVecShapeKind ToShape(string candidate) => candidate switch
     {

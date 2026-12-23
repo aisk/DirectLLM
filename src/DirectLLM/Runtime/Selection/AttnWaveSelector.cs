@@ -8,9 +8,13 @@ namespace DirectLLM.Runtime.Selection;
 /// prior and safe; unpinned where that is the tree), or a <c>[WaveSize]</c> pin of their own. Attention holds more
 /// registers a thread than those two and is bound by arithmetic, not by memory, so its best size may differ
 /// (<see cref="WavePins.Gate"/> has the reasons per vendor): 8 and 16 on Intel, where <c>shared</c> leaves the size to
-/// the driver, and on AMD RDNA the size <c>wave-reduction</c> does not pin by default (64, for RDNA3 and 4). NVIDIA runs
-/// one size: nothing is compiled or timed there. A pin other than 32 runs attn_group.hlsl's groupshared path, so no
-/// pin here relies on wave intrinsics.
+/// the driver, 32 and 64 on AMD RDNA. NVIDIA runs one size: nothing is compiled or timed there. A pin equal to what
+/// <c>wave-reduction</c> chose may name the very kernels of <c>shared</c> (32 lanes): checked, but not timed twice
+/// (<see cref="Measure"/>).
+///
+/// attn_group.hlsl has wave intrinsics only in its <c>WAVE=32</c> form, which 32 lanes under a wave32
+/// <c>wave-reduction</c> run (the kernel of <c>shared</c>, checked by that selector); every other pin runs the
+/// groupshared path. attn_tile.hlsl has none.
 ///
 /// Check: 37 queries after 40 positions of 8 heads over 2 KV heads of 128, tiled and grouped, against causal softmax in
 /// fp64, over the tree reductions (the wave intrinsics of <c>shared</c> are <c>wave-reduction</c>'s to check, and a
@@ -38,14 +42,13 @@ internal sealed class AttnWaveSelector : IKernelSelector
 
     public double Margin => 1.05;
 
-    public double EstimatedSeconds => 0.1;
+    public double EstimatedSeconds => 0.15;
 
     private static int? Wave(string candidate) =>
         candidate == Shared ? null : MatVecWaveSelector.ToLanes(SelectorId, candidate);
 
     public string? Gate(DeviceCaps caps, string candidate) => Wave(candidate) is not int lanes ? null
-        : WavePins.Gate(caps, lanes) ??
-          (lanes == (int)WaveReductions.Prior(caps) ? $"{Shared} already pins {lanes} lanes here" : null);
+        : WavePins.Gate(caps, lanes);
 
     public string? ForceGate(DeviceCaps caps, string candidate) =>
         Wave(candidate) is int lanes ? WavePins.Unsupported(caps, lanes) : null;
@@ -73,27 +76,18 @@ internal sealed class AttnWaveSelector : IKernelSelector
             {
                 tile[key] = Convert.ToString(value, CultureInfo.InvariantCulture)!;
             }
-            int wave = pin ?? (int)reduction;
-            if (wave != 0)
+            yield return GpuKernels.PinnedSpec("attn_tile.hlsl", tile, pin ?? (int)reduction, config.Profile) with
             {
-                tile["WAVE"] = Text(wave);
-            }
-            yield return new KernelSpec("attn_tile.hlsl", tile, wave != 0 ? WaveReductions.Profile : config.Profile,
-                CompileCost: 2);
+                CompileCost = 2,
+            };
             var group = new Dictionary<string, string>
             {
                 ["HD"] = Text(HeadDim), ["G"] = Text(Heads / KvHeads), ["SPARSE"] = "0",
             };
             int intrinsics = WaveReductions.AttentionWave(reduction);
-            if (pin is int lanes && lanes != intrinsics)
-            {
-                group["PIN"] = Text(lanes);
-            }
-            else if (intrinsics != 0)
-            {
-                group["WAVE"] = Text(intrinsics);
-            }
-            yield return new KernelSpec("attn_group.hlsl", group, group.Count > 3 ? WaveReductions.Profile : "cs_6_0");
+            yield return pin is int lanes && lanes != intrinsics
+                ? GpuKernels.PinnedSpec("attn_group.hlsl", group, lanes, pin: "PIN")
+                : GpuKernels.PinnedSpec("attn_group.hlsl", group, intrinsics);
         }
     }
 
@@ -123,12 +117,25 @@ internal sealed class AttnWaveSelector : IKernelSelector
             : r;
     }
 
+    /// <summary>Whether a pin of <paramref name="lanes"/> runs the kernels <c>shared</c> runs under
+    /// <paramref name="reduction"/>: both kernels pinned to that size. Under wave64 the grouped kernel of <c>shared</c>
+    /// is unpinned, so a pin of 64 differs.</summary>
+    internal static bool SameAsShared(int lanes, WaveReduction reduction) =>
+        lanes == (int)reduction && lanes == WaveReductions.AttentionWave(reduction);
+
+    /// <summary>NaN (not timed) for a pin that is <c>shared</c> under the reduction chosen, and for one the driver
+    /// rejected on a kernel the check did not run: the unpinned fallback's time is not the candidate's.</summary>
     public double Measure(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
         string shape = context.Chosen?.Invoke(AttnTileShapeSelector.SelectorId) ?? new AttnTileShapeSelector().Default(d.Caps);
         WaveReduction reduction = context.Chosen?.Invoke(WaveReductionSelector.SelectorId) is { } chosen
             ? WaveReductionSelector.ToReduction(chosen) : WaveReductions.Prior(d.Caps);
+        int? pin = Wave(candidate);
+        if (pin is int lanes && SameAsShared(lanes, reduction))
+        {
+            return double.NaN;
+        }
         GpuKernels tiled = KernelsFor(context, candidate, reduction, shape, tiled: true);
         GpuKernels grouped = KernelsFor(context, candidate, reduction, shape, tiled: false);
         // The cases are the same for every candidate: built once per selector (CalibrationContext.Shared).
@@ -148,6 +155,7 @@ internal sealed class AttnWaveSelector : IKernelSelector
                     decode.Run(grouped);
                 }
             }), 8, 1.0 / 8, 7, AdaptiveTiming.Statistic.Median);
-        return double.IsFinite(p) && double.IsFinite(t) ? Math.Sqrt(p * t) : double.NaN;
+        return pin is not null && (tiled.PinRejected || grouped.PinRejected) || !double.IsFinite(p) || !double.IsFinite(t)
+            ? double.NaN : Math.Sqrt(p * t);
     }
 }

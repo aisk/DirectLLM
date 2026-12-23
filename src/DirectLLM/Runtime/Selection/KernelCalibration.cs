@@ -586,6 +586,10 @@ internal static class KernelCalibration
                 {
                     priorTimed = false;
                 }
+                else
+                {
+                    rec.Get(c).Reason ??= "not timed: another candidate's kernels, or a kernel the driver rejected";
+                }
             }
             // The prior a second time, after the others: a candidate must beat its faster run (noise is not a win).
             if (seconds.TryGetValue(prior, out double p1) && seconds.Count > 1 && Time(prior) is var p2 && double.IsFinite(p2))

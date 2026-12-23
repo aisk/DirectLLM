@@ -9,7 +9,8 @@ namespace DirectLLM.Runtime.Selection;
 /// or timed there). The kernels have no wave intrinsics: a pin changes registers and occupancy, never the result.
 ///
 /// Check and workload: <see cref="MatVecWorkload"/> on Q4_K and Q8_0, in the shape <c>matvec-shape</c> chose (which
-/// runs first). A pin the driver rejects fails the check.</summary>
+/// runs first). A pin the driver rejects fails the check; one it rejects only for a weight type outside the check
+/// falls back to the unpinned kernel for that type in a load (<see cref="GpuKernels.PinRejected"/>).</summary>
 internal sealed class MatVecWaveSelector : IKernelSelector
 {
     public const string SelectorId = "matvec-wave";
@@ -33,7 +34,7 @@ internal sealed class MatVecWaveSelector : IKernelSelector
 
     public double Margin => 1.05;
 
-    public double EstimatedSeconds => 0.03;
+    public double EstimatedSeconds => 0.06;
 
     /// <summary>The lanes of a <c>wave8</c> .. <c>wave64</c> candidate.</summary>
     public static int ToLanes(string selector, string candidate) =>
@@ -78,7 +79,9 @@ internal sealed class MatVecWaveSelector : IKernelSelector
     public double Measure(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
-        return MatVecWorkload.Seconds(d, KernelsFor(context, candidate), Types, SelectorId,
+        GpuKernels k = KernelsFor(context, candidate);
+        double seconds = MatVecWorkload.Seconds(d, k, Types, SelectorId,
             context.Shared(SelectorId, () => MatVecWorkload.Make(d, Types)).Value);
+        return k.PinRejected ? double.NaN : seconds; // the unpinned fallback's time is not the candidate's
     }
 }

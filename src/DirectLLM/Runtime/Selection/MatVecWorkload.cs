@@ -45,8 +45,9 @@ internal static class MatVecWorkload
     }
 
     /// <summary>The matrices of <paramref name="types"/> (4096 x 12288, an 8B model's FFN), its input and output. Three
-    /// Q4_K matrices and two of each other type, 190 MB for Q4_K and Q8_0: a pass visits them in turn, so no last-level
-    /// cache known here (RX 6800 128 MiB) serves a whole pass and the matvecs read VRAM as decode does.</summary>
+    /// Q4_K matrices and two of each other type: about 190 MB for matvec-wave's Q4_K and Q8_0, 275 MB with
+    /// matvec-shape's Q6_K. A pass visits them in turn, so no last-level cache known here (RX 6800 128 MiB) serves a
+    /// whole pass and the matvecs read VRAM as decode does.</summary>
     public static Kept<(GpuBuffer[][] W, GpuBuffer X, GpuBuffer Y)> Make(GpuDevice d, IReadOnlyList<GgmlType> types) =>
         CalibrationBuffers.Keep(owned =>
         {

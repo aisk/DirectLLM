@@ -114,10 +114,8 @@ internal sealed partial class GpuKernels
         {
             try
             {
-                return _gpu.GetKernel(file, new Dictionary<string, string>(defines)
-                {
-                    [pin] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                }, profile: WaveReductions.Profile);
+                KernelSpec pinned = PinnedSpec(file, defines, wave, profile, pin);
+                return _gpu.GetKernel(pinned.File, pinned.Defines, profile: pinned.Profile);
             }
             catch (Exception e) when (e is not DeviceRemovedException && !_gpu.IsLost)
             {
@@ -129,8 +127,17 @@ internal sealed partial class GpuKernels
         return _gpu.GetKernel(file, defines, profile: profile);
     }
 
+    /// <summary>What <see cref="PinnedKernel"/> compiles for a pin the driver takes (0: the unpinned kernel).</summary>
+    internal static KernelSpec PinnedSpec(string file, Dictionary<string, string> defines, int wave,
+        string profile = "cs_6_0", string pin = "WAVE") => wave == 0 ? new KernelSpec(file, defines, profile)
+        : new KernelSpec(file, new Dictionary<string, string>(defines)
+        {
+            [pin] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        }, WaveReductions.Profile);
+
     /// <summary>Whether the driver rejected a pin of <see cref="PinnedKernel"/>: a selector's candidate that pins must
-    /// not be admitted on the unpinned kernel's result and time.</summary>
+    /// not be admitted on the unpinned kernel's result, nor timed on it. Set per kernel at its first use, so after a
+    /// passed check another shape or weight type may still be rejected; a load then runs that kernel unpinned.</summary>
     public bool PinRejected { get; private set; }
 
     /// <summary>Receives the kernels' warnings (a pinned wave reduction the driver rejected); null drops them.</summary>

@@ -217,6 +217,19 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Equal(KernelSelectors.Stamp(hlsl, _ => "x"), KernelSelectors.Stamp(hlsl, _ => "y")); // no shader files
     }
 
+    /// <summary>A candidate whose measurement gives no time (its kernels are another candidate's, or the driver
+    /// rejected one) stays checked, and the selector is done.</summary>
+    [Fact]
+    public void ACandidateWithoutATimeIsNotChosenNorMeasuredAgain()
+    {
+        var s = new Fake("s", ["a", "b", "c"], prior: "a") { TimeFn = c => c == "c" ? double.NaN : 1e-3 };
+        KernelFile f = Run(new KernelCalibration.Request(), s);
+        Assert.Equal((SelectorState.Measured, "a"), (f.Selector("s")!.State, f.Selector("s")!.Chosen));
+        Assert.Equal((CandidateStatus.Checked, 0), (f.Selector("s")!.Candidate("c")!.Status, f.Selector("s")!.Candidate("c")!.Failures));
+        Assert.Contains("not timed", f.Selector("s")!.Candidate("c")!.Reason);
+        Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [s]));
+    }
+
     [Fact]
     public void StampsAreHashedOncePerSelectorAndKeptForTheProcess()
     {

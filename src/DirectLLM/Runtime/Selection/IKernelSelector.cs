@@ -149,8 +149,8 @@ internal interface IKernelSelector
     /// <summary>How much faster than the prior another candidate must be to be chosen (1.05 = 5%).</summary>
     double Margin { get; }
 
-    /// <summary>Seconds one candidate's check and measurement take on a discrete card (the stage budget scales it by
-    /// the device's measured slowness).</summary>
+    /// <summary>Seconds one candidate's check and measurement take on a discrete card, with its share of making and
+    /// uploading the workload the candidates share (the stage budget scales it by the device's measured slowness).</summary>
     double EstimatedSeconds { get; }
 
     /// <summary>A candidate the last measurement under the same source stamp timed at less than this ratio to the

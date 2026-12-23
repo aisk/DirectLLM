@@ -265,13 +265,17 @@ internal sealed partial class GpuKernels
     internal static KernelSpec MatVecKernelSpec(GgmlType type, int nIn, MatVecShapeKind kind, int wave)
     {
         (int file, int unit, int wtype) = MatVecInfo(type);
+        return MatVecKernelSpec(MatVecFileKey(file, wtype), type, unit, nIn, kind, wave);
+    }
+
+    /// <summary><see cref="MatVecKernelSpec(GgmlType, int, MatVecShapeKind, int)"/> of <see cref="MatVecQ4Planar"/>.</summary>
+    internal static KernelSpec MatVecQ4PlanarKernelSpec(int nIn, MatVecShapeKind kind, int wave) =>
+        MatVecKernelSpec(Q4PlanarMatVecFile, GgmlType.Q4_0, 32, nIn, kind, wave);
+
+    private static KernelSpec MatVecKernelSpec(int fileKey, GgmlType type, int unit, int nIn, MatVecShapeKind kind, int wave)
+    {
         (int tpr, int nr, int rpg) = MatVecShape(kind, type, nIn / unit);
-        Dictionary<string, string> defines = MatVecDefines(MatVecFileKey(file, wtype), tpr, nr, rpg, false, false);
-        if (wave != 0)
-        {
-            defines["WAVE"] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        }
-        return new KernelSpec(MatVecFiles[file], defines, wave != 0 ? WaveReductions.Profile : "cs_6_0");
+        return PinnedSpec(MatVecFiles[fileKey & 0xFF], MatVecDefines(fileKey, tpr, nr, rpg, false, false), wave);
     }
 
     /// <summary>The dense matvec kernel of <see cref="KernelPaths.MatVecShape"/> (or <see cref="MatVecShapeOverride"/>)

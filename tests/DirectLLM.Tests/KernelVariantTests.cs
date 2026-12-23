@@ -44,6 +44,7 @@ public abstract class KernelVariantChecks(DeviceFixture fixture, ITestOutputHelp
     public void MatVecWavePinsMatchTheReference(string candidate) =>
         CheckMatVec(Forced(fixture.Require(), MatVecWaveSelector.SelectorId, candidate), candidate);
 
+    /// <summary>The quantized types in GGUF layout, then planar Q4_0, whose matvec takes the same shapes and pins.</summary>
     private void CheckMatVec(GpuKernels kernels, string candidate)
     {
         GpuDevice gpu = kernels.Device;
@@ -70,7 +71,44 @@ public abstract class KernelVariantChecks(DeviceFixture fixture, ITestOutputHelp
                 Assert.True(e1 < 1e-5 && e3 < 1e-5, $"{candidate} {type} {nIn}x{nOut}: rel err {e1:E2}, {e3:E2}");
             }
         }
+        CheckPlanar(kernels, candidate);
         Assert.False(kernels.PinRejected);
+    }
+
+    private void CheckPlanar(GpuKernels kernels, string candidate)
+    {
+        GpuDevice gpu = kernels.Device;
+        var rng = new Random(79);
+        foreach ((int nIn, int nOut) in new[] { (512, 130), (2048, 67), (4096, 61) })
+        {
+            byte[] w = CheckData.QuantWeights(GgmlType.Q4_0, nIn, nOut, rng);
+            float[] x = QuantRandom.Floats(3 * nIn, rng);
+            float[] y0 = QuantRandom.Floats(3 * nOut, rng);
+            double[] expected = Reference.Gemm(GgmlType.Q4_0, w, x, 3, nIn, nOut);
+            using GpuBuffer wb = GpuTestData.Buffer<byte>(gpu, Planar(w, nIn, nOut), "w");
+            using GpuBuffer xb = GpuTestData.Buffer<float>(gpu, x, "x");
+            using GpuBuffer yb = GpuTestData.Buffer<float>(gpu, y0, "y");
+            kernels.MatVecQ4Planar(wb, nIn, nOut, xb, yb);
+            float[] one = GpuTestData.Read(gpu, yb, nOut);
+            gpu.Upload(yb, y0.AsSpan());
+            kernels.MatVecQ4Planar(wb, nIn, nOut, xb, yb, accumulate: true, m: 3);
+            float[] three = GpuTestData.Read(gpu, yb, 3 * nOut);
+            double e1 = CheckData.RelError(one, expected.AsSpan(0, nOut));
+            double e3 = CheckData.RelError(three, expected.Select((e, i) => e + y0[i]).ToArray());
+            output.WriteLine($"{candidate} planar Q4_0 {nIn}x{nOut}: rel err {e1:E2}, 3 rows accumulated {e3:E2}");
+            Assert.True(e1 < 1e-5 && e3 < 1e-5, $"{candidate} planar Q4_0 {nIn}x{nOut}: rel err {e1:E2}, {e3:E2}");
+        }
+    }
+
+    private static unsafe byte[] Planar(byte[] w, int nIn, int nOut)
+    {
+        var planar = new byte[GpuKernels.Q4PlanarBytes(nIn, nOut) + 16];
+        fixed (byte* src = w)
+        fixed (byte* dst = planar)
+        {
+            GpuKernels.Q4_0ToPlanar(src, dst, nIn, nOut, 0, nOut);
+        }
+        return planar;
     }
 
     /// <summary>Tiled and grouped attention, a batch and a decode token, over both softmax forms the grouped kernel
@@ -159,11 +197,28 @@ public class KernelVariantTests
         Assert.Equal(["driver"], Automatic(wave, OldIntel)); // [WaveSize] needs 6.6
 
         var attention = new AttnWaveSelector();
-        Assert.Equal(["shared", "wave64"], Automatic(attention, Rdna));
+        Assert.Equal(["shared", "wave32", "wave64"], Automatic(attention, Rdna));
         Assert.Equal(["shared"], Automatic(attention, Nvidia));
         Assert.Equal(["shared"], Automatic(attention, Warp));
         Assert.Equal(["shared", "wave8", "wave16"], Automatic(attention, Alchemist));
         Assert.Equal(["shared", "wave16"], Automatic(attention, Xe2));
+    }
+
+    /// <summary>A pin is not timed where it runs the kernels of <c>shared</c>, which follows the reduction the
+    /// calibration chose, not the prior.</summary>
+    [Fact]
+    public void AnAttentionPinIsTimedUnlessItIsWhatSharedRuns()
+    {
+        Assert.True(AttnWaveSelector.SameAsShared(32, WaveReduction.Wave32));
+        Assert.False(AttnWaveSelector.SameAsShared(64, WaveReduction.Wave32));
+        Assert.False(AttnWaveSelector.SameAsShared(32, WaveReduction.Wave64));
+        Assert.False(AttnWaveSelector.SameAsShared(64, WaveReduction.Wave64)); // shared leaves attn_group unpinned
+        Assert.False(AttnWaveSelector.SameAsShared(32, WaveReduction.Tree));
+        // The same rule on the kernels: under the prior (wave32) the pin adds the grouped kernel of the check only.
+        var s = new AttnWaveSelector();
+        KernelSpec extra = Assert.Single(s.Kernels(Rdna, "wave32").Except(s.Kernels(Rdna, "shared")),
+            k => k.File == "attn_group.hlsl");
+        Assert.Equal("32", extra.Defines!["PIN"]);
     }
 
     [Fact]
@@ -218,7 +273,62 @@ public class KernelVariantTests
                 Assert.Equal((4, 2, 1), Bindings(compiler.CompileShader(k.File, k.EntryPoint, k.Profile, k.Defines)));
             }
         }
+        foreach (MatVecShapeKind kind in Enum.GetValues<MatVecShapeKind>())
+        {
+            KernelSpec k = GpuKernels.MatVecQ4PlanarKernelSpec(4096, kind, 0);
+            Assert.Equal("matvec_q4_0p.hlsl", k.File);
+            Assert.Equal((4, 2, 1), Bindings(compiler.CompileShader(k.File, k.EntryPoint, k.Profile, k.Defines)));
+        }
         static (int, int, int) Bindings(CompiledShader s) => (s.ConstantCount, s.SrvCount, s.UavCount);
+    }
+
+    /// <summary>The compiled kernels carry the wave size the driver reads: a define the shader does not know would
+    /// compile to an unpinned kernel with the right results. Through <see cref="GpuKernels.PinnedSpec"/>, which the
+    /// kernels of a load use too.</summary>
+    [Fact]
+    public void EveryPinReachesTheCompiledKernel()
+    {
+        var compiler = new ShaderCompiler(cacheDirectory: "");
+        (uint, uint) Lanes(KernelSpec k) =>
+            WaveLanes(compiler.CompileShader(k.File, k.EntryPoint, k.Profile, k.Defines).Bytecode);
+        foreach (int wave in WavePins.Sizes)
+        {
+            var pinned = new List<KernelSpec>();
+            foreach (DeviceCaps caps in new[] { Rdna, Alchemist }) // wave32 and tree as the prior reduction
+            {
+                pinned.AddRange(new MatVecWaveSelector().Kernels(caps, $"wave{wave}"));
+                pinned.AddRange(new AttnWaveSelector().Kernels(caps, $"wave{wave}"));
+            }
+            pinned.AddRange(QuantTypes.Select(t => GpuKernels.MatVecKernelSpec(t, 4096, MatVecShapeKind.Rows4, wave)));
+            pinned.AddRange(Enum.GetValues<MatVecShapeKind>().Select(kind =>
+                GpuKernels.MatVecQ4PlanarKernelSpec(4096, kind, wave)));
+            pinned.Add(GpuKernels.PinnedSpec("attn_group.hlsl",
+                new Dictionary<string, string> { ["HD"] = "256", ["G"] = "8", ["SPARSE"] = "1" }, wave, pin: "PIN"));
+            Assert.All(pinned.Distinct(), k => Assert.Equal(((uint)wave, (uint)wave), Lanes(k)));
+        }
+        Assert.All(new MatVecWaveSelector().Kernels(Rdna, "driver")
+                .Concat(new AttnWaveSelector().Kernels(Alchemist, "shared")),
+            k => Assert.Equal((0u, uint.MaxValue), Lanes(k)));
+    }
+
+    /// <summary>The least and most lanes a DXIL container's pipeline state part declares (PSVRuntimeInfo0, after its
+    /// size and a 16-byte union of per-stage data).</summary>
+    private static (uint Min, uint Max) WaveLanes(ReadOnlySpan<byte> dxil)
+    {
+        static uint U32(ReadOnlySpan<byte> data, int at) =>
+            System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(data[at..]);
+        Assert.True(dxil.StartsWith("DXBC"u8));
+        int parts = (int)U32(dxil, 28);
+        for (int i = 0; i < parts; i++)
+        {
+            int part = (int)U32(dxil, 32 + 4 * i);
+            if (dxil[part..].StartsWith("PSV0"u8))
+            {
+                ReadOnlySpan<byte> info = dxil[(part + 8 + 4)..];
+                return (U32(info, 16), U32(info, 20));
+            }
+        }
+        throw new InvalidDataException("no PSV0 part");
     }
 
     [Fact]
