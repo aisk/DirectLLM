@@ -24,7 +24,7 @@ internal sealed class ExpertTilesSelector : IKernelSelector
     public string Description =>
         "tiles of the grouped expert GEMMs in prefill: mixed heights (mixed, mixed-small with fewer registers and less groupshared memory) or one height per batch (uniform)";
 
-    public string Version => "1";
+    public string Version => "2";
 
     public IReadOnlyList<string> Candidates { get; } = [Mixed, MixedSmall, Uniform];
 
@@ -32,7 +32,9 @@ internal sealed class ExpertTilesSelector : IKernelSelector
 
     public IReadOnlyList<string> ShaderFiles { get; } = ["gemm_expert.hlsl", "gemm_q8_expert.hlsl", "quant_q8_1.hlsl"];
 
-    public double Margin => 1.05;
+    /// <summary>Above the 3-5% by which the workload rates <c>mixed-small</c> better than <c>mixed</c> on the RX 6800,
+    /// where whole prefills are 0.4% slower with it.</summary>
+    public double Margin => 1.06;
 
     public double EstimatedSeconds => 0.1;
 
@@ -186,11 +188,16 @@ internal sealed class ExpertTilesSelector : IKernelSelector
         {
             var k = new GpuKernels(d, context.PathsFor(this, candidate)) { QuantScratch = quant };
             ExpertPages pages = ExpertPages.Single(w, stride);
-            return AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.GpuSeconds(d, "calibration expert-tiles", () =>
+            // Many repetitions per sample: on the RX 6800 a pass of mixed takes 1087 or 1135 us at random, so the median
+            // of single passes fell on either side of the margin.
+            return AdaptiveTiming.SecondsPerRep(reps => AdaptiveTiming.GpuSeconds(d, "calibration expert-tiles", () =>
             {
-                k.GemmExpert(type, pages, 0, Embd, 2 * Ff, x, pairs, 1, tb, order, pairs, runs, pairs, y);
-                k.GemmExpert(type, pages, upBytes, Ff, Embd, a, pairs, 1, tb, order, pairs, runs, pairs, y);
-            }), 1, 1, 7, AdaptiveTiming.Statistic.Median);
+                for (int i = 0; i < reps; i++)
+                {
+                    k.GemmExpert(type, pages, 0, Embd, 2 * Ff, x, pairs, 1, tb, order, pairs, runs, pairs, y);
+                    k.GemmExpert(type, pages, upBytes, Ff, Embd, a, pairs, 1, tb, order, pairs, runs, pairs, y);
+                }
+            }), 16, 7, AdaptiveTiming.Statistic.Median);
         }
         finally
         {
