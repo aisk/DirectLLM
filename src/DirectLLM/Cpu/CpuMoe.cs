@@ -10,7 +10,8 @@ namespace DirectLLM.Cpu;
 
 /// <summary>Runs planned routed experts on the CPU: out[t] = sum over the planned pairs (t, j) of
 /// w[t, j] * W_down · (silu(W_gate · x[t]) * (W_up · x[t])), summed in selection order. Each expert's rows are read
-/// once per batch: gate/up and down each run as one parallel pass over (expert, row block) units. Gate and up may
+/// once per batch: gate/up and down each run as one parallel pass over (expert, matrix, rows) units, four tokens at a
+/// time where the quant type has a <see cref="VecDotX4"/> kernel. Gate and up may
 /// have different quant types (each gets activations quantized for its own dot product). Used by
 /// <see cref="CpuMoeBody"/> and by GPU MoE blocks that compute cache misses on the CPU.
 ///
@@ -18,13 +19,19 @@ namespace DirectLLM.Cpu;
 /// buffers have grown to the batch size (it runs once per layer and token).</summary>
 internal sealed unsafe class CpuExpertCompute
 {
-    private const int UnitRows = 64;
+    // A unit of the batched path: about this many dot products, so experts with few and with many tokens give units of
+    // similar length, in rows between the limits (a multiple of RowBlock).
+    private const int UnitDots = 8192, MaxUnitRows = 256;
+
+    // Weight rows walked against a tile of tokens before the next ones (as in CpuMatMul), and the activations of a
+    // tile: both fit the L2 cache together, however many tokens an expert has.
+    private const int RowBlock = 16, TileBytes = 128 << 10, MaxTileTokens = 64;
 
     /// <summary>One-token calls take the single-region decode path (false: the batched path; tests compare them).</summary>
     public bool UseDecodePath { get; set; } = true;
 
     private readonly CpuBackend _b;
-    private (int E, int R0, int R1)[] _units = [];
+    private (int E, Matrix M, int R0, int R1)[] _units = [];
     private float[] _weights = [];
     private nint[] _gate = [], _up = [], _down = [];
     private int[] _order = [], _startOf = [], _experts = [];
@@ -38,7 +45,7 @@ internal sealed unsafe class CpuExpertCompute
     private float* _g, _u, _d, _out;
     private bool _accumulate;
     private MoePlan? _plan;
-    private readonly Action<int, int> _gateUpUnit, _swigluItem, _downUnit, _combineRange, _loraGateUpItem, _loraDownItem;
+    private readonly Action<int, int> _unit, _swigluItem, _combineRange, _loraGateUpItem, _loraDownItem;
 
     // The adapters' expert pairs of the current call (null: none), the input and each planned pair's expert.
     private LoraExperts? _lora;
@@ -48,9 +55,8 @@ internal sealed unsafe class CpuExpertCompute
     public CpuExpertCompute(CpuBackend backend)
     {
         _b = backend;
-        _gateUpUnit = GateUpUnit;
+        _unit = Unit;
         _swigluItem = SwigluItem;
-        _downUnit = DownUnit;
         _combineRange = CombineRange;
         _loraGateUpItem = LoraGateUpItem;
         _loraDownItem = LoraDownItem;
@@ -166,33 +172,20 @@ internal sealed unsafe class CpuExpertCompute
             _actUp = _actGate;
             _arbUp = _arbGate;
         }
-        int unitCount = 0;
-        EnsureUnits(plan.DistinctCount * ((2 * nff + UnitRows - 1) / UnitRows + (nEmbd + UnitRows - 1) / UnitRows));
-        for (int i = 0; i < plan.DistinctCount; i++)
-        {
-            for (int r = 0; r < 2 * nff; r += UnitRows)
-            {
-                _units[unitCount++] = (i, r, Math.Min(r + UnitRows, 2 * nff));
-            }
-        }
-        pool.ForDynamic(unitCount, 1, _gateUpUnit);
+        int unitCount = AddUnits(0, Matrix.Gate, nff);
+        unitCount = AddUnits(unitCount, Matrix.Up, nff);
+        pool.ForDynamic(unitCount, 1, _unit);
         if (lora is { GateUp: true })
         {
             pool.ForDynamic(plan.PlannedPairs, 1, _loraGateUpItem);
         }
+
+        // SwiGLU, quantized for the down matrix while the row is in the cache.
+        _arbDown = ActivationQuant.RowBytes(ActivationQuant.VecDotType(_downType), nff);
+        _actDown = (byte*)_b.Scratch("moe_act_down", (pairs * _arbDown + 3) / 4);
         pool.ForDynamic(plan.PlannedPairs, 4, _swigluItem);
 
-        // Down: units over (expert, output rows). Activations of unplanned pairs are quantized but never read.
-        _actDown = _b.MatMul.Quantize(_downType, _g, pairs, nff, out _arbDown);
-        unitCount = 0;
-        for (int i = 0; i < plan.DistinctCount; i++)
-        {
-            for (int r = 0; r < nEmbd; r += UnitRows)
-            {
-                _units[unitCount++] = (i, r, Math.Min(r + UnitRows, nEmbd));
-            }
-        }
-        pool.ForDynamic(unitCount, 1, _downUnit);
+        pool.ForDynamic(AddUnits(0, Matrix.Down, nEmbd), 1, _unit);
         if (lora is { Down.Length: > 0 })
         {
             pool.ForDynamic(plan.PlannedPairs, 1, _loraDownItem);
@@ -244,50 +237,72 @@ internal sealed unsafe class CpuExpertCompute
         }
     }
 
-    private void GateUpUnit(int ui, int worker)
+    private enum Matrix : byte
     {
-        (int di, int r0, int r1) = _units[ui];
-        int e = _experts[di];
-        int nff = _nff, nEmbd = _nEmbd, k = _k;
-        int i0 = _startOf[di], i1 = _startOf[di + 1];
-        for (int r = r0; r < r1; r++)
+        Gate,
+        Up,
+        Down,
+    }
+
+    /// <summary>Appends units covering <paramref name="rows"/> rows of one matrix of every planned expert; returns the
+    /// new count.</summary>
+    private int AddUnits(int count, Matrix m, int rows)
+    {
+        for (int i = 0; i < _plan!.DistinctCount; i++)
         {
-            bool isUp = r >= nff;
-            int row = isUp ? r - nff : r;
-            GgmlType type = isUp ? _upType : _gateType;
-            byte* wrow = isUp ? (byte*)_up[e] + row * _upRowBytes : (byte*)_gate[e] + row * _gateRowBytes;
-            byte* act = isUp ? _actUp : _actGate;
-            long arb = isUp ? _arbUp : _arbGate;
-            float* dst = isUp ? _u : _g;
-            for (int i = i0; i < i1; i++)
+            int tokens = _startOf[i + 1] - _startOf[i];
+            int step = Math.Clamp(UnitDots / tokens / RowBlock * RowBlock, RowBlock, MaxUnitRows);
+            for (int r = 0; r < rows; r += step)
             {
-                int p = _order[i];
-                dst[(long)p * nff + row] = VecDot.Dot(type, wrow, act + p / k * arb, nEmbd);
+                if (count == _units.Length)
+                {
+                    Array.Resize(ref _units, Math.Max(256, 2 * count));
+                }
+                _units[count++] = (i, m, r, Math.Min(r + step, rows));
+            }
+        }
+        return count;
+    }
+
+    /// <summary>One unit: rows of an expert's matrix against the activations of its pairs, a tile of pairs at a
+    /// time.</summary>
+    private void Unit(int ui, int worker)
+    {
+        (int di, Matrix m, int r0, int r1) = _units[ui];
+        int e = _experts[di], k = _k;
+        (GgmlType type, nint w, long rowBytes, nint act, long arb, nint dst, int rows, int cols) = m switch
+        {
+            Matrix.Gate => (_gateType, _gate[e], _gateRowBytes, (nint)_actGate, _arbGate, (nint)_g, _nff, _nEmbd),
+            Matrix.Up => (_upType, _up[e], _upRowBytes, (nint)_actUp, _arbUp, (nint)_u, _nff, _nEmbd),
+            _ => (_downType, _down[e], _downRowBytes, (nint)_actDown, _arbDown, (nint)_d, _nEmbd, _nff),
+        };
+        int tile = (int)Math.Clamp(TileBytes / arb / 4 * 4, 4, MaxTileTokens);
+        byte** a = stackalloc byte*[MaxTileTokens];
+        float** y = stackalloc float*[MaxTileTokens];
+        int end = _startOf[di + 1];
+        for (int i0 = _startOf[di]; i0 < end; i0 += tile)
+        {
+            int n = Math.Min(tile, end - i0);
+            for (int i = 0; i < n; i++)
+            {
+                int p = _order[i0 + i];
+                a[i] = (byte*)act + (m == Matrix.Down ? p : p / k) * arb;
+                y[i] = (float*)dst + (long)p * rows;
+            }
+            for (int r = r0; r < r1; r += RowBlock)
+            {
+                CpuMatMul.Block(type, (byte*)w, rowBytes, r, Math.Min(r + RowBlock, r1), cols, a, y, n);
             }
         }
     }
 
+    /// <summary>SiLU(gate) * up of a planned pair, and its activations for the down matrix.</summary>
     private void SwigluItem(int i, int worker)
     {
         int p = _order[i];
-        CpuOps.SiluMul(_g + (long)p * _nff, _u + (long)p * _nff, _nff);
-    }
-
-    private void DownUnit(int ui, int worker)
-    {
-        (int di, int r0, int r1) = _units[ui];
-        int e = _experts[di];
-        int nff = _nff, nEmbd = _nEmbd;
-        int i0 = _startOf[di], i1 = _startOf[di + 1];
-        for (int r = r0; r < r1; r++)
-        {
-            byte* wrow = (byte*)_down[e] + r * _downRowBytes;
-            for (int i = i0; i < i1; i++)
-            {
-                int p = _order[i];
-                _d[(long)p * nEmbd + r] = VecDot.Dot(_downType, wrow, _actDown + p * _arbDown, nff);
-            }
-        }
+        float* g = _g + (long)p * _nff;
+        CpuOps.SiluMul(g, _u + (long)p * _nff, _nff);
+        ActivationQuant.QuantizeRow(ActivationQuant.VecDotType(_downType), g, _actDown + p * _arbDown, _nff);
     }
 
     private void CombineRange(int s, int e)
@@ -305,23 +320,8 @@ internal sealed unsafe class CpuExpertCompute
                 {
                     continue;
                 }
-                float w = _weights[p];
-                float* dp = _d + (long)p * nEmbd;
-                if (first)
-                {
-                    for (int i = 0; i < nEmbd; i++)
-                    {
-                        ot[i] = dp[i] * w;
-                    }
-                    first = false;
-                }
-                else
-                {
-                    for (int i = 0; i < nEmbd; i++)
-                    {
-                        ot[i] += dp[i] * w;
-                    }
-                }
+                AddWeighted(ot, _d + (long)p * nEmbd, _weights[p], 0, nEmbd, first);
+                first = false;
             }
             if (first)
             {
@@ -517,31 +517,8 @@ internal sealed unsafe class CpuExpertCompute
             }
             float w = _weights[j];
             float* dp = _d + (long)i * nEmbd;
-            Vector256<float> vw = Vector256.Create(w);
-            int c = c0;
-            if (first)
-            {
-                for (; c + 8 <= c1; c += 8)
-                {
-                    (Vector256.Load(dp + c) * vw).Store(ot + c);
-                }
-                for (; c < c1; c++)
-                {
-                    ot[c] = dp[c] * w;
-                }
-                first = false;
-            }
-            else
-            {
-                for (; c + 8 <= c1; c += 8)
-                {
-                    (Vector256.Load(ot + c) + Vector256.Load(dp + c) * vw).Store(ot + c);
-                }
-                for (; c < c1; c++)
-                {
-                    ot[c] += dp[c] * w;
-                }
-            }
+            AddWeighted(ot, dp, w, c0, c1, first);
+            first = false;
         }
         if (first)
         {
@@ -549,11 +526,33 @@ internal sealed unsafe class CpuExpertCompute
         }
     }
 
-    private void EnsureUnits(int count)
+    /// <summary>y[c] += x[c] * w over columns [<paramref name="c0"/>, <paramref name="c1"/>), or = for the
+    /// <paramref name="first"/> term.</summary>
+    private static void AddWeighted(float* y, float* x, float w, int c0, int c1, bool first)
     {
-        if (_units.Length < count)
+        Vector256<float> vw = Vector256.Create(w);
+        int c = c0;
+        if (first)
         {
-            _units = new (int, int, int)[count];
+            for (; c + 8 <= c1; c += 8)
+            {
+                (Vector256.Load(x + c) * vw).Store(y + c);
+            }
+            for (; c < c1; c++)
+            {
+                y[c] = x[c] * w;
+            }
+        }
+        else
+        {
+            for (; c + 8 <= c1; c += 8)
+            {
+                (Vector256.Load(y + c) + Vector256.Load(x + c) * vw).Store(y + c);
+            }
+            for (; c < c1; c++)
+            {
+                y[c] += x[c] * w;
+            }
         }
     }
 }

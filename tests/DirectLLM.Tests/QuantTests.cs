@@ -2,10 +2,11 @@ using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
 using DirectLLM.Quant;
+using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
 
-public unsafe class QuantTests
+public unsafe class QuantTests(ITestOutputHelper output)
 {
     private static ushort H(float f) => BitConverter.HalfToUInt16Bits((Half)f);
 
@@ -557,9 +558,62 @@ public unsafe class QuantTests
                 float avx = VecDot.Dot(type, pw, pa + t * arb, n);
                 float scalar = ScalarDot(type, pw, pa + t * arb, n);
                 Assert.True(Math.Abs(avx - scalar) <= 1e-5f * (Math.Abs(scalar) + 1), $"{type}: avx2 {avx} vs scalar {scalar}");
-                Assert.True(!x4 || Math.Abs(o4[t] - avx) <= 1e-5f * (Math.Abs(avx) + 1), $"{type}: x4 {o4[t]} vs single {avx}");
+                Assert.True(!x4 || o4[t] == avx, $"{type}: x4 {o4[t]} vs single {avx}"); // the same bits
             }
         }
+    }
+
+    /// <summary>The float rounding of the Q4_K and Q5_K kernels (their integer sums are exact) against the same sum in
+    /// double, over rows with large mins, relative to the size of the terms.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void KQuantDotRoundsLikeDouble(bool q4)
+    {
+        GgmlType type = q4 ? GgmlType.Q4_K : GgmlType.Q5_K;
+        const int n = 2048, rows = 2000;
+        int ts = GgmlTypeInfo.TypeSize(type);
+        var rnd = new Random(3);
+        byte[] w = RandomBlocks(type, n * rows, rnd);
+        var act = new byte[ActivationQuant.RowBytes(GgmlType.Q8_K, n)];
+        float[] x = Enumerable.Range(0, n).Select(_ => (float)(rnd.NextDouble() * 2 - 0.5)).ToArray();
+        double sq = 0, max = 0;
+        fixed (byte* pw = w, pa = act)
+        fixed (float* px = x)
+        {
+            ActivationQuant.QuantizeRow(GgmlType.Q8_K, px, pa, n);
+            for (int r = 0; r < rows; r++)
+            {
+                byte* row = pw + (long)r * (n / 256) * ts;
+                double sum = 0, size = 0;
+                for (int b = 0; b < n / 256; b++)
+                {
+                    byte* blk = row + b * ts, a = pa + b * 292;
+                    double d = *(float*)a, dw = Fp16.ToFloat(*(ushort*)blk), dmin = Fp16.ToFloat(*(ushort*)(blk + 2));
+                    double si = 0, sm = 0;
+                    for (int g = 0; g < 8; g++)
+                    {
+                        Dequant.ScaleMinK4(g, blk + 4, out byte sc, out byte m);
+                        for (int i = 0; i < 32; i++)
+                        {
+                            byte pair = blk[(q4 ? 16 : 48) + g / 2 * 32 + i];
+                            int q = (g % 2 == 0 ? pair & 15 : pair >> 4) + (q4 ? 0 : ((blk[16 + i] >> g) & 1) << 4);
+                            int v = ((sbyte*)(a + 4))[32 * g + i];
+                            si += sc * q * v;
+                            sm += m * v;
+                        }
+                    }
+                    sum += d * dw * si - d * dmin * sm;
+                    size += Math.Abs(d * dw * si) + Math.Abs(d * dmin * sm);
+                }
+                double err = Math.Abs(VecDot.Dot(type, row, pa, n) - sum) / size;
+                sq += err * err;
+                max = Math.Max(max, err);
+            }
+        }
+        double rms = Math.Sqrt(sq / rows);
+        output.WriteLine($"{type}: relative rounding error rms {rms:E2}, max {max:E2}");
+        Assert.True(rms < 6e-8 && max < 3e-7, $"{type}: rms {rms:E2}, max {max:E2}");
     }
 
     /// <summary>The MTP head's eh_proj kernel: four rows sharing their first half give X4's sums over the four

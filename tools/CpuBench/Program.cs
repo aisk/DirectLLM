@@ -3,14 +3,19 @@ using System.Runtime.Intrinsics;
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Model;
+using DirectLLM.Quant;
 using DirectLLM.Runtime;
 
-// CPU decode micro-benchmarks. Usage:
-//   dotnet run -c Release --project tools/CpuBench -- [membw] [moe <30B gguf>] [dense <dense gguf>] [--threads 8,16] [--iters N]
+// CPU micro-benchmarks. Usage:
+//   dotnet run -c Release --project tools/CpuBench -- [membw] [moe <30B gguf>] [prefill <30B gguf>] [dense <dense gguf>]
+//       [dots] [--threads 8,16] [--iters N] [--tokens 512] [--layers N]
 // membw: streaming read bandwidth of a 1 GiB buffer per thread count (the roofline).
 // moe:   one decode token's routed experts (top-k random distinct experts) per MoE layer through CpuExpertCompute,
 //        cycling over all layers so the weights come from DRAM; reports ms per layer and effective GB/s.
 //        --gap us: the caller spins this long between layers (the GPU part of a --hog decode), not timed.
+// prefill: a prompt batch's routed experts (--tokens rows, skewed routing) through CpuExpertCompute, over the first
+//        --layers MoE layers; reports ms per layer and tokens/s of the experts of all layers.
+// dots:  ns per dot product of a cached weight row, one activation row at a time and four (VecDotX4), per quant type.
 // dense: one decode token's matvecs (attention q/k/v/o and FFN gate/up/down) per layer through CpuMatMul.
 var sections = new List<(string Name, string? Path)>();
 int[] threadCounts = [CpuThreadPool.DefaultThreads];
@@ -18,6 +23,7 @@ int iters = 5;
 double gapUs = 0;
 bool prefetch = false;
 bool decodePath = true;
+int tokens = 512, benchLayers = 4;
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -27,6 +33,10 @@ for (int i = 0; i < args.Length; i++)
         case "--gap": gapUs = double.Parse(args[++i]); break;
         case "--prefetch": prefetch = true; break;
         case "--old": decodePath = false; break;
+        case "--tokens": tokens = int.Parse(args[++i]); break;
+        case "--layers": benchLayers = int.Parse(args[++i]); break;
+        case "dots": sections.Add(("dots", null)); break;
+        case "prefill": sections.Add(("prefill", args[++i])); break;
         case "membw": sections.Add(("membw", null)); break;
         case "moe": sections.Add(("moe", args[++i])); break;
         case "dense": sections.Add(("dense", args[++i])); break;
@@ -46,6 +56,8 @@ foreach ((string name, string? path) in sections)
         {
             case "membw": Bench.MemBw(threads, iters); break;
             case "moe": Bench.Moe(path!, threads, iters, gapUs, prefetch, decodePath); break;
+            case "prefill": Bench.Prefill(path!, threads, iters, tokens, benchLayers); break;
+            case "dots": Bench.Dots(iters); break;
             case "dense": Bench.Dense(path!, threads, iters); break;
             case "types": Bench.Types(path!); break;
         }
@@ -261,6 +273,123 @@ internal static unsafe class Bench
         double t = times[times.Count / 2];
         Console.WriteLine($"moe   threads {threads,2}: {t * 1000 / c.LayerCount:F3} ms/layer, {bytesPerToken / t / 1e9:F1} GB/s " +
             $"(best {times[0] * 1000 / c.LayerCount:F3} ms/layer), {bytesPerToken / 1e6 / c.LayerCount:F1} MB/layer");
+    }
+
+    /// <summary>The routed experts of prompt batches: every token picks its experts from a skewed distribution (weight
+    /// 1 / (rank + 8) over a shuffled order per layer), so a batch has experts with a few and with many tokens.</summary>
+    public static void Prefill(string path, int threads, int iters, int tokens, int layerCount)
+    {
+        using GgufFile f = GgufFile.Open(path);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
+        using var backend = new CpuBackend(c, threads);
+        var compute = new CpuExpertCompute(backend);
+        int nEmbd = c.EmbeddingLength, k = c.ExpertUsedCount, nExp = c.ExpertCount;
+        layerCount = Math.Min(layerCount, c.LayerCount);
+        var rng = new Random(1234);
+        float* x = (float*)NativeBufferAlloc((long)tokens * nEmbd * 4);
+        float* y = (float*)NativeBufferAlloc((long)tokens * nEmbd * 4);
+        for (int i = 0; i < tokens * nEmbd; i++)
+        {
+            x[i] = (float)(rng.NextDouble() * 2 - 1);
+        }
+        var layers = new MmapExpertWeights[layerCount];
+        var ids = new int[layerCount][];
+        float[] weights = new float[tokens * k];
+        Array.Fill(weights, 1f / k);
+        for (int l = 0; l < layerCount; l++)
+        {
+            layers[l] = new MmapExpertWeights(f, l, nEmbd, c.ExpertFeedForwardLength, nExp);
+            int[] order = Enumerable.Range(0, nExp).ToArray();
+            rng.Shuffle(order);
+            ids[l] = new int[tokens * k];
+            for (int t = 0; t < tokens; t++)
+            {
+                // Weighted sampling without replacement: the k smallest exponentials.
+                int[] picked = Enumerable.Range(0, nExp).OrderBy(r => -Math.Log(1 - rng.NextDouble()) * (r + 8)).Take(k).ToArray();
+                for (int j = 0; j < k; j++)
+                {
+                    ids[l][t * k + j] = order[picked[j]];
+                }
+            }
+        }
+        var plan = new MoePlan();
+        var times = new List<double>();
+        for (int it = 0; it < iters + 2; it++)
+        {
+            long t0 = Stopwatch.GetTimestamp();
+            for (int l = 0; l < layerCount; l++)
+            {
+                plan.Build(ids[l], tokens, k, nExp);
+                compute.Run(x, plan, weights, layers[l], y);
+            }
+            if (it > 1)
+            {
+                times.Add(Stopwatch.GetElapsedTime(t0).TotalSeconds);
+            }
+        }
+        times.Sort();
+        double m = times[times.Count / 2];
+        Console.WriteLine($"prefill threads {threads,2} tokens {tokens,4}: {m * 1000 / layerCount:F2} ms/layer " +
+            $"(best {times[0] * 1000 / layerCount:F2}, worst {times[^1] * 1000 / layerCount:F2}), " +
+            $"{tokens / (m / layerCount * c.LayerCount):F1} tok/s of experts over {c.LayerCount} layers");
+    }
+
+    public static void Dots(int iters)
+    {
+        const int n = 2048, rows = 16, acts = 16;
+        float* o4 = stackalloc float[4];
+        foreach (GgmlType type in new[] { GgmlType.Q8_0, GgmlType.Q6_K, GgmlType.Q5_K, GgmlType.Q4_K, GgmlType.Q5_0, GgmlType.Q4_0 })
+        {
+            GgmlType vdt = ActivationQuant.VecDotType(type);
+            long arb = ActivationQuant.RowBytes(vdt, n), wrb = GgmlTypeInfo.RowSize(type, n);
+            byte* w = NativeBufferAlloc(wrb * rows), a = NativeBufferAlloc(arb * acts);
+            float* x = (float*)NativeBufferAlloc(n * 4);
+            var rng = new Random(1);
+            for (long i = 0; i < wrb * rows; i++)
+            {
+                w[i] = (byte)rng.Next(1, 60); // no NaN or infinite scale in any layout
+            }
+            for (int t = 0; t < acts; t++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    x[i] = (float)(rng.NextDouble() * 2 - 1);
+                }
+                ActivationQuant.QuantizeRow(vdt, x, a + t * arb, n);
+            }
+            float sum = 0;
+            double Time(int step)
+            {
+                var times = new List<double>();
+                for (int it = 0; it < iters + 3; it++)
+                {
+                    long t0 = Stopwatch.GetTimestamp();
+                    for (int rep = 0; rep < 200; rep++)
+                    {
+                        for (int t = 0; t < acts; t += step)
+                        {
+                            for (int r = 0; r < rows; r++)
+                            {
+                                if (step == 1)
+                                {
+                                    sum += VecDot.Dot(type, w + r * wrb, a + t * arb, n);
+                                }
+                                else
+                                {
+                                    VecDotX4.Dot(type, w + r * wrb, a + t * arb, arb, n, o4);
+                                    sum += o4[0];
+                                }
+                            }
+                        }
+                    }
+                    times.Add(Stopwatch.GetElapsedTime(t0).TotalNanoseconds / (200 * rows * acts));
+                }
+                times.Sort();
+                return times[times.Count / 2];
+            }
+            double one = Time(1), four = Time(4);
+            Console.WriteLine($"dots  {type,-5} {n}: one row {one:F1} ns, four rows {four:F1} ns per dot ({one / four:F2}x) {(float.IsNaN(sum) ? "NaN" : "")}");
+        }
     }
 
     public static void Dense(string path, int threads, int iters)

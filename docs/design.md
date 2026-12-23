@@ -159,7 +159,8 @@ src/DirectLLM.App/             the WinUI 3 app: App, MainWindow, Views/, Control
                                    toasts, clipboard, dialogs, DPAPI, startup registration, UI dispatcher),
                                    SingleInstance, AppServices
 tools/GpuBench/                kernel benchmark on Qwen3-8B shapes (matvec GB/s, GEMM TFLOPS, gemmtune; DirectML through Gpu/Dml/DmlLinear)
-tools/CpuBench/                CPU decode benchmark: DRAM bandwidth, one-token MoE layer, dense layer matvecs
+tools/CpuBench/                CPU benchmark: DRAM bandwidth, a MoE layer for one token and for a prompt batch, dense layer
+                               matvecs, dot kernels per quant type
 tools/AppShot/                 captures a window with Windows Graphics Capture (tools/app-screenshot.ps1)
 tests/DirectLLM.Tests/         engine tests; TestSupport/ holds the shared helpers
 tests/DirectLLM.Server.Tests/  server tests

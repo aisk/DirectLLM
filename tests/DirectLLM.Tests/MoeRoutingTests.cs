@@ -1,4 +1,6 @@
+using DirectLLM.Adapters;
 using DirectLLM.Cpu;
+using DirectLLM.Gguf;
 using DirectLLM.Model;
 
 namespace DirectLLM.Tests;
@@ -122,6 +124,27 @@ public class MoeRoutingTests
         Assert.Throws<InvalidDataException>(() => plan.Build([9, 0], 1, 2, 8));
     }
 
+    private static ModelConfig Config(int nEmbd, int nff, int k, int nExp) => new()
+    {
+        Architecture = "qwen3moe",
+        Name = "experts",
+        LayerCount = 1,
+        ContextLength = 64,
+        EmbeddingLength = nEmbd,
+        FeedForwardLength = nff,
+        HeadCount = 2,
+        HeadCountKv = 1,
+        HeadDim = 128,
+        ValueDim = 128,
+        RmsEps = 1e-6f,
+        RopeFreqBase = 1e6f,
+        RopeDims = 128,
+        VocabSize = 16,
+        ExpertCount = nExp,
+        ExpertUsedCount = k,
+        ExpertFeedForwardLength = nff,
+    };
+
     /// <summary>CpuExpertCompute with a Q8_0 gate and a Q4_K up (different activation formats: Q8_0 vs Q8_K) against
     /// a double-precision reference. Reading one format as the other would give O(1) errors.</summary>
     [Fact]
@@ -132,27 +155,7 @@ public class MoeRoutingTests
         MixedExpert[] experts = [MixedExpert.Create(nEmbd, nff, rng), MixedExpert.Create(nEmbd, nff, rng),
             MixedExpert.Create(nEmbd, nff, rng)];
         IExpertWeightProvider provider = MixedExpert.Provider(experts);
-        var c = new ModelConfig
-        {
-            Architecture = "qwen3moe",
-            Name = "mixed",
-            LayerCount = 1,
-            ContextLength = 64,
-            EmbeddingLength = nEmbd,
-            FeedForwardLength = nff,
-            HeadCount = 2,
-            HeadCountKv = 1,
-            HeadDim = 128,
-            ValueDim = 128,
-            RmsEps = 1e-6f,
-            RopeFreqBase = 1e6f,
-            RopeDims = 128,
-            VocabSize = 16,
-            ExpertCount = nExp,
-            ExpertUsedCount = k,
-            ExpertFeedForwardLength = nff,
-        };
-        using var cpu = new CpuBackend(c, 4);
+        using var cpu = new CpuBackend(Config(nEmbd, nff, k, nExp), 4);
         var compute = new CpuExpertCompute(cpu);
         float[] x = Enumerable.Range(0, n * nEmbd).Select(_ => (float)(rng.NextDouble() * 2 - 1)).ToArray();
         int[] ids = [0, 2, 1, 0, 2, 1];
@@ -188,6 +191,106 @@ public class MoeRoutingTests
         }
     }
 
+    public static TheoryData<Enum, int> BatchCases => new()
+    {
+        { GgmlType.Q4_K, 8 }, { GgmlType.Q5_K, 3 }, { GgmlType.Q6_K, 8 }, { GgmlType.Q8_0, 4 }, { GgmlType.Q4_0, 8 },
+        { GgmlType.Q5_0, 1 }, { GgmlType.Q3_K, 8 }, { GgmlType.F16, 2 },
+    };
+
+    /// <summary>A prompt batch gives each token the bits of its own decode step: for every quant type with a four-row
+    /// kernel and two without, experts with every remainder of four tokens and with more than a tile of them, pairs
+    /// left out of the plan, and when accumulating.</summary>
+    [Theory]
+    [MemberData(nameof(BatchCases))]
+    public unsafe void CpuExpertBatchMatchesDecodeSteps(Enum typeArg, int threads)
+    {
+        var type = (GgmlType)typeArg;
+        const int nEmbd = 512, nff = 768, k = 3, nExp = 8, n = 150;
+        var rng = new Random(threads);
+        MixedExpert[] experts = Enumerable.Range(0, nExp)
+            .Select(_ => MixedExpert.Create(nEmbd, nff, rng, type, type, type)).ToArray();
+        IExpertWeightProvider provider = MixedExpert.Provider(experts);
+        using var cpu = new CpuBackend(Config(nEmbd, nff, k, nExp), threads);
+        var compute = new CpuExpertCompute(cpu);
+        float[] x = QuantRandom.Floats(n * nEmbd, rng);
+        // Expert 0 takes every token, 1 to 5 take 1 to 5 tokens, 6 and 7 the rest.
+        var ids = new int[n * k];
+        for (int t = 0; t < n; t++)
+        {
+            int small = t < 15 ? Enumerable.Range(1, 5).First(e => t < e * (e + 1) / 2) : 7;
+            (ids[t * k], ids[t * k + 1], ids[t * k + 2]) = t % 2 == 0 ? (6, 0, small) : (small, 6, 0);
+        }
+        float[] pw = Enumerable.Range(0, n * k).Select(_ => (float)rng.NextDouble()).ToArray();
+        MoePlan plan = new(), one = new();
+        plan.Build(ids, n, k, nExp);
+        Assert.Equal([150, 1, 2, 3, 4, 5, 150, 135], Enumerable.Range(0, nExp).Select(i => plan.PairsOf(i).Count));
+        foreach ((Func<int, bool> include, bool accumulate) in new (Func<int, bool>, bool)[]
+                     { (_ => true, false), (e => e is not (0 or 3), false), (e => e != 6, true) })
+        {
+            float[] start = Enumerable.Range(0, n * nEmbd).Select(i => i % 97 * 0.01f).ToArray();
+            float[] batch = (float[])start.Clone(), steps = (float[])start.Clone();
+            plan.Build(ids, n, k, nExp, include);
+            fixed (float* xp = x)
+            fixed (float* bp = batch)
+            fixed (float* sp = steps)
+            {
+                compute.Run(xp, plan, pw, provider, bp, accumulate);
+                for (int t = 0; t < n; t++)
+                {
+                    one.Build(ids.AsSpan(t * k, k), 1, k, nExp, include);
+                    compute.Run(xp + t * nEmbd, one, pw.AsSpan(t * k, k), provider, sp + t * nEmbd, accumulate);
+                }
+            }
+            Assert.All(batch, v => Assert.True(float.IsFinite(v)));
+            Assert.True(batch.AsSpan().SequenceEqual(steps), $"{type}, {threads} threads: the batch differs from its decode steps");
+        }
+    }
+
+    /// <summary>With an adapter on the experts: bit-equal when it targets gate or up (a decode step then takes the
+    /// batched path). With down alone the decode path adds each weighted term to the sum of the experts instead of to
+    /// its expert's row, so the additions round in another order.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public unsafe void CpuExpertBatchMatchesDecodeStepsWithLora(bool gateUp)
+    {
+        const int nEmbd = 512, nff = 768, k = 2, nExp = 4, n = 37;
+        var rng = new Random(5);
+        MixedExpert[] experts = Enumerable.Range(0, nExp).Select(_ => MixedExpert.Create(nEmbd, nff, rng)).ToArray();
+        IExpertWeightProvider provider = MixedExpert.Provider(experts);
+        using var cpu = new CpuBackend(Config(nEmbd, nff, k, nExp), 4);
+        var compute = new CpuExpertCompute(cpu);
+        using LoraTensor gate = Pair(nEmbd, nff), up = Pair(nEmbd, nff), down = Pair(nff, nEmbd);
+        LoraExperts lora = gateUp ? new([gate], [up], [down]) : new([], [], [down]);
+        float[] x = QuantRandom.Floats(n * nEmbd, rng);
+        int[] ids = Enumerable.Range(0, n).SelectMany(t => new[] { t % nExp, (t + 1 + t / nExp % (nExp - 1)) % nExp }).ToArray();
+        float[] pw = Enumerable.Range(0, n * k).Select(_ => (float)rng.NextDouble()).ToArray();
+        float[] batch = new float[n * nEmbd], steps = new float[n * nEmbd], plain = new float[n * nEmbd];
+        MoePlan plan = new(), one = new();
+        plan.Build(ids, n, k, nExp);
+        fixed (float* xp = x, bp = batch, sp = steps, pp = plain)
+        {
+            compute.Run(xp, plan, pw, provider, pp);
+            compute.Run(xp, plan, pw, provider, bp, lora: lora);
+            for (int t = 0; t < n; t++)
+            {
+                one.Build(ids.AsSpan(t * k, k), 1, k, nExp);
+                compute.Run(xp + t * nEmbd, one, pw.AsSpan(t * k, k), provider, sp + t * nEmbd, lora: lora);
+            }
+        }
+        double effect = ErrorMetrics.L2Rel(plain, batch), err = ErrorMetrics.L2Rel(steps, batch);
+        Assert.True(effect > 0.01, $"the adapter barely changes the output ({effect})");
+        Assert.True(gateUp ? batch.AsSpan().SequenceEqual(steps) : err < 1e-6, $"batch vs decode steps: {err}");
+
+        LoraTensor Pair(int nIn, int nOut)
+        {
+            var p = new LoraTensor("t", 8, nIn, nOut, nExp, false, 0.7f);
+            QuantRandom.Floats((int)p.ALength, rng).CopyTo(new Span<float>(p.A(), (int)p.ALength));
+            QuantRandom.Floats((int)p.BLength, rng).CopyTo(new Span<float>(p.B(), (int)p.BLength));
+            return p;
+        }
+    }
+
     /// <summary>The one-token decode path (one parallel region, contiguous row ranges, fused SiLU and combine) gives
     /// bit-identical results to the batched path, for any worker count, with some pairs filtered out (CPU misses
     /// of a VRAM cache) and when accumulating.</summary>
@@ -202,27 +305,7 @@ public class MoeRoutingTests
         var rng = new Random(threads);
         MixedExpert[] experts = Enumerable.Range(0, nExp).Select(_ => MixedExpert.Create(nEmbd, nff, rng)).ToArray();
         IExpertWeightProvider provider = MixedExpert.Provider(experts);
-        var c = new ModelConfig
-        {
-            Architecture = "qwen3moe",
-            Name = "decode",
-            LayerCount = 1,
-            ContextLength = 64,
-            EmbeddingLength = nEmbd,
-            FeedForwardLength = nff,
-            HeadCount = 2,
-            HeadCountKv = 1,
-            HeadDim = 128,
-            ValueDim = 128,
-            RmsEps = 1e-6f,
-            RopeFreqBase = 1e6f,
-            RopeDims = 128,
-            VocabSize = 16,
-            ExpertCount = nExp,
-            ExpertUsedCount = k,
-            ExpertFeedForwardLength = nff,
-        };
-        using var cpu = new CpuBackend(c, threads);
+        using var cpu = new CpuBackend(Config(nEmbd, nff, k, nExp), threads);
         var compute = new CpuExpertCompute(cpu);
         float[] x = Enumerable.Range(0, nEmbd).Select(_ => (float)(rng.NextDouble() * 2 - 1)).ToArray();
         int[] ids = [4, 1, 5, 2];

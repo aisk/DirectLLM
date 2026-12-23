@@ -437,7 +437,6 @@ internal static unsafe partial class VecDot
         }
         Vector256<byte> m4 = Vector256.Create((byte)0xF);
         Vector256<float> acc = default;
-        Vector128<float> accM = default;
         for (int i = 0; i < nb; i++, x += 144, y += 292)
         {
             float yd = *(float*)y;
@@ -450,7 +449,10 @@ internal static unsafe partial class VecDot
             Vector256<short> q8sums = Vector256.Load((short*)(y + 4 + 256));
             Vector128<short> q8s = Ssse3.HorizontalAdd(q8sums.GetLower(), q8sums.GetUpper());
             Vector128<int> prod = Sse2.MultiplyAddAdjacent(minsAndScales.GetUpper(), q8s);
-            accM = Fma.MultiplyAdd(Vector128.Create(dmin), Sse2.ConvertToVector128Single(prod), accM);
+            // Folded into the lower half of the accumulator: VecDotX4 has no registers for sums of their own, and
+            // the two must give the same bits.
+            acc = Fma.MultiplyAdd(Vector256.Create(dmin),
+                Vector256.Create(Sse2.ConvertToVector128Single(prod), Vector128<float>.Zero), acc);
 
             Vector128<short> sc = minsAndScales.GetLower();
             byte* q4 = x + 16;
@@ -471,7 +473,7 @@ internal static unsafe partial class VecDot
             }
             acc = Fma.MultiplyAdd(Vector256.Create(d), Avx.ConvertToVector256Single(sumi), acc);
         }
-        return HSum(acc) + HSum(accM);
+        return HSum(acc);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -516,7 +518,6 @@ internal static unsafe partial class VecDot
         }
         Vector256<byte> m4 = Vector256.Create((byte)0xF);
         Vector256<float> acc = default;
-        Vector128<float> accM = default;
         for (int i = 0; i < nb; i++, x += 176, y += 292)
         {
             float yd = *(float*)y;
@@ -529,7 +530,10 @@ internal static unsafe partial class VecDot
             Vector256<short> q8sums = Vector256.Load((short*)(y + 4 + 256));
             Vector128<short> q8s = Ssse3.HorizontalAdd(q8sums.GetLower(), q8sums.GetUpper());
             Vector128<int> prod = Sse2.MultiplyAddAdjacent(minsAndScales.GetUpper(), q8s);
-            accM = Fma.MultiplyAdd(Vector128.Create(dmin), Sse2.ConvertToVector128Single(prod), accM);
+            // Folded into the lower half of the accumulator: VecDotX4 has no registers for sums of their own, and
+            // the two must give the same bits.
+            acc = Fma.MultiplyAdd(Vector256.Create(dmin),
+                Vector256.Create(Sse2.ConvertToVector128Single(prod), Vector128<float>.Zero), acc);
 
             Vector128<short> sc = minsAndScales.GetLower();
             Vector256<ushort> hbits = Vector256.Load((ushort*)(x + 16));
@@ -548,7 +552,7 @@ internal static unsafe partial class VecDot
                     sc.GetElement(6), sc.GetElement(7), m4, q8 + 192);
             acc = Fma.MultiplyAdd(Vector256.Create(d), Avx.ConvertToVector256Single(sumi), acc);
         }
-        return HSum(acc) + HSum(accM);
+        return HSum(acc);
     }
 
     /// <summary>One 64-element group of a Q5_K block against Q8_K: <paramref name="hl"/>/<paramref name="hh"/> carry the

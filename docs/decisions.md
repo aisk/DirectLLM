@@ -58,6 +58,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Hot-expert preload after a load](#hot-expert-preload-after-a-load)
 - [Frames in flight: 8](#frames-in-flight-8)
 - [CPU workers bound to their cores (CPU-only models)](#cpu-workers-bound-to-their-cores-cpu-only-models)
+- [CPU experts in prefill: four tokens at a time](#cpu-experts-in-prefill-four-tokens-at-a-time)
 - [The app's tools: a chat bot, not an agent](#the-apps-tools-a-chat-bot-not-an-agent)
 - [Prior art from strata and ds4](#prior-art-from-strata-and-ds4)
 - [Hot-expert preload stays on when the model is larger than RAM](#hot-expert-preload-stays-on-when-the-model-is-larger-than-ram)
@@ -1336,6 +1337,41 @@ Every difference is within the runs' spread (at most 1.8%), prefill likewise. To
 **Evidence** (Qwen3-30B-A3B Q4_K_M, `--device cpu`, 8 threads, the bench prompt, Ryzen 7 5700X, 2026-12-22). `bench.ps1 -Runs 3 -Tokens 256`, `cpu-pin=off` against on: prefill 31.9 → 41.5, decode 14.0 → 14.1. Single runs of the variants (128 tokens): each worker bound to one logical processor 36 (decode 13.2-13.6), to its whole core with the caller left to the scheduler 39-40, whole cores with the caller on core 0 42.6 (decode 14.1, the choice), every worker a pool thread and the caller only waiting 40.5-40.9 (decode 13.9-14.0); ideal processors (`SetThreadIdealProcessorEx`) changed nothing, and a process affinity of one logical processor per core prefilled 35.7 but decoded 1.7 tok/s, the other threads then sharing the workers' processors. 16 threads prefilled 14.8. Qwen3-8B (dense, 128 tokens) prefilled 25.1 unpinned and 31.8 pinned (29 on 2026-12-12), decode 6.6 and 6.5. With the GPU (`hog-vram=8G` and `12G`: the CPU computes the expert misses, or every expert, in decode) pinning prefilled 3-8% slower and decoded at the same speed, so GPU builds do not pin. The calibration's CPU prefill rate is still measured unpinned.
 
 **What would change it.** A CPU whose scheduler already spreads the workers (pinning then neither costs nor gains), a machine busy with other work (a bound worker cannot leave a busy core; it keeps both siblings for that reason), a hybrid CPU (the P-cores are bound; untested), or a GPU build whose pinned CPU work measures faster.
+
+## CPU experts in prefill: four tokens at a time
+**Decision (2026-12-24).** A prompt batch's routed experts on the CPU (`experts=cpu` with `prefill-miss=cpu`, CPU-only models) run through the four-row dot kernels (`VecDotX4`), like the dense matmuls: `CpuMatMul.Block` takes activation rows that lie anywhere, since an expert's tokens are scattered over the batch. One-token steps keep the single-row kernels and their contiguous streams.
+
+- **Tiles.** 16 weight rows against at most 64 tokens (128 KiB of activations) at a time: both stay in a 512 KiB L2 cache however many tokens an expert has.
+- **Units of equal work.** A unit is about 8192 dot products, 16 to 256 rows, instead of 64 rows for every expert, whose length grew with the expert's tokens.
+- **Remainders.** Three tokens take the four-row kernel with a repeated row (it costs about two single products); one or two take single products. So do the types without a four-row kernel (`Q2_K`, `Q3_K`, the IQ types, `Q4_1`, `Q5_1`, `MXFP4`, floats).
+- **AVX-512.** The CPU kernels are AVX2 only, before and after; wider ones would go into the same two places (`VecDot`, `VecDotX4`).
+
+**The same bits as decode.** Q4_K and Q5_K differed in the last bits between the two kernels, because the four-row ones add the mins to the main accumulator and the single-row ones had an accumulator for them. Their integer parts are equal. The single-row kernels now add them the same way, so a batch gives each token the bits of its decode step (`CpuExpertBatchMatchesDecodeSteps`), and rows can be grouped freely. The exception is an adapter on the down matrices alone, as before: decode adds its weighted terms after the sum of the experts.
+
+**Accuracy.** Relative rounding error against the sum in double, rms over 2000 random rows (`KQuantDotRoundsLikeDouble`): Q4_K 4.3e-8 before, 3.3e-8 now; Q5_K 4.8e-8 and 3.8e-8 (one addition less). Qwen3-30B-A3B Q4_K_M, `--device cpu`, against llama.cpp over 2040 positions, with the vectorized SiLU: KL mean 1.000e-2 before and 1.017e-2 now, median 7.19e-3 and 7.17e-3, top-1 94.56% and 94.71%.
+
+**Speed** (Ryzen 7 5700X, 8 threads, RX 6800, 2026-12-24, with the vectorized SiLU; `dev ctxbench`, medians of 3 interleaved runs, spread at most 5%; tok/s before → now, prefill of the first and of the second 1,024 tokens, decode after each):
+
+| Model and setting | Prefill to 1K | Prefill 1K to 2K | Decode at 1K | Decode at 2K |
+|---|---|---|---|---|
+| Qwen3-30B-A3B, `experts=cpu`, `prefill-miss=cpu` | 48.4 → 91.8 | 51.1 → 98.6 | 22.6 → 22.5 | 23.2 → 23.2 |
+| Qwen4-35B-A3B, the same | 81.0 → 135.6 | 89.1 → 159.5 | 28.5 → 28.4 | 29.2 → 29.2 |
+| Qwen3-30B-A3B, `gpu-layers=0` | 37.3 → 52.0 | 26.1 → 31.3 | 12.7 → 12.7 | 10.5 → 10.8 |
+
+`CpuBench prefill` on Qwen3-30B-A3B's experts, ms per layer: 512 tokens 153 → 72 (one thread 840 → 383), 64 tokens 20.2 → 13.5, 4 tokens 2.55 → 2.54. On the CPU alone the experts were 56% of a 1K prefill (`profile=cpu`, 14.8 s) and are 40% now (7.9 s); attention, unchanged, is most of the rest and grows with the context.
+
+**Uploads stay the default for prefill misses.** One pair of runs each at a small `--vram-limit`, prefill tok/s to 1K and from 1K to 2K:
+
+| Model, limit | `prefill-miss=upload` | `prefill-miss=cpu` |
+|---|---|---|
+| Qwen3-30B-A3B, 3G | 349, 375 | 92, 149 |
+| Qwen3-30B-A3B, 6G | 540, 726 | 93, 233 |
+| Qwen4-35B-A3B, 6G | 464, 513 | 142, 214 |
+| Qwen4-35B-A3B, 3G (58 slots, experts read from the SSD) | 25, 51 | 27, 59 |
+
+Only the last case leans to the CPU, by 7% and 16% in a single pair, and its decode was slower (17.0 → 15.1 and 16.3 → 15.2).
+
+**What would change it.** An AVX-512 or AVX-VNNI kernel, whose best row count and tile may differ. For the uploads: a slower PCIe link or GPU next to a faster CPU.
 
 ## The app's tools: a chat bot, not an agent
 **Decision (2026-12-12).** The desktop app is a chat bot and a demonstration of the engine, not an agent. It has three built-in tools, `get_current_time`, `calculate` (its own parser) and `fetch_url`, run without approval, at most 5 tool rounds per message, a repeated call not run again, each result cut to an eighth of the context (at most 4,096 tokens), switchable in Settings ([app.md](app.md#tools)). There is no MCP client, no file access, no code execution and no approval UI; `dllm run` and `dllm serve` run no tools. Agents and editors that want other tools connect to `dllm serve`, which passes tools through to the model.

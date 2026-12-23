@@ -8,7 +8,8 @@ namespace DirectLLM.Cpu;
 
 /// <summary>One weight row against four activation rows at once (prefill). The weight blocks are unpacked once and
 /// reused for all four tokens, which roughly halves the instruction count per product compared with four
-/// <see cref="VecDot.Dot"/> calls. Integer math is identical to the single-row kernels.</summary>
+/// <see cref="VecDot.Dot"/> calls. Integer math and the order of the float sums are those of the single-row
+/// kernels, so the results are the same bit for bit: which rows of a batch share a call does not matter.</summary>
 internal static unsafe class VecDotX4
 {
     public static bool Supports(GgmlType type) => VecDot.UseAvx2 && type is GgmlType.Q8_0 or GgmlType.Q4_K or GgmlType.Q5_K or GgmlType.Q6_K
@@ -16,16 +17,22 @@ internal static unsafe class VecDotX4
 
     /// <summary>out[k] = dot(w, a + k * stride) for k in 0..3.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void Dot(GgmlType type, byte* w, byte* a, long stride, int n, float* output)
+    public static void Dot(GgmlType type, byte* w, byte* a, long stride, int n, float* output) =>
+        Dot(type, w, a, a + stride, a + 2 * stride, a + 3 * stride, n, output);
+
+    /// <summary>out[k] = dot(w, ak): four activation rows anywhere (an expert's tokens are scattered over the
+    /// batch).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Dot(GgmlType type, byte* w, byte* a0, byte* a1, byte* a2, byte* a3, int n, float* output)
     {
         switch (type)
         {
-            case GgmlType.Q8_0: Q8_0(w, a, stride, n / 32, output); break;
-            case GgmlType.Q4_K: Q4_K(w, a, stride, n / 256, output); break;
-            case GgmlType.Q5_K: Q5_K(w, a, stride, n / 256, output); break;
-            case GgmlType.Q4_0: Q4_0(w, a, stride, n / 32, output); break;
-            case GgmlType.Q5_0: Q5_0(w, a, stride, n / 32, output); break;
-            case GgmlType.Q6_K: Q6_K(w, a, stride, n / 256, output); break;
+            case GgmlType.Q8_0: Q8_0(w, a0, a1, a2, a3, n / 32, output); break;
+            case GgmlType.Q4_K: Q4_K(w, a0, a1, a2, a3, n / 256, output); break;
+            case GgmlType.Q5_K: Q5_K(w, a0, a1, a2, a3, n / 256, output); break;
+            case GgmlType.Q4_0: Q4_0(w, a0, a1, a2, a3, n / 32, output); break;
+            case GgmlType.Q5_0: Q5_0(w, a0, a1, a2, a3, n / 32, output); break;
+            case GgmlType.Q6_K: Q6_K(w, a0, a1, a2, a3, n / 256, output); break;
             default: throw new NotSupportedException(type.ToString());
         }
     }
@@ -50,10 +57,9 @@ internal static unsafe class VecDotX4
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Q8_0(byte* x, byte* y, long stride, int nb, float* output)
+    public static void Q8_0(byte* x, byte* y0, byte* y1, byte* y2, byte* y3, int nb, float* output)
     {
         Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
-        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
         for (int ib = 0; ib < nb; ib++, x += 34, y0 += 34, y1 += 34, y2 += 34, y3 += 34)
         {
             float dx = H(x);
@@ -83,11 +89,10 @@ internal static unsafe class VecDotX4
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Q4_0(byte* x, byte* y, long stride, int nb, float* output)
+    public static void Q4_0(byte* x, byte* y0, byte* y1, byte* y2, byte* y3, int nb, float* output)
     {
         Vector256<sbyte> off = Vector256.Create((sbyte)8);
         Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
-        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
         for (int ib = 0; ib < nb; ib++, x += 18, y0 += 34, y1 += 34, y2 += 34, y3 += 34)
         {
             Vector256<sbyte> qx = VecDot.Nibbles32(x + 2).AsSByte() - off;
@@ -158,11 +163,10 @@ internal static unsafe class VecDotX4
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Q5_0(byte* x, byte* y, long stride, int nb, float* output)
+    public static void Q5_0(byte* x, byte* y0, byte* y1, byte* y2, byte* y3, int nb, float* output)
     {
         Vector256<byte> mF0 = Vector256.Create((byte)0xF0);
         Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
-        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
         for (int ib = 0; ib < nb; ib++, x += 22, y0 += 34, y1 += 34, y2 += 34, y3 += 34)
         {
             Vector256<sbyte> qx = (VecDot.Nibbles32(x + 6) | Avx2.AndNot(VecDot.Bits32(x + 2), mF0)).AsSByte();
@@ -197,11 +201,10 @@ internal static unsafe class VecDotX4
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Q4_K(byte* x, byte* y, long stride, int nb, float* output)
+    public static void Q4_K(byte* x, byte* y0, byte* y1, byte* y2, byte* y3, int nb, float* output)
     {
         Vector256<byte> m4 = Vector256.Create((byte)0xF);
         Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
-        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
         for (int i = 0; i < nb; i++, x += 144, y0 += 292, y1 += 292, y2 += 292, y3 += 292)
         {
             float dw = H(x);
@@ -215,7 +218,7 @@ internal static unsafe class VecDotX4
             Vector128<short> sc = minsAndScales.GetLower();
 
             float yd0 = *(float*)y0, yd1 = *(float*)y1, yd2 = *(float*)y2, yd3 = *(float*)y3;
-            // Mins term folded into the lower half of each accumulator.
+            // Mins term folded into the lower half of each accumulator, as VecDot does.
             acc0 = Fma.MultiplyAdd(Vector256.Create(-yd0 * dminw), MinsF(mins, y0), acc0);
             acc1 = Fma.MultiplyAdd(Vector256.Create(-yd1 * dminw), MinsF(mins, y1), acc1);
             acc2 = Fma.MultiplyAdd(Vector256.Create(-yd2 * dminw), MinsF(mins, y2), acc2);
@@ -249,11 +252,10 @@ internal static unsafe class VecDotX4
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Q5_K(byte* x, byte* y, long stride, int nb, float* output)
+    public static void Q5_K(byte* x, byte* y0, byte* y1, byte* y2, byte* y3, int nb, float* output)
     {
         Vector256<byte> m4 = Vector256.Create((byte)0xF);
         Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
-        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
         for (int i = 0; i < nb; i++, x += 176, y0 += 292, y1 += 292, y2 += 292, y3 += 292)
         {
             float dw = H(x);
@@ -321,12 +323,11 @@ internal static unsafe class VecDotX4
         Avx2.ShiftLeftLogical(Avx2.MultiplyAddAdjacent(Vector256.Load((short*)(y + 260)), scales16), 5);
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public static void Q6_K(byte* x, byte* y, long stride, int nb, float* output)
+    public static void Q6_K(byte* x, byte* y0, byte* y1, byte* y2, byte* y3, int nb, float* output)
     {
         Vector256<byte> m3 = Vector256.Create((byte)3), m15 = Vector256.Create((byte)15);
         Vector256<byte> m12 = Vector256.Create((byte)12), m48 = Vector256.Create((byte)48), m192 = Vector256.Create((byte)192);
         Vector256<float> acc0 = default, acc1 = default, acc2 = default, acc3 = default;
-        byte* y0 = y, y1 = y + stride, y2 = y + 2 * stride, y3 = y + 3 * stride;
         for (int i = 0; i < nb; i++, x += 210, y0 += 292, y1 += 292, y2 += 292, y3 += 292)
         {
             float dw = H(x + 208);

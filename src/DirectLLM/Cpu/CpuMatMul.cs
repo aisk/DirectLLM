@@ -142,6 +142,44 @@ internal sealed unsafe class CpuMatMul : IDisposable
         });
     }
 
+    /// <summary>Rows [<paramref name="r0"/>, <paramref name="r1"/>) of one matrix against <paramref name="n"/>
+    /// quantized activation rows that lie anywhere: y[t][r] = dot(w_r, a[t]), four activations at a time where the
+    /// type has a <see cref="VecDotX4"/> kernel (a remainder of three too: a fourth lane costs less than three single
+    /// products). The caller keeps the rows and activations small enough for the caches.</summary>
+    public static void Block(GgmlType type, byte* w, long rowBytes, int r0, int r1, int cols, byte** a, float** y, int n)
+    {
+        int t = 0;
+        if (VecDotX4.Supports(type))
+        {
+            float* tmp = stackalloc float[4];
+            for (; t + 3 <= n; t += 4)
+            {
+                byte* a0 = a[t], a1 = a[t + 1], a2 = a[t + 2];
+                float* y0 = y[t], y1 = y[t + 1], y2 = y[t + 2];
+                bool four = t + 3 < n;
+                byte* a3 = four ? a[t + 3] : a2;
+                float* y3 = four ? y[t + 3] : y2;
+                byte* wr = w + r0 * rowBytes;
+                for (int r = r0; r < r1; r++, wr += rowBytes)
+                {
+                    VecDotX4.Dot(type, wr, a0, a1, a2, a3, cols, tmp);
+                    y0[r] = tmp[0];
+                    y1[r] = tmp[1];
+                    y2[r] = tmp[2];
+                    y3[r] = tmp[3];
+                }
+            }
+        }
+        for (; t < n; t++)
+        {
+            byte* wr = w + r0 * rowBytes;
+            for (int r = r0; r < r1; r++, wr += rowBytes)
+            {
+                y[t][r] = VecDot.Dot(type, wr, a[t], cols);
+            }
+        }
+    }
+
     // State of the running ComputeOne call, read by the cached job.
     private readonly WeightRef[] _mW = new WeightRef[8];
     private readonly nint[] _mY = new nint[8];

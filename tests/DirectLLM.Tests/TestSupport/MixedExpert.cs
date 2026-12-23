@@ -9,13 +9,18 @@ namespace DirectLLM.TestSupport;
 internal sealed unsafe class MixedExpert
 {
     public required byte[] Gate, Up, Down;
+    public required GgmlType GateType, UpType, DownType;
     public required int NEmbd, Nff;
 
-    public static MixedExpert Create(int nEmbd, int nff, Random rng) => new()
+    public static MixedExpert Create(int nEmbd, int nff, Random rng, GgmlType gate = GgmlType.Q8_0,
+        GgmlType up = GgmlType.Q4_K, GgmlType down = GgmlType.Q4_K) => new()
     {
-        Gate = QuantRandom.Weights(GgmlType.Q8_0, nEmbd, nff, rng),
-        Up = QuantRandom.Weights(GgmlType.Q4_K, nEmbd, nff, rng),
-        Down = QuantRandom.Weights(GgmlType.Q4_K, nff, nEmbd, rng),
+        Gate = QuantRandom.Weights(gate, nEmbd, nff, rng),
+        Up = QuantRandom.Weights(up, nEmbd, nff, rng),
+        Down = QuantRandom.Weights(down, nff, nEmbd, rng),
+        GateType = gate,
+        UpType = up,
+        DownType = down,
         NEmbd = nEmbd,
         Nff = nff,
     };
@@ -38,9 +43,9 @@ internal sealed unsafe class MixedExpert
     /// <summary>W_down · (silu(W_gate · x) * (W_up · x)).</summary>
     public double[] Reference(ReadOnlySpan<float> x)
     {
-        double[] g = Dequantize(GgmlType.Q8_0, Gate, NEmbd, Nff);
-        double[] u = Dequantize(GgmlType.Q4_K, Up, NEmbd, Nff);
-        double[] d = Dequantize(GgmlType.Q4_K, Down, Nff, NEmbd);
+        double[] g = Dequantize(GateType, Gate, NEmbd, Nff);
+        double[] u = Dequantize(UpType, Up, NEmbd, Nff);
+        double[] d = Dequantize(DownType, Down, Nff, NEmbd);
         var a = new double[Nff];
         for (int r = 0; r < Nff; r++)
         {
@@ -91,9 +96,9 @@ internal sealed unsafe class MixedExpert
         {
             MixedExpert e = _experts[expert];
             return new ExpertWeights(
-                new WeightRef("gate", GgmlType.Q8_0, e.NEmbd, e.Nff, (byte*)_handles[3 * expert].AddrOfPinnedObject()),
-                new WeightRef("up", GgmlType.Q4_K, e.NEmbd, e.Nff, (byte*)_handles[3 * expert + 1].AddrOfPinnedObject()),
-                new WeightRef("down", GgmlType.Q4_K, e.Nff, e.NEmbd, (byte*)_handles[3 * expert + 2].AddrOfPinnedObject()));
+                new WeightRef("gate", e.GateType, e.NEmbd, e.Nff, (byte*)_handles[3 * expert].AddrOfPinnedObject()),
+                new WeightRef("up", e.UpType, e.NEmbd, e.Nff, (byte*)_handles[3 * expert + 1].AddrOfPinnedObject()),
+                new WeightRef("down", e.DownType, e.Nff, e.NEmbd, (byte*)_handles[3 * expert + 2].AddrOfPinnedObject()));
         }
     }
 }
