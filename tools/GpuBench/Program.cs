@@ -20,7 +20,14 @@ using DirectLLM.Gpu;
 //   [attntile --rows 512 --keys 2048,8192,32768 --models 0.6B,8B,30B-A3B,9B,35B-A3B,1B]
 // Grouped routed-expert GEMMs (Qwen4-35B-A3B's experts), the cost of a row by tile shape, tiles full:
 //   [expertgemm --types Q4_K,Q6_K,Q8_0]
+// D3D12 predication for MoE decode without a route wait, on a device of its own (options: PredicationBench.cs):
+//   [predication --only skip,boundary,poll,chain --quick --json PATH]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
+if (args.Contains("predication"))
+{
+    Environment.ExitCode = PredicationBench.Run(args);
+    return;
+}
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
 var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
 int gemmM = 512;
