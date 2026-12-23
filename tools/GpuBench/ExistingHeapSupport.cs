@@ -512,8 +512,9 @@ internal sealed class MemoryGuard : IDisposable
         }
         GC.Collect();
         GC.WaitForPendingFinalizers();
-        // Other programs move this number too: a step may miss a quarter of its bytes, the whole run half a GiB.
-        ulong tolerance = Math.Max(48 * MiB, bytes / 4);
+        // Other programs move this number too (70 MiB on an idle desktop): a step may miss a quarter of its bytes or
+        // 192 MiB, the whole run half a GiB. Need and the watched floor protect the machine, not this check.
+        ulong tolerance = Math.Max(192 * MiB, bytes / 4);
         var clock = Stopwatch.StartNew();
         ulong now = Settled();
         while (now + tolerance < before || now + 512 * MiB < _start)
