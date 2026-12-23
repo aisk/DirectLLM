@@ -1254,7 +1254,37 @@ The 64-column last tile took the 260x8192 projection from 0.349 to 0.321 ms (thr
 - Cost of the mode (Qwen4-35B-A3B, 3 runs each, alternated): prefill -0.5% to 2K and -0.1% to 16K, both noise; decode 3.4% slower at 2K and 3.6% at 16K, so its decode reports describe a slightly slower decode. With the mode off the build is within noise of the one before it (-0.1% to +0.6%).
 - End stamps are not early: a polled fence followed them within 0.022-0.073 ms, on the GPU and on WARP. Begin stamps are late. Lists of 2, 8 and 64 F32 GEMMs (0.143 ms each by the wall clock) read 0.154, 1.04 and 9.04 ms (medians of 8) against 0.285, 1.14 and 9.22 ms, about one dispatch short; a list of one read 0.154 ms, about right. "Busy" above is therefore slightly low. The missing time is mostly in `gpu.idle.sched`, 0.3-1.8% of these prefills; the two idle columns do not use begin stamps.
 
+**Since then** a layer's uploads go in one stream ([below](#expert-uploads-one-stream-per-layer)): the figures above are from before it.
+
 **What would change it.** A memcpy at 12 GB/s or more ([roadmap](roadmap.md#performance)), which shortens the wait at its source; more VRAM or RAM bandwidth, which changes how much is uploaded and how fast; another GPU, whose begin stamps have to be checked again.
+
+## Expert uploads: one stream per layer
+**Decision (2026-12-23).** A prefill layer's expert misses are copied into staging as one stream (`ExpertCopyStream`, [design](design.md)) instead of four experts at a time. `upload-threads=auto` takes every thread of the pool (at most 12) when a tenth or more of the pages are not mapped yet, and two when they are. The key stays for CPUs with other memory. Decode's background copies stay thread-pool tasks.
+
+**Why.** The old path woke the CPU pool for every four experts and waited for its slowest worker each time, while the calling thread alone submitted copies and passes in between. A stream has no such stops. It pays where the upload memcpy holds back the prefill, which is short prompts of Qwen4-35B-A3B; Qwen3-30B-A3B gains 2%, about the noise.
+
+**Evidence** (RX 6800, Ryzen 7 5700X with 8 pool threads; `bench.ps1`, medians with the range, 5 interleaved runs after a warm-up of each arm; 0.8 GiB of VRAM held by others; the warm-ups left the experts in the page cache, but each run is a fresh process that has not mapped them). The commit before against the stream, tok/s:
+
+| Model | | Before | Stream | Change |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | prefill of the bench prompt | 256.6 (252.9-256.8) | 276.8 (275.3-277.8) | +7.9% |
+| Qwen4-35B-A3B | decode after it | 57.1 (57.0-57.3) | 56.8 (55.7-57.6) | -0.6% |
+| Qwen4-35B-A3B | prefill 0 → 2K | 706.3 (703.4-708.3) | 756.9 (745.8-758.3) | +7.2% |
+| Qwen4-35B-A3B | prefill 2K → 16K | 1575.8 (1575.5-1578.7) | 1615.1 (1614.2-1616.3) | +2.5% |
+| Qwen4-35B-A3B | decode at 16K | 51.5 (50.3-52.3) | 51.7 (50.8-51.8) | +0.4% |
+| Qwen3-30B-A3B | prefill of the bench prompt | 295.9 (285.7-299.6) | 303.3 (299.5-307.1) | +2.5% |
+| Qwen3-30B-A3B | decode after it | 85.9 (85.4-86.4) | 85.8 (85.3-85.9) | -0.1% |
+| Qwen3-30B-A3B | prefill 0 → 2K | 884.9 (881.6-885.6) | 901.3 (881.0-906.5) | +1.9% |
+| Qwen3-30B-A3B | prefill 2K → 16K | 684.5 (683.8-684.7) | 685.4 (684.7-685.8) | +0.1% |
+| Qwen3-30B-A3B | decode at 16K | 55.6 (55.3-55.7) | 55.8 (55.4-56.3) | +0.4% |
+
+- A fresh process maps every page for the first time in its first prompt. Later prompts in one `dllm serve` process (hot experts, prefix cache and speculation off): Qwen4 second prompt 422 → 476 (+12.8%), third 589 → 625 (+6.1%); Qwen3 second 1123 → 1181 (+5.2%), third 1564 → 1600 (+2.3%). These ran on a build that also had the uploader threads below.
+- `profile=queue` on Qwen4 (2 runs each, the same within 2%): in the 497-token prompt the GPU idles before `moe experts` for 924 ms instead of 1095-1107, in the segment to 16K for 434 instead of 761-768. The memcpy rate reads 10.1 instead of 9.5-9.6 GB/s and 11.4 instead of 10.4, although a stream's time now includes the submissions and passes made while it copies. The bytes and page faults are the same.
+- **Threads** (`upload-threads`, Qwen4 and Qwen3, 5 runs each): to 2K all of 8:1, 8:2, 8:4 and 8:8 are within 1.2%. To 16K Qwen4 gives 1535 with one thread for mapped pages, 1586 with two, 1589 with four, 1578 with eight; Qwen3 683-684 with any. So the choice by mapped pages is worth 0.5% here, far less than the 7% between 2 and 8 threads in GpuBench.
+- **Tried and dropped: uploader threads of their own for decode's background copies** (one per staging buffer, at the workers' priority). Decode with a small cache, where most uploads happen: Qwen3 at `hog-vram=8G` 51.5 → 51.6 tok/s, Qwen4 at 6G 44.3 → 44.9, both noise.
+- Same output: the logits of a 3072-token prompt are equal byte for byte on both models, and greedy text with `decode-miss=upload` is the same. With CPU misses (the default) Qwen4's greedy text varies between runs of one build, before and after this change.
+
+**What would change it.** A CPU with more memory channels or a faster link, where more threads for mapped pages may pay (sweep `upload-threads`).
 
 ## Hot-expert preload after a load
 **Decision (2026-12-21).** A model whose experts go through a VRAM slot cache (Cache mode) keeps a list of the cache's experts, most recently used first (`hot-experts\<identity>.bin` under the cache folder), written at unload, before a rebuild and 5 minutes after the first forward pass since the last write. After a load the listed experts are uploaded into free slots while the engine has been idle for 0.5 s, never evicting anything a request used, as a background job beside the memory governor's idle check. On by default (`--hot-experts`, `EngineOptions.PreloadHotExperts`, the app's switch); the measurement commands leave it off. Resident experts, the prefill-only cache of `experts=cpu` and plans with the host expert arena keep no list. The design is in [design.md](design.md#moe-expert-cache) ("Hot-expert preload").
