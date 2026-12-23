@@ -27,6 +27,7 @@ internal sealed partial class DiskPrefixStore : IDisposable
     private bool _drainNow;
     private DateOnly _writeDay;
     private Task? _measure;
+    private double _readRate = double.NaN; // NaN: unknown; one atomic word, see ReadBytesPerSecond
 
     private DiskPrefixStore(string root, string identityKey, byte[] salt, long budget, bool explicitDir,
         DiskTierOptions options, Action<string> log, Action<string> warn)
@@ -65,8 +66,18 @@ internal sealed partial class DiskPrefixStore : IDisposable
 
     public TimeProvider Time { get; set; } = TimeProvider.System;
 
-    /// <summary>The folder's measured sequential read rate (null until measured; the cost model then assumes 1 GB/s).</summary>
-    public double? ReadBytesPerSecond { get; set; }
+    /// <summary>The folder's measured sequential read rate (null until measured; the cost model then assumes 1 GB/s).
+    /// Without a lock: restores and the background measurement write it, the writer thread and <see cref="Status"/> read
+    /// it.</summary>
+    public double? ReadBytesPerSecond
+    {
+        get
+        {
+            double rate = Volatile.Read(ref _readRate);
+            return double.IsNaN(rate) ? null : rate;
+        }
+        set => Volatile.Write(ref _readRate, value ?? double.NaN);
+    }
 
     /// <summary>Time to the first byte of a file.</summary>
     public double LatencySeconds { get; set; } = 0.005;

@@ -151,9 +151,10 @@ internal sealed partial class DiskPrefixStore
             try
             {
                 double rate = Measure(Root, calibrationDirectory: Options.CalibrationDirectory);
-                if (rate > 0 && ReadBytesPerSecond is null)
+                if (rate > 0)
                 {
-                    ReadBytesPerSecond = rate;
+                    // Only while it is unknown: a restore may have timed a read meanwhile.
+                    Interlocked.CompareExchange(ref _readRate, rate, double.NaN);
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
