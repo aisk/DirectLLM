@@ -68,6 +68,11 @@ internal sealed record GpuMoeOptions
     /// <summary>A measurement in place of Cache-mode decode (<see cref="DecodeBound"/>; the output is wrong).</summary>
     public DecodeBound DecodeBound { get; init; } = DecodeBound.Off;
 
+    /// <summary>Whether decode maps the routed ids to cache slots on the GPU and leaves the misses to the CPU: the decode
+    /// the <see cref="DecodeReadbackPath"/> is about.</summary>
+    public bool MapsDecode => Mode == ExpertMode.Cache && CacheSlots > 0 && DecodeMissPolicy == ExpertMissPolicy.Cpu &&
+                              DecodeBound == DecodeBound.Off;
+
     public int CpuPolicyUploadsPerLayer { get; init; } = 1;
 
     /// <summary>No background upload starts after this many decode steps after a prompt (0: no stop): a measurement of

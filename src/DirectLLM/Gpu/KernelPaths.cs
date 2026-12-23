@@ -90,6 +90,9 @@ internal sealed record KernelPaths
     /// CPU-visible system memory (<see cref="WeightBuffers.DirectKind"/>).</summary>
     public GpuBufferKind WeightKind { get; init; } = GpuBufferKind.Device;
 
+    /// <summary>How a mapped MoE decode layer's routing reaches the CPU (selector <c>decode-readback</c>).</summary>
+    public DecodeReadbackPath DecodeReadback { get; init; }
+
     /// <summary>Whether Q4_0 matrices are stored planar for DirectML.</summary>
     public bool Q4Planar => Q4Gemm != DmlGemmPath.Own;
 

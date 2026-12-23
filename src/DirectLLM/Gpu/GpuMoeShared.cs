@@ -73,6 +73,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
             ReadbackLayout = MoeReadbackLayout.For(pairs, b, c.EmbeddingLength, c.BlockCount,
                 routerInput?.Width ?? c.EmbeddingLength);
             Readback = Track(d.CreateBuffer(ReadbackLayout.Size, GpuBufferKind.Readback, "moe-readback"));
+            Copied = new MoeReadback(Readback, ReadbackLayout);
             // Top-k status words (one per layer, nonzero = non-finite router logits) and their zero source.
             Status = Track(d.CreateBuffer((ulong)c.BlockCount * 4, GpuBufferKind.Device, "moe-status"));
             d.Upload(Status, new uint[c.BlockCount].AsSpan());
@@ -102,6 +103,16 @@ internal sealed unsafe class GpuMoeShared : IDisposable
                 skip.AsSpan().CopyTo(new Span<uint>(SkipMap.MappedPointer, skip.Length));
                 MapStaging = Track(d.CreateBuffer(MapStagingEntries * 4, GpuBufferKind.HostVisible, "moe-map-staging"));
                 GpuTable = Track(d.CreateBuffer((ulong)pairs * 4, GpuBufferKind.Device, "moe-gpu-table"));
+            }
+            if (gpu.Kernels.Paths.DecodeReadback == DecodeReadbackPath.Direct && options.MapsDecode)
+            {
+                _direct = MoeReadback.TryCreateDirect(gpu.Kernels, Math.Min(GpuKernels.MatVecMaxRows, b), k,
+                    c.EmbeddingLength, c.BlockCount, routerInput?.Width ?? c.EmbeddingLength, out DirectRefusal? refused);
+                DirectRefused = refused;
+                if (_direct is not null)
+                {
+                    Track(_direct.Buffer);
+                }
             }
             if (options.Mode != ExpertMode.Cpu || Cache is not null)
             {
@@ -190,19 +201,19 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         Gpu.Device.Copy(Readback.Slice(ReadbackLayout.Status + off, bytes), Status.Slice(off, bytes));
     }
 
-    /// <summary>After the readback of <see cref="CopyStatus"/> landed: throws
-    /// <see cref="NonFiniteRouterLogitsException"/> for the first flagged layer in [first, first + count), after
-    /// recording a reset of the status words (the failed forward's abort path submits it).</summary>
-    public void CheckStatus(int first, int count)
+    /// <summary>After the status words landed in <paramref name="from"/> (<see cref="CopyStatus"/>, or a layer's
+    /// readback): throws <see cref="NonFiniteRouterLogitsException"/> for the first flagged layer in
+    /// [first, first + count), after recording a reset of the status words (the failed forward's abort path submits
+    /// it). The CPU's words need none: every batch writes the ones it checks.</summary>
+    public void CheckStatus(int first, int count, MoeReadback from)
     {
-        uint* words = (uint*)(Readback.MappedPointer + ReadbackLayout.Status);
+        uint* words = from.Status;
         for (int l = first; l < first + count; l++)
         {
             if (words[l] != 0)
             {
                 ulong bytes = (ulong)Gpu.Config.BlockCount * 4;
                 Gpu.Device.Copy(Status.Slice(0, bytes), StatusZero.Slice(0, bytes));
-                new Span<uint>(words, Gpu.Config.BlockCount).Clear();
                 _statusCopyPending = false;
                 throw new NonFiniteRouterLogitsException(l, -1, float.NaN);
             }
@@ -225,7 +236,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         }
         Gpu.WaitSpin(Readback.LastUseFence);
         _statusCopyPending = false;
-        CheckStatus(0, GpuLayers);
+        CheckStatus(0, GpuLayers, Copied);
     }
 
     /// <summary>Recorded work never ran (any failed or discarded submission): expert uploads and slot map updates
@@ -315,6 +326,37 @@ internal sealed unsafe class GpuMoeShared : IDisposable
 
     /// <summary>Where the routing, the status words and the decode copies go in <see cref="Readback"/>.</summary>
     public MoeReadbackLayout ReadbackLayout { get; }
+
+    /// <summary><see cref="Readback"/> and its layout: every batch reads its routing back through it, except a mapped
+    /// decode layer while there is a <see cref="Direct"/> one.</summary>
+    public MoeReadback Copied { get; } = null!;
+
+    /// <summary>What mapped decode's shader writes its routing into (<see cref="DecodeReadbackPath.Direct"/>), for
+    /// batches of up to <see cref="GpuKernels.MatVecMaxRows"/> rows, all that mapped decode takes; null: decode copies
+    /// into <see cref="Copied"/>. One buffer for every layer, as each waits for its readback before the next one
+    /// records its own.</summary>
+    public MoeReadback? Direct => _directStopped ? null : _direct;
+
+    private readonly MoeReadback? _direct;
+    private bool _directStopped;
+
+    /// <summary>A batch's direct readback did not reach the CPU by its fence (<see cref="MoeReadback.Arrived"/>): the
+    /// session copies from here on, and <see cref="DirectStopped"/> says why.</summary>
+    public void StopDirect(int layer)
+    {
+        if (!_directStopped)
+        {
+            _directStopped = true;
+            DirectStopped?.Invoke($"blk.{layer}: what the shader wrote had not reached the CPU by its fence");
+        }
+    }
+
+    /// <summary>Told once, with the reason, when <see cref="StopDirect"/> gives the direct readback up.</summary>
+    public Action<string>? DirectStopped { get; set; }
+
+    /// <summary>Why the load's kernel paths ask for the direct readback but mapped decode copies (the driver refused the
+    /// buffer, the check failed, or the model's sizes); null otherwise.</summary>
+    public DirectRefusal? DirectRefused { get; }
 
     public GpuExpertCache? Cache { get; }
     public ExpertUploader? Uploader { get; }
@@ -632,7 +674,7 @@ internal sealed unsafe class GpuMoeShared : IDisposable
         Uploader?.Dispose();
         Cache?.Dispose();
         foreach (GpuBuffer? x in new[] { Table, Extra, Readback, SlotMap, MapStaging, SkipMap, GpuTable, Status,
-                     StatusZero })
+                     StatusZero, _direct?.Buffer })
         {
             x?.Dispose();
         }

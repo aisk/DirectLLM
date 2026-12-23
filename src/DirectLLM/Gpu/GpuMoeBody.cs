@@ -67,6 +67,12 @@ internal sealed unsafe partial class GpuMoeBody : IGpuBody
     private GpuBufferRange _input;
     private GpuBodyOutput? _output;
 
+    // Where the batch's routing was read back to (SubmitRoute).
+    private MoeReadback _readback;
+
+    // What a direct readback took, still on the device until the combine: read again through copies if it does not arrive.
+    private MoeRouteSources _directSources;
+
     // A later sub-batch of a super-batch (BlockContext.SubBatch > 0): the experts the earlier sub-batches of this layer
     // pinned stay pinned (ResolveCache), so this one hits them instead of finding them evicted by its own misses.
     private bool _keepPins;
@@ -106,6 +112,7 @@ internal sealed unsafe partial class GpuMoeBody : IGpuBody
     {
         _b = backend;
         _m = shared;
+        _readback = shared.Copied;
         Layer = layer;
         _isOnCpu = e => _onCpu[e];
         ModelConfig c = backend.Config;

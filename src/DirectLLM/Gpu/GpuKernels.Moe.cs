@@ -50,6 +50,51 @@ internal sealed partial class GpuKernels
             [ids, map], [table]);
     }
 
+    /// <summary>The kernel of <see cref="MoeMapReadback"/>.</summary>
+    internal static KernelSpec MoeMapReadbackSpec { get; } = new("moe_map.hlsl",
+        new Dictionary<string, string> { ["READBACK"] = "1" });
+
+    /// <summary><see cref="MoeMap"/> that also writes <paramref name="sources"/> and the table into
+    /// <paramref name="to"/>, a buffer of <see cref="GpuBufferKind.HostReadback"/> the CPU reads after the submission's
+    /// fence: the direct decode readback, in the bytes <see cref="MoeReadback.RecordCopies"/> writes, between the two
+    /// sequence words the CPU checks (<see cref="MoeReadback.Arrived"/>).</summary>
+    public void MoeMapReadback(in MoeRouteSources sources, GpuBufferRange map, int mapBase, int nExp, GpuBufferRange table,
+        MoeReadback to)
+    {
+        int pairs = sources.Pairs;
+        ulong bytes = (ulong)pairs * 4, normBytes = sources.Norm.Length, hiddenBytes = sources.Hidden.Length;
+        if (pairs <= 0 || mapBase < 0 || sources.Norm.IsEmpty || normBytes % 16 != 0 || hiddenBytes % 16 != 0 ||
+            normBytes > 65535UL * 1024 || hiddenBytes > 65535UL * 1024 || pairs > 65535 * 64)
+        {
+            throw new ArgumentException(
+                $"moe_map readback: {pairs} pairs, map base {mapBase}, {normBytes} + {hiddenBytes} bytes of activations");
+        }
+        MoeReadbackLayout at = to.Layout;
+        ulong status = (ulong)sources.StatusWord * 4;
+        sources.Ids.Require(bytes, "moe_map ids");
+        sources.Weights.Require(bytes, "moe_map weights");
+        sources.Status.Require(status + 4, "moe_map status");
+        map.Require((ulong)(mapBase + nExp) * 4, "moe_map map");
+        table.Require(bytes, "moe_map table");
+        // Every part must end where the next one starts (Ids, Weights, Norm, Table, Status, Hidden).
+        if (at.Ids + bytes > at.Weights || at.Weights + bytes > at.Norm || at.Norm + normBytes > at.Table ||
+            at.Table + bytes > at.Status || at.Status + status + 4 > at.Hidden || at.Hidden + hiddenBytes > at.Tail ||
+            at.Tail + 4 > at.Size)
+        {
+            throw new ArgumentException($"moe_map readback: {pairs} pairs and {normBytes} + {hiddenBytes} bytes do not fit {at}");
+        }
+        uint normRows = (uint)(normBytes / 16), hiddenRows = (uint)(hiddenBytes / 16);
+        uint threads = Math.Max((uint)pairs, Math.Max(normRows, hiddenRows));
+        using GpuDevice.TimingScope region = Region("moe_map");
+        _gpu.Dispatch(Kernel(KernelId.MoeMapReadback), (threads + 63) / 64, 1, 1,
+            [(uint)pairs, (uint)mapBase, (uint)at.Ids, (uint)at.Weights, (uint)at.Table, (uint)(at.Status + status),
+                (uint)sources.StatusWord, (uint)at.Norm, normRows, (uint)at.Hidden, hiddenRows,
+                to.NextSequence(), (uint)at.Tail],
+            [sources.Ids, map, sources.Weights, sources.Status, sources.Norm,
+                sources.Hidden.IsEmpty ? sources.Norm : sources.Hidden],
+            [table, to.Buffer]);
+    }
+
     private static void CheckExpertMatrix(GgmlType type, ExpertPages pages, ulong offset, int nIn, int nOut, string what)
     {
         if (!SupportsExperts(type))

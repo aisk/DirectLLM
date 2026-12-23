@@ -169,7 +169,7 @@ internal sealed partial class GpuKernels
         MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
         QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnGroup, VitNorm, VitBias, VitAttn, VitQ8,
-        QuantQ8, GemmQ8, GemmExpertQ8, Lora, AttnTile, MoeSwigluTile,
+        QuantQ8, GemmQ8, GemmExpertQ8, Lora, AttnTile, MoeSwigluTile, MoeMapReadback,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -222,6 +222,7 @@ internal sealed partial class GpuKernels
             ("QK", k.C))),
         KernelId.MoeCombine => _gpu.GetKernel("moe_combine.hlsl"),
         KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
+        KernelId.MoeMapReadback => _gpu.GetKernel(MoeMapReadbackSpec.File, MoeMapReadbackSpec.Defines),
         KernelId.AttnMask => _gpu.GetKernel("attn_mask.hlsl"),
         KernelId.Zero => _gpu.GetKernel("zero.hlsl"),
         // B = WAVE (0, 32 or 64)

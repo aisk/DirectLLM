@@ -47,8 +47,9 @@ internal sealed unsafe partial class GpuMoeBody
     /// <summary>Decode (one token, or the few rows of a speculative verify) with the slot cache and CPU misses: the GPU
     /// maps the routed ids to slots itself (moe_map over the slot map) and computes the cached experts while the host
     /// reads the routing back, so the per-layer host round trip overlaps the expert kernels instead of stalling the GPU.
-    /// The host then computes the experts the GPU skipped (not cached), adds them through the combine, and queues
-    /// background uploads for some of them.</summary>
+    /// The routing reaches the host through copies, or written by moe_map itself (<see cref="DecodeReadbackPath"/>). The
+    /// host then computes the experts the GPU skipped (not cached), adds them through the combine, and queues background
+    /// uploads for some of them.</summary>
     private void RunDecodeMapped(int n, ExpertWarmer? warmer)
     {
         ModelConfig c = _b.Config;
@@ -56,13 +57,23 @@ internal sealed unsafe partial class GpuMoeBody
         int pairs = n * k;
         GpuKernels kr = _b.Kernels;
         GpuBuffer table = _m.GpuTable!;
-        kr.MoeMap(_m.Ids, _m.SlotMap!, Layer * nExp, nExp, table, pairs);
         ulong normBytes = (ulong)n * (ulong)nEmbd * 4;
-        MoeReadbackLayout rb = _m.ReadbackLayout;
         ExpertStore? store = _m.Store;
         bool lookahead = store?.RouterInput is not null && store.PrefetchActive && Layer + 1 < c.LayerCount;
         bool remember = warmer is not null && Layer + 1 < _m.GpuLayers;
-        ulong routeFence = SubmitRouteReadback(n, norm: true, table, hidden: lookahead || remember);
+        bool hidden = lookahead || remember;
+        ulong routeFence;
+        if (_m.Direct is { } direct)
+        {
+            _directSources = RouteSources(n, norm: true, table, hidden);
+            kr.MoeMapReadback(_directSources, _m.SlotMap!, Layer * nExp, nExp, table, direct);
+            routeFence = SubmitRoute(direct);
+        }
+        else
+        {
+            kr.MoeMap(_m.Ids, _m.SlotMap!, Layer * nExp, nExp, table, pairs);
+            routeFence = SubmitRouteReadback(n, norm: true, table, hidden);
+        }
         long ts = CpuProfiler.Start();
         RecordMatVecs(_m.Cache!.Pages, table, n);
         CpuProfiler.Stop("moe.record-experts", ts);
@@ -79,9 +90,9 @@ internal sealed unsafe partial class GpuMoeBody
         if (remember)
         {
             // Only the misses run on the CPU, so the residual alone predicts the next layer.
-            warmer!.Remember(Layer, (float*)(_m.Readback.MappedPointer + rb.Hidden), null);
+            warmer!.Remember(Layer, _readback.Hidden, null);
         }
-        uint* gpuTable = (uint*)(_m.Readback.MappedPointer + rb.Table);
+        uint* gpuTable = _readback.Table;
 
         // The GPU's table decides what it computed; the LRU only learns the uses (recency).
         ExpertSlotLru lru = _m.Cache.LruFor(Layer, out int slotBase, out int keyBase);
@@ -131,7 +142,7 @@ internal sealed unsafe partial class GpuMoeBody
         {
             // The next layer's likely experts that are in neither VRAM nor RAM start loading now, behind this
             // layer's own misses.
-            store!.Lookahead(Layer, (float*)(_m.Readback.MappedPointer + rb.Hidden), _m.InVram);
+            store!.Lookahead(Layer, _readback.Hidden, _m.InVram);
         }
 
         GpuBufferRange? extra = null;
@@ -164,7 +175,7 @@ internal sealed unsafe partial class GpuMoeBody
     {
         _cpuPlan.Build(_ids, n, k, nExp, _isOnCpu);
         AcquireExperts(_cpuPlan.Experts, scan);
-        float* x = (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Norm);
+        float* x = _readback.Norm;
         o = _m.Cpu.Scratch("moe_extra", (long)n * nEmbd);
         long t1 = CpuProfiler.Start();
         _m.Compute.Run(x, _cpuPlan, _weights, _experts, o, lora: _hostLora);

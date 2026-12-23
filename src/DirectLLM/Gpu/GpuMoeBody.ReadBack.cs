@@ -11,35 +11,37 @@ internal sealed unsafe partial class GpuMoeBody
     /// (lookahead prefetch), then the layer's status word; and submits them. Returns the route fence.</summary>
     private ulong SubmitRouteReadback(int n, bool norm, GpuBuffer? table, bool hidden)
     {
+        _m.Copied.RecordCopies(_b.Device, RouteSources(n, norm, table, hidden));
+        return SubmitRoute(_m.Copied);
+    }
+
+    /// <summary>What a batch of <paramref name="n"/> rows reads back: see <see cref="SubmitRouteReadback"/>.</summary>
+    private MoeRouteSources RouteSources(int n, bool norm, GpuBuffer? table, bool hidden)
+    {
         ModelConfig c = _b.Config;
-        GpuDevice device = _b.Device;
-        MoeReadbackLayout rb = _m.ReadbackLayout;
         int pairs = n * c.ExpertUsedCount;
-        ulong idBytes = (ulong)pairs * 4, normBytes = (ulong)n * (ulong)c.EmbeddingLength * 4;
-        device.Copy(_m.Readback.Slice(rb.Ids, idBytes), _m.Ids.Slice(0, idBytes));
-        device.Copy(_m.Readback.Slice(rb.Weights, idBytes), _m.Weights.Slice(0, idBytes));
-        if (norm)
+        ulong idBytes = (ulong)pairs * 4;
+        return new MoeRouteSources(pairs, _m.Ids.Slice(0, idBytes), _m.Weights.Slice(0, idBytes), _m.Status, Layer)
         {
-            device.Copy(_m.Readback.Slice(rb.Norm, normBytes), _input.Slice(0, normBytes));
-        }
-        if (table is not null)
-        {
-            device.Copy(_m.Readback.Slice(rb.Table, idBytes), table.Slice(0, idBytes));
-        }
-        if (hidden)
-        {
+            Norm = norm ? _input.Slice(0, (ulong)n * (ulong)c.EmbeddingLength * 4) : default,
+            Table = table?.Slice(0, idBytes) ?? default,
             // One decode token's residual, as wide as the router-input predictor reads it (the hc streams on Qwen4).
-            ulong residualBytes = (ulong)_m.RouterInput!.Width * 4;
-            device.Copy(_m.Readback.Slice(rb.Hidden, residualBytes), _b.Hidden.Slice(0, residualBytes));
-        }
-        _m.CopyStatus(Layer, 1);
+            Hidden = hidden ? _b.Hidden.Slice(0, (ulong)_m.RouterInput!.Width * 4) : default,
+        };
+    }
+
+    /// <summary>Submits the readback recorded into <paramref name="readback"/>, which <see cref="ReadRoute"/> and the
+    /// rest of the batch then read. Returns the route fence.</summary>
+    private ulong SubmitRoute(MoeReadback readback)
+    {
+        _readback = readback;
         long ts = CpuProfiler.Start();
         ulong routeFence = _b.Submit("moe route");
         CpuProfiler.Stop("moe.submit-route", ts);
         return routeFence;
     }
 
-    /// <summary>Waits for <paramref name="routeFence"/> (see <see cref="SubmitRouteReadback"/>), checks the layer's
+    /// <summary>Waits for <paramref name="routeFence"/> (see <see cref="SubmitRoute"/>), checks the layer's
     /// status word, copies the routed ids and weights into <c>_ids</c> / <c>_weights</c> and plans the batch.
     /// Returns the profiler timestamp taken right after the wait.</summary>
     private long ReadRoute(ulong routeFence, int n)
@@ -47,22 +49,36 @@ internal sealed unsafe partial class GpuMoeBody
         ModelConfig c = _b.Config;
         int k = c.ExpertUsedCount, nExp = c.ExpertCount;
         int pairs = n * k;
-        MoeReadbackLayout rb = _m.ReadbackLayout;
         long t0 = CpuProfiler.Start();
         _b.WaitSpin(routeFence);
+        if (_readback != _m.Copied && !_readback.Arrived())
+        {
+            ReadAgainThroughCopies();
+        }
         CpuProfiler.Stop("gpu.wait-route", t0);
         long waited = CpuProfiler.Start();
         _m.Stats.Syncs++;
-        _m.CheckStatus(Layer, 1);
+        _m.CheckStatus(Layer, 1, _readback);
         if (_ids.Length < pairs)
         {
             _ids = new int[pairs];
             _weights = new float[pairs];
         }
-        new ReadOnlySpan<int>(_m.Readback.MappedPointer + rb.Ids, pairs).CopyTo(_ids);
-        new ReadOnlySpan<float>(_m.Readback.MappedPointer + rb.Weights, pairs).CopyTo(_weights);
+        new ReadOnlySpan<int>(_readback.Ids, pairs).CopyTo(_ids);
+        new ReadOnlySpan<float>(_readback.Weights, pairs).CopyTo(_weights);
         _plan.Build(_ids, n, k, nExp);
         return waited;
+    }
+
+    /// <summary>The direct readback did not arrive. What did is not used, nor waited for: a late sequence word would say
+    /// nothing about the lines between. The sources are still on the device (the experts submitted meanwhile only read
+    /// them, and nothing is recorded yet), so this batch reads them through copies, and the session stays with copies.
+    /// </summary>
+    private void ReadAgainThroughCopies()
+    {
+        _m.StopDirect(Layer);
+        _m.Copied.RecordCopies(_b.Device, _directSources);
+        _b.WaitSpin(SubmitRoute(_m.Copied));
     }
 
     /// <summary>The routing is read back, the batch planned on the CPU (every mode except mapped decode).
@@ -190,7 +206,7 @@ internal sealed unsafe partial class GpuMoeBody
             {
                 // Every routed expert ran on the CPU: in a pre-norm residual, residual + o is the next layer's input
                 // (without a shared expert, exactly).
-                warmer!.Remember(Layer, (float*)(_m.Readback.MappedPointer + _m.ReadbackLayout.Hidden), o);
+                warmer!.Remember(Layer, _readback.Hidden, o);
             }
         }
         if (anyGpu)
