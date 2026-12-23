@@ -231,6 +231,7 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
         _ownsDevice = ownsDevice;
         Kernels = new GpuKernels(device, paths ?? KernelPaths.Defaults(device.Caps));
         Kernels.Submitter = Submit;
+        // Read once, here: CpuProfiler.Enabled must be set before the load.
         if (CpuProfiler.Enabled)
         {
             _timingsHandler = timings =>

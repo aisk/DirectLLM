@@ -259,6 +259,7 @@ internal static partial class ModelBuilder
                     placement.GpuLayers > 0 ? (double)placement.VramReadPerToken / placement.GpuLayers : 0, placement.CostModel,
                     device.Caps.Software),
             };
+            // Read once, here: CpuProfiler.Enabled must be set before the load.
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             if (_gpu.Kernels.Profile && !placement.CostModel.SingleDispatchTimestamps)
             {
