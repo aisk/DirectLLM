@@ -15,7 +15,9 @@ internal sealed class KvLayerState
     public byte[]? K { get; init; }
     public byte[]? V { get; init; }
 
-    /// <summary>QSA indexer keys, fp16: raw [Length x dim] and pooled [pools x dim] (null elsewhere).</summary>
+    /// <summary>QSA indexer keys, fp16: raw [Length x dim] and pooled [pools x dim] (null elsewhere). The last pool
+    /// has started but is not complete: its row is zero, and the batch that completes it writes it. All zero in a
+    /// layer without indexer weights.</summary>
     public ushort[]? IndexRaw { get; init; }
     public ushort[]? IndexPooled { get; init; }
 

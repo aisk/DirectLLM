@@ -153,6 +153,72 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         Assert.True(r.MeanKl < 1e-4 && r.Top1 >= 0.97, r.ToString());
     }
 
+    /// <summary>A saved QSA layer holds zeros for the pool that is not complete, whatever its row holds in VRAM, and no
+    /// token reads such a row before a batch wrote it: past the dense range, with a pool half full, a session over
+    /// poisoned rows and one restored from its state decode through the next pools with the logits of an untouched
+    /// session, bit for bit (<see cref="QsaKvStateTests"/> checks the CPU layer).</summary>
+    [SkippableFact]
+    public void UnwrittenIndexerRowsAreNeitherSavedNorRead()
+    {
+        Engine engine = fixture.Require();
+        GpuBackend gpu = engine.Model.Owned.OfType<GpuBackend>().Single();
+        Qwen4Config q = engine.Config.Qwen4!;
+        int dim = q.IndexerDim, length = q.SparseFrom + 50;
+        Assert.NotEqual(0, length % q.CompressRatio);
+        int[] tokens = LongTokens(engine, length + 3 * q.CompressRatio);
+        void Poison(Session s)
+        {
+            engine.Model.FlushDevices();
+            for (int l = 0; l < s.Kv.LayerCount; l++)
+            {
+                if (s.Kv[l] is GpuQsaKvLayer layer)
+                {
+                    PoisonIndex(gpu.Device, layer, s.Kv.Length, dim, q.CompressRatio);
+                }
+            }
+        }
+        using Session plain = engine.CreateSession(), poisoned = engine.CreateSession(), restored = engine.CreateSession();
+        plain.Eval(tokens.AsSpan(0, length));
+        poisoned.Eval(tokens.AsSpan(0, length));
+        Poison(poisoned);
+        Poison(restored);
+        KvCacheState state = poisoned.Kv.Save();
+        int qsa = 0;
+        foreach (KvLayerState layer in state.Layers.Where(l => l.IndexPooled is not null))
+        {
+            qsa++;
+            Assert.Equal(new ushort[dim], layer.IndexPooled![^dim..]);
+        }
+        Assert.True(qsa > 0);
+        restored.Kv.Restore(state);
+        for (int i = length; i < tokens.Length; i++)
+        {
+            float[] expected = plain.Eval(tokens.AsSpan(i, 1));
+            Assert.Equal(expected, poisoned.Eval(tokens.AsSpan(i, 1)));
+            Assert.Equal(expected, restored.Eval(tokens.AsSpan(i, 1)));
+        }
+        // A layer without indexer weights: nothing ever writes its indexer keys.
+        using var bare = new GpuQsaKvLayer(gpu.Device, 0, 64, engine.Config, indexed: false);
+        PoisonIndex(gpu.Device, bare, 0, dim, q.CompressRatio);
+        KvLayerState saved = bare.Save(22);
+        Assert.Equal(new ushort[22 * dim], saved.IndexRaw!);
+        Assert.Equal(new ushort[(22 / q.CompressRatio + 1) * dim], saved.IndexPooled!);
+    }
+
+    /// <summary>Overwrites the indexer rows that no batch of the first <paramref name="length"/> positions
+    /// wrote.</summary>
+    private static void PoisonIndex(GpuDevice device, GpuQsaKvLayer layer, int length, int dim, int ratio)
+    {
+        void Fill(GpuBuffer buffer, int from, int to)
+        {
+            var rows = new ushort[(to - from) * dim];
+            Array.Fill(rows, BitConverter.HalfToUInt16Bits((Half)1000f));
+            device.Upload<ushort>(buffer, rows, (ulong)from * (ulong)dim * 2);
+        }
+        Fill(layer.Raw, length, layer.Allocated);
+        Fill(layer.Pooled, length / ratio, layer.Allocated / ratio + 1);
+    }
+
     /// <summary>The fused mixers (two dispatches, the token mixer's combine applied by the FFN mixer, the MoE combine
     /// fused with the hyper-connection combine) give the logits of the unfused dispatches, for a prompt batch and for
     /// decode steps; a hidden-state download between the blocks (a trace) applies the pending combine first.</summary>

@@ -13,10 +13,14 @@ internal sealed class GpuQsaKvLayer : IKvLayer
     private readonly ModelConfig _c;
     private readonly int _dim, _ratio, _pools, _layer;
     private readonly GpuBackend? _owner;
+    private readonly bool _indexed;
 
+    /// <param name="indexed">See <see cref="CpuQsaKvLayer"/>.</param>
     /// <param name="owner">See <see cref="GpuKvLayer"/>: counts the layer's VRAM and refuses what does not fit.</param>
-    public GpuQsaKvLayer(GpuDevice device, int layer, int capacity, ModelConfig c, GpuBackend? owner = null)
+    public GpuQsaKvLayer(GpuDevice device, int layer, int capacity, ModelConfig c, bool indexed,
+        GpuBackend? owner = null)
     {
+        _indexed = indexed;
         _device = device;
         _c = c;
         _layer = layer;
@@ -165,15 +169,27 @@ internal sealed class GpuQsaKvLayer : IKvLayer
     public KvLayerState Save(int length)
     {
         KvLayerState kv = Kv.Save(length);
-        int pools = CpuQsaKvLayer.PoolsOf(length, _ratio, _pools);
+        int stored = _indexed ? length : 0;
         return new KvLayerState
         {
             Length = length,
             K = kv.K,
             V = kv.V,
-            IndexRaw = _device.Readback<ushort>(Raw, checked(length * _dim)),
-            IndexPooled = _device.Readback<ushort>(Pooled, checked(pools * _dim)),
+            IndexRaw = ReadRows(Raw, stored, length),
+            IndexPooled = ReadRows(Pooled, stored / _ratio, CpuQsaKvLayer.PoolsOf(length, _ratio, _pools)),
         };
+    }
+
+    /// <summary>The first <paramref name="written"/> rows of <paramref name="source"/>, then zeros up to
+    /// <paramref name="rows"/>: the others hold nothing a batch wrote for these positions.</summary>
+    private ushort[] ReadRows(GpuBuffer source, int written, int rows)
+    {
+        var result = new ushort[checked(rows * _dim)];
+        if (written > 0)
+        {
+            _device.Readback(source, result.AsSpan(0, written * _dim));
+        }
+        return result;
     }
 
     public void Load(KvLayerState state)

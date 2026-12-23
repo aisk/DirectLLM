@@ -10,14 +10,17 @@ internal sealed unsafe class CpuQsaKvLayer : IKvLayer
 {
     private readonly NativeBuffer _raw, _pooled;
     private readonly int _dim, _pools;
+    private readonly bool _indexed;
 
     public CpuKvLayer Kv { get; }
     public int Capacity => Kv.Capacity;
     public string Device => "cpu";
     public long Bytes => Kv.Bytes + _raw.Bytes + _pooled.Bytes;
 
-    public CpuQsaKvLayer(int capacity, int kvDim, Qwen4Config q)
+    /// <param name="indexed">Whether the layer has indexer weights: without them nothing writes its indexer keys.</param>
+    public CpuQsaKvLayer(int capacity, int kvDim, Qwen4Config q, bool indexed)
     {
+        _indexed = indexed;
         Kv = new CpuKvLayer(capacity, kvDim);
         int dim = Math.Max(1, q.IndexerDim);
         _dim = dim;
@@ -38,14 +41,15 @@ internal sealed unsafe class CpuQsaKvLayer : IKvLayer
     public KvLayerState Save(int length)
     {
         KvLayerState kv = Kv.Save(length);
-        int pools = PoolsOf(length, _ratio, _pools);
+        // The buffers start uninitialized: only rows that batches have written are read, the others are saved as zeros.
+        int stored = _indexed ? length : 0;
         return new KvLayerState
         {
             Length = length,
             K = kv.K,
             V = kv.V,
-            IndexRaw = ToHalf(Raw, (long)length * _dim),
-            IndexPooled = ToHalf(Pooled, (long)pools * _dim),
+            IndexRaw = ToHalf(Raw, stored, length),
+            IndexPooled = ToHalf(Pooled, stored / _ratio, PoolsOf(length, _ratio, _pools)),
         };
     }
 
@@ -62,17 +66,19 @@ internal sealed unsafe class CpuQsaKvLayer : IKvLayer
         FromHalf(pooled, Pooled);
     }
 
-    // The keys are fp16 values kept as fp32, so both conversions are exact.
-    private static ushort[] ToHalf(float* source, long count)
+    /// <summary>The first <paramref name="written"/> rows of <paramref name="source"/>, then zeros up to
+    /// <paramref name="rows"/>.</summary>
+    private ushort[] ToHalf(float* source, int written, int rows)
     {
-        var result = new ushort[count];
-        for (long i = 0; i < count; i++)
+        var result = new ushort[(long)rows * _dim];
+        for (long i = 0; i < (long)written * _dim; i++)
         {
             result[i] = BitConverter.HalfToUInt16Bits((Half)source[i]);
         }
         return result;
     }
 
+    // The keys are fp16 values kept as fp32, so both conversions are exact.
     private static void FromHalf(ushort[] source, float* destination)
     {
         for (long i = 0; i < source.LongLength; i++)

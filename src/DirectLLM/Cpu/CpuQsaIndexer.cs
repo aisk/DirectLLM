@@ -47,7 +47,7 @@ internal sealed unsafe class CpuQsaIndexer
         }
     }
 
-    public IKvLayer CreateKvLayer(int capacity) => new CpuQsaKvLayer(capacity, _b.Config.KvDim, _q);
+    public IKvLayer CreateKvLayer(int capacity) => new CpuQsaKvLayer(capacity, _b.Config.KvDim, _q, _indexer);
 
     /// <summary>Whether a batch of <paramref name="n"/> tokens from <paramref name="pos0"/> has a token that can drop
     /// a pool (and the layer has an indexer, and the engine does not force dense attention,
