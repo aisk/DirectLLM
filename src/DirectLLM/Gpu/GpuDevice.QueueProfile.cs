@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using SharpGen.Runtime;
 using Vortice.Direct3D12;
 
 namespace DirectLLM.Gpu;
@@ -19,27 +20,42 @@ internal sealed unsafe partial class GpuDevice
     {
         int slots = lists * 2 + 8;
         ID3D12QueryHeap heap = _device.CreateQueryHeap<ID3D12QueryHeap>(new QueryHeapDescription(type, (uint)slots * 2));
+        GpuBuffer? readback = null;
         try
         {
-            return new GpuQueueStamps(queue, heap, CreateBuffer((ulong)slots * 16, GpuBufferKind.Readback, name), slots);
+            readback = CreateBuffer((ulong)slots * 16, GpuBufferKind.Readback, name);
+            return new GpuQueueStamps(queue, heap, readback, slots);
         }
         catch
         {
+            readback?.ReleaseNative();
             heap.Dispose();
             throw;
         }
     }
 
-    /// <summary>The copy queue's stamps; only counts where it has no timestamp queries.</summary>
+    /// <summary>The copy queue's stamps; only counts where it has no timestamp queries, or where creating them
+    /// fails. (A copy list may call EndQuery and ResolveQueryData: Microsoft Learn, "Creating and recording command
+    /// lists and bundles", the table of command list API restrictions.)</summary>
     private GpuQueueStamps? CreateCopyStamps(ID3D12CommandQueue queue, int allocators)
     {
         if (_queueProfiler is null)
         {
             return null;
         }
-        GpuQueueStamps stamps = Caps.CopyQueueTimestamps
-            ? CreateStamps(queue, QueryHeapType.CopyQueueTimestamp, allocators, "copy-queue-timestamps")
-            : new GpuQueueStamps(queue, null, null, 0);
+        GpuQueueStamps? stamps = null;
+        if (Caps.CopyQueueTimestamps)
+        {
+            try
+            {
+                stamps = CreateStamps(queue, QueryHeapType.CopyQueueTimestamp, allocators, "copy-queue-timestamps");
+            }
+            catch (Exception exception) when (exception is SharpGenException or OutOfVideoMemoryException && !IsRemoved())
+            {
+                _debugSink($"profile=queue: no copy-queue timestamps: {exception.Message}");
+            }
+        }
+        stamps ??= new GpuQueueStamps(queue, null, null, 0);
         stamps.BeginWindow();
         _queueProfiler.Copies = stamps;
         return stamps;
