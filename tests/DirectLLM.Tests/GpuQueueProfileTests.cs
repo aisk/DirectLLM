@@ -88,7 +88,9 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
     ///
     /// The CPU polls the fence instead of blocking on an event, whose wake-up alone can take most of a millisecond.
     /// It can still lose its core for a while, which only ever makes the gap longer and not in every round, while an
-    /// early stamp is early in most: so one round in five may exceed the limit.</summary>
+    /// early stamp is early in most: so one round in five may exceed the limit. The smallest gap has next to no such
+    /// delay in it, so a small error every list has shows there. (Not asked of WARP: its worker threads compete with
+    /// the polling thread for the cores in every round.)</summary>
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
@@ -135,6 +137,7 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
         double limit = Math.Clamp(ms / count / 2, 0.3, 1);
         output.WriteLine($"{count} GEMMs{(endsInCopy ? " and a copy" : "")}, {ms:F1} ms; limit {limit:F2} ms");
         int late = 0;
+        double smallest = double.MaxValue;
         for (int round = 0; round < 5; round++)
         {
             gpu.QueueProfiler!.BeginWindow();
@@ -150,9 +153,11 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
             Assert.True(t.ClocksAgree, string.Join("; ", t.Distrust));
             double gap = Assert.Single(t.Labels["long"].EndToSeenMs), idle = t.Labels["second"].IdleMs;
             output.WriteLine($"round {round}: end stamp to fence seen {gap:F3} ms, idle before the second {idle:F3} ms");
+            smallest = Math.Min(smallest, gap);
             late += gap > limit || idle >= 1 ? 1 : 0;
         }
         Assert.True(late <= 1, $"{late} of 5 rounds: the end stamp comes before the end of the list");
+        Assert.True(gpu.Caps.Software || smallest <= 0.15, $"every end stamp is at least {smallest:F3} ms early or its fence late");
     }
 
     /// <summary>What a begin stamp after an idle gap marks is the driver's choice, so either answer passes; no clear
