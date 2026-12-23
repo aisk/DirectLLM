@@ -231,7 +231,8 @@ internal sealed class GpuQueueProfiler(GpuDevice device, GpuQueueStamps compute)
     /// (<see cref="Runtime.CostModel.TimestampError"/>); null: not calibrated by a load.</summary>
     public double? TimestampError { get; set; }
 
-    /// <summary><see cref="ExpertUploader.Upload(GpuBufferRange[], Model.ExpertWeights[], int, bool)"/> copied
+    /// <summary>A call of <see cref="ExpertUploader.UploadLayer"/> or
+    /// <see cref="ExpertUploader.Upload(GpuBufferRange[], Model.ExpertWeights[], int)"/> copied
     /// <paramref name="experts"/> experts, <paramref name="bytes"/> in all, in one <c>moe.upload-memcpy</c>.</summary>
     public void Uploaded(int experts, long bytes)
     {

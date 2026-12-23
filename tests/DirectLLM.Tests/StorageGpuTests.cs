@@ -70,6 +70,67 @@ public class StorageGpuTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal(store.Arena.Used, store.Arena.LruOrder().Length); // no pins leaked (incl. background uploads)
     }
 
+    /// <summary>A prefill batch whose second window of arena reads fails, after the experts of the first were uploaded: those
+    /// stay cached, the ones without a copy leave the cache, no pin is leaked, and the next batch gives the output of a
+    /// fresh cache.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFailedArenaReadLeavesOnlyCopiedExperts(bool copyQueue)
+    {
+        GpuDevice device = fixture.Require();
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
+        using var cpu = new CpuBackend(c, 8);
+        using var gpu = new GpuBackend(device, c, 32, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
+        using var store = new ExpertStore(f, c, new ExpertStoreOptions
+        {
+            Slots = ExpertStore.MinSlots(c) + 16,
+            Prefetch = PrefetchMode.Off,
+        }, cpu: cpu);
+        using var shared = new GpuMoeShared(gpu, cpu, f, new GpuMoeOptions
+        {
+            Mode = ExpertMode.Cache,
+            CacheSlots = 64,
+            CopyQueue = copyQueue,
+            PrefillPassExperts = 3,
+        }, 4, store, null);
+        using var block = GpuPreNormBlock.Moe(gpu, shared, f, 1);
+        using var kv = new KvCache([], 0);
+        float[] Run()
+        {
+            HiddenState h = RandomHidden(30, c.EmbeddingLength, 9);
+            block.Run(h, new BlockContext(0, kv, default));
+            return h.Span.ToArray();
+        }
+        float[] expected = Run();
+        ExpertSlotLru lru = shared.Cache!.LruFor(1, out _, out _);
+        int all = lru.Used;
+        Skip.If(all <= GpuMoeBody.UploadWindow, $"{all} experts are one window");
+        shared.ResetCache();
+        device.Flush("test");
+        store.Arena.Clear();
+        ExpertCopyStream stream = shared.Uploader!.Stream;
+        bool uploading = false;
+        stream.BeforePiece = _ => Volatile.Write(ref uploading, true);
+        store.Reader.ReadFault = (_, _, _, _) => Volatile.Read(ref uploading) ? ExpertFileReaderTests.Injected() : null;
+        try
+        {
+            Assert.Throws<IOException>(() => Run());
+        }
+        finally
+        {
+            stream.BeforePiece = null;
+            store.Reader.ReadFault = null;
+        }
+        output.WriteLine($"{lru.Used} of {all} experts left");
+        Assert.InRange(lru.Used, 1, all - 1);
+        Assert.Equal(0, store.Arena.TotalPins);
+        gpu.AbortForward();
+        Assert.Equal(expected, Run());
+        Assert.Equal(all, lru.Used);
+    }
+
     /// <summary>Device loss on an engine whose experts come from the host arena: recovery disposes the old store
     /// (reader threads, arena memory) and builds a new one, and decoding continues with the same result. Slow (a
     /// whole 18 GB engine, twice): set DLLM_SLOW_TESTS=1.</summary>

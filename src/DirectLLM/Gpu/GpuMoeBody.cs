@@ -23,7 +23,7 @@ internal sealed unsafe partial class GpuMoeBody : IGpuBody
     private readonly GpuBackend _b;
     private readonly GpuMoeShared _m;
     private readonly GpuWeight _router;
-    private readonly IExpertWeightProvider _experts;
+    private IExpertWeightProvider _experts;
     private readonly MmapExpertWeights _mmap;
     private bool[] _held = [];
     private readonly ExpertSlotLayout _layout;
@@ -268,7 +268,11 @@ internal sealed unsafe partial class GpuMoeBody : IGpuBody
         ];
     }
 
-    public IExpertWeightProvider Experts => _experts;
+    public IExpertWeightProvider Experts
+    {
+        get => _experts;
+        internal set => _experts = value; // tests: a source that fails
+    }
 
     /// <summary>The MoE state the layers share.</summary>
     public GpuMoeShared Shared => _m;
@@ -483,7 +487,7 @@ internal sealed unsafe partial class GpuMoeBody : IGpuBody
     }
 
     /// <summary>Misses read from the arena at once while uploading (3 MB each for Qwen3-30B-A3B).</summary>
-    private const int UploadWindow = 32;
+    internal const int UploadWindow = 32;
 
     /// <summary>Records one matvec per pair and matrix, slots from <paramref name="table"/> (decode and batches below
     /// <see cref="GpuMoeOptions.GemmMinTokens"/>).</summary>

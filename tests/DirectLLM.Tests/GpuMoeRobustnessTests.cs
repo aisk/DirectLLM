@@ -183,6 +183,175 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         Assert.Equal(used, lru.Used);
     }
 
+    /// <summary>A layer's upload stream with fewer staging buffers than experts: work recorded in the callback after an
+    /// expert's copy reads the expert's bytes, on the compute and on the copy queue, and so do the slots at the
+    /// end.</summary>
+    [SkippableTheory]
+    [InlineData(false, 2)]
+    [InlineData(false, 5)]
+    [InlineData(true, 2)]
+    [InlineData(true, 5)]
+    public unsafe void AnUploadStreamCopiesBeforeWhatReadsIt(bool copyQueue, int ring)
+    {
+        using Setup s = Create(new GpuMoeOptions { Mode = ExpertMode.Cache, CacheSlots = 64 });
+        GpuDevice device = s.Gpu.Device;
+        int nExp = s.Config.ExpertCount;
+        var experts = new MmapExpertWeights(s.File, 1, s.Config.EmbeddingLength, s.Config.ExpertFeedForwardLength, nExp);
+        ulong stride = s.Shared.MaxSlotBytes;
+        ExpertWeights[] weights = Enumerable.Range(0, nExp).Select(experts.Get).ToArray();
+        ulong bytes = (ulong)weights[0].Bytes;
+        using var uploader = new ExpertUploader(s.Gpu, s.Cpu.Pool, stride, ring, 2);
+        using GpuBuffer slots = device.CreateBuffer(stride * (ulong)nExp, GpuBufferKind.Device, "test-slots");
+        using GpuBuffer seen = device.CreateBuffer(stride * (ulong)nExp, GpuBufferKind.Device, "test-seen");
+        GpuBufferRange[] to = Enumerable.Range(0, nExp).Select(e => slots.Slice((ulong)e * stride, stride)).ToArray();
+        for (int round = 0; round < 2; round++)
+        {
+            Array.Reverse(weights); // the second round overwrites every slot with another expert
+            var order = new List<int>();
+            uploader.UploadLayer(to, weights, nExp, copyQueue, e =>
+            {
+                order.Add(e);
+                device.Copy(seen.Slice((ulong)e * stride, bytes), slots.Slice((ulong)e * stride, bytes));
+                if (e % 3 == 0)
+                {
+                    device.Submit("test pass");
+                }
+            });
+            Assert.Equal(Enumerable.Range(0, nExp), order);
+            device.Flush();
+            foreach (GpuBuffer buffer in new[] { slots, seen })
+            {
+                byte[] got = device.Readback<byte>(buffer, (int)(stride * (ulong)nExp));
+                for (int e = 0; e < nExp; e++)
+                {
+                    int at = (int)((ulong)e * stride);
+                    foreach (WeightRef w in new[] { weights[e].Gate, weights[e].Up, weights[e].Down })
+                    {
+                        Assert.True(new ReadOnlySpan<byte>(w.Data, (int)w.ByteSize).SequenceEqual(got.AsSpan(at, (int)w.ByteSize)),
+                            $"round {round}, {buffer.Name}, expert {e}, {w.Name}");
+                        at += (int)w.ByteSize;
+                    }
+                }
+            }
+            if (copyQueue)
+            {
+                // The next round overwrites slots the copies into seen read.
+                device.CopyAfter(device.LastSubmittedFence);
+            }
+        }
+    }
+
+    /// <summary>A prefill batch whose uploads are cancelled leaves no expert in the cache without its bytes: the next batch
+    /// gives the output of a fresh cache.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CancelledUploadsLeaveNoSlotBehind(bool copyQueue)
+    {
+        var options = new GpuMoeOptions { Mode = ExpertMode.Cache, CacheSlots = 64, CopyQueue = copyQueue, PrefillPassExperts = 3 };
+        using Setup s = Create(options);
+        using var block = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
+        float[] expected = RunGpu(block, 30, 9);
+        s.Shared.ResetCache();
+        ExpertSlotLru lru = s.Shared.Cache!.LruFor(1, out _, out _);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        s.Gpu.Device.UploadCancellation = cts.Token;
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => RunGpu(block, 30, 9));
+        }
+        finally
+        {
+            s.Gpu.Device.UploadCancellation = default;
+        }
+        Assert.Equal(0, lru.Used);
+        s.Gpu.AbortForward();
+        Assert.All(ReadMap(s), v => Assert.Equal(ExpertPages.Skip, v));
+        Assert.Equal(expected, RunGpu(block, 30, 9));
+    }
+
+    /// <summary>A prefill batch whose uploads stop halfway (a cancellation, a failed copy, a source that throws), after
+    /// some experts were copied: the cache keeps only those, and the next batch gives the output of a fresh cache.</summary>
+    [SkippableTheory]
+    [InlineData("cancel", false)]
+    [InlineData("cancel", true)]
+    [InlineData("copy", false)]
+    [InlineData("copy", true)]
+    [InlineData("source", false)]
+    [InlineData("source", true)]
+    public void UploadsThatStopHalfwayLeaveOnlyCopiedExperts(string how, bool copyQueue)
+    {
+        var options = new GpuMoeOptions { Mode = ExpertMode.Cache, CacheSlots = 64, CopyQueue = copyQueue, PrefillPassExperts = 3 };
+        using Setup s = Create(options);
+        using var block = GpuPreNormBlock.Moe(s.Gpu, s.Shared, s.File, 1);
+        var body = (GpuMoeBody)block.Body;
+        float[] expected = RunGpu(block, 30, 9);
+        ExpertSlotLru lru = s.Shared.Cache!.LruFor(1, out _, out _);
+        int all = lru.Used;
+        s.Shared.ResetCache();
+        ExpertCopyStream stream = s.Shared.Uploader!.Stream;
+        IExpertWeightProvider source = body.Experts;
+        using var cts = new CancellationTokenSource();
+        s.Gpu.Device.UploadCancellation = cts.Token;
+        if (how == "source")
+        {
+            body.Experts = new FailingExperts(source, 6);
+        }
+        else
+        {
+            stream.BeforePiece = _ =>
+            {
+                if (stream.Queued < 5)
+                {
+                    return;
+                }
+                if (how == "copy")
+                {
+                    throw new IOException("injected copy failure");
+                }
+                cts.Cancel();
+            };
+        }
+        try
+        {
+            Assert.ThrowsAny<Exception>(() => RunGpu(block, 30, 9));
+        }
+        finally
+        {
+            s.Gpu.Device.UploadCancellation = default;
+            stream.BeforePiece = null;
+            body.Experts = source;
+        }
+        output.WriteLine($"{lru.Used} of {all} experts left");
+        if (how == "source")
+        {
+            Assert.Equal(0, lru.Used); // slots were assigned, nothing was copied yet
+        }
+        else
+        {
+            Assert.InRange(lru.Used, 5, all - 1);
+            Assert.Equal(stream.Queued, lru.Used);
+        }
+        s.Gpu.AbortForward();
+        Assert.Equal(lru.Used, ReadMap(s).Count(v => v != ExpertPages.Skip));
+        Assert.Equal(expected, RunGpu(block, 30, 9));
+        Assert.Equal(all, lru.Used);
+    }
+
+    /// <summary>Experts from the mmap; the n-th <see cref="Get"/> fails.</summary>
+    private sealed class FailingExperts(IExpertWeightProvider inner, int n) : IExpertWeightProvider
+    {
+        private int _calls;
+
+        public int Layer => inner.Layer;
+
+        public int ExpertCount => inner.ExpertCount;
+
+        public ExpertWeights Get(int expert) =>
+            ++_calls == n ? throw new IOException("injected source failure") : inner.Get(expert);
+    }
+
     /// <summary>Slots spread over several page buffers (small MaxPageBytes): the kernels pick the page per slot.</summary>
     [SkippableTheory]
     [InlineData(ExpertMissPolicy.Upload)]

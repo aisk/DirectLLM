@@ -80,11 +80,14 @@ public abstract class MoeChecks(DeviceFixture fixture, ITestOutputHelper output)
     /// <summary>A prefill batch whose GEMMs run in passes interleaved with the uploads (the hits first, then every
     /// <see cref="GpuMoeOptions.PrefillPassExperts"/> uploaded experts) gives the same bits as one pass after every
     /// upload: each pair's rows go through the same kernels and tiles. Also with a cache too small for the batch, whose
-    /// passes reuse slots, and with batches that hit experts of the one before.</summary>
+    /// passes reuse slots, with batches that hit experts of the one before, and with the uploads on the copy
+    /// queue. A batch misses more experts than there are staging buffers.</summary>
     [SkippableTheory]
-    [InlineData(64)]
-    [InlineData(16)]
-    public void PrefillPassesAreBitExact(int slots)
+    [InlineData(64, false)]
+    [InlineData(16, false)]
+    [InlineData(64, true)]
+    [InlineData(16, true)]
+    public void PrefillPassesAreBitExact(int slots, bool copyQueue)
     {
         GpuDevice device = fixture.Require();
         using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
@@ -100,6 +103,7 @@ public abstract class MoeChecks(DeviceFixture fixture, ITestOutputHelper output)
                 CacheSlots = slots,
                 PrefillMissPolicy = ExpertMissPolicy.Upload,
                 PrefillPassExperts = group,
+                CopyQueue = copyQueue,
             }, 4);
             var outputs = new List<float[]>();
             foreach (int layer in new[] { 1, 2 })
@@ -116,7 +120,7 @@ public abstract class MoeChecks(DeviceFixture fixture, ITestOutputHelper output)
             }
             ExpertStatsSnapshot s = shared.Stats.Snapshot();
             output.WriteLine($"slots {slots}, group {group}: {s}");
-            Assert.True(s.Hits > 0 && s.Misses > 0, s.ToString());
+            Assert.True(s.Hits > 0 && s.Misses > GpuMoeShared.StagingBuffers, s.ToString());
             if (reference is null)
             {
                 reference = outputs.ToArray();

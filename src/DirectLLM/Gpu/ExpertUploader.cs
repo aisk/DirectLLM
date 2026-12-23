@@ -5,16 +5,16 @@ namespace DirectLLM.Gpu;
 
 /// <summary>Copies experts from the mmap into VRAM through a ring of write-combined staging buffers: the CPU fills
 /// one (in parallel, which also overlaps page faults on a cold page cache) while the GPU copies the previous ones;
-/// copies are recorded into the open command list, and every few experts the list is submitted. A CPU-visible
+/// copies are recorded into the open command list, and every few experts the list is submitted. A prefill layer's misses
+/// go through in one stream (<see cref="UploadLayer"/>), a few experts at a time through <c>Upload</c>. A CPU-visible
 /// destination (a direct weight buffer, <see cref="WeightBuffers"/>) is filled in place by the same parallel memcpy,
 /// without a staging buffer or a GPU copy, once the GPU no longer uses it.</summary>
-internal sealed unsafe class ExpertUploader : IDisposable
+internal sealed unsafe class ExpertUploader : IDisposable, IExpertCopyTarget
 {
     private readonly GpuBackend _b;
     private readonly CpuThreadPool _pool;
     private readonly GpuBuffer[] _ring;
     private readonly GpuBuffer[] _batch;
-    private readonly int[] _batchRing;
 
     // Per ring buffer: the copy-queue fence of its last copy (0: none).
     private readonly ulong[] _ringCopyFence;
@@ -40,7 +40,6 @@ internal sealed unsafe class ExpertUploader : IDisposable
         _uploadsPerSubmit = Math.Max(1, uploadsPerSubmit);
         _ring = new GpuBuffer[Math.Max(2, ringSize)];
         _batch = new GpuBuffer[Math.Min(4, _ring.Length / 2)];
-        _batchRing = new int[_batch.Length];
         _ringCopyFence = new ulong[_ring.Length];
         _async = new GpuBuffer[AsyncSlots];
         _asyncCopy = new Task?[AsyncSlots];
@@ -206,7 +205,7 @@ internal sealed unsafe class ExpertUploader : IDisposable
         return true;
     }
 
-    /// <summary>Experts <see cref="Upload(GpuBufferRange[], ExpertWeights[], int, bool)"/> copies at most at once (half
+    /// <summary>Experts <see cref="Upload(GpuBufferRange[], ExpertWeights[], int)"/> copies at most at once (half
     /// the ring, so the CPU fills one half while the GPU copies the other).</summary>
     public int MaxBatch => Math.Min(4, _ring.Length / 2);
 
@@ -224,10 +223,8 @@ internal sealed unsafe class ExpertUploader : IDisposable
     /// <summary>Records the copies of <paramref name="count"/> experts (at most <see cref="MaxBatch"/>), each into its
     /// destination: one parallel memcpy fills their staging buffers, so every worker has pieces to copy. When every
     /// destination is CPU-visible the memcpy writes them in place (after the work that uses them, submitting the open
-    /// list if it does) and nothing is recorded. <paramref name="copyQueue"/>: the GPU copies go to the device's copy
-    /// queue (<see cref="GpuDevice.QueueCopy"/>), so they run while the compute queue computes; the caller orders
-    /// them after the readers of the destinations (<see cref="GpuDevice.CopyAfter"/>).</summary>
-    public void Upload(GpuBufferRange[] destinations, ExpertWeights[] weights, int count, bool copyQueue = false)
+    /// list if it does) and nothing is recorded.</summary>
+    public void Upload(GpuBufferRange[] destinations, ExpertWeights[] weights, int count)
     {
         _b.Device.UploadCancellation.ThrowIfCancellationRequested();
         if (count < 1 || count > MaxBatch)
@@ -236,11 +233,7 @@ internal sealed unsafe class ExpertUploader : IDisposable
         }
         for (int i = 0; i < count; i++)
         {
-            if ((ulong)weights[i].Bytes > _ring[0].Size)
-            {
-                throw new ArgumentException(
-                    $"{weights[i].Gate.Name}: an expert of {weights[i].Bytes} bytes; the staging buffers hold {_ring[0].Size}");
-            }
+            CheckFits(weights[i]);
         }
         GpuDevice device = _b.Device;
         int pieces = 0;
@@ -274,25 +267,12 @@ internal sealed unsafe class ExpertUploader : IDisposable
             int ring = _next;
             GpuBuffer staging = _ring[ring];
             _next = (_next + 1) % _ring.Length;
-            if (staging.Epoch == device.OpenEpoch)
+            long tw = CpuProfiler.Start();
+            if (WaitForStaging(ring))
             {
-                _b.Submit("expert upload");
-                _sinceSubmit = 0;
-            }
-            if (!device.IsComplete(staging.LastUseFence))
-            {
-                long tw = CpuProfiler.Start();
-                device.Wait(staging.LastUseFence);
-                CpuProfiler.Stop("moe.upload-wait", tw);
-            }
-            if (!device.CopyComplete(_ringCopyFence[ring]))
-            {
-                long tw = CpuProfiler.Start();
-                device.WaitCopy(_ringCopyFence[ring]);
                 CpuProfiler.Stop("moe.upload-wait", tw);
             }
             _batch[i] = staging;
-            _batchRing[i] = ring;
             _pieces.Add(staging.MappedPointer, weights[i]);
         }
         long tc = CpuProfiler.Start();
@@ -301,19 +281,6 @@ internal sealed unsafe class ExpertUploader : IDisposable
         device.QueueProfiler?.Uploaded(count, _pieces.Bytes);
         if (direct)
         {
-            return;
-        }
-        if (copyQueue)
-        {
-            for (int i = 0; i < count; i++)
-            {
-                ulong bytes = (ulong)weights[i].Bytes;
-                _ringCopyFence[_batchRing[i]] = device.QueueCopy(destinations[i].Slice(0, bytes), _batch[i].Slice(0, bytes));
-            }
-            // Submitted at once: the copy queue then copies while the CPU fills the next staging buffers.
-            long ts = CpuProfiler.Start();
-            device.SubmitCopies();
-            CpuProfiler.Stop("moe.upload-submit", ts);
             return;
         }
         for (int i = 0; i < count; i++)
@@ -329,6 +296,142 @@ internal sealed unsafe class ExpertUploader : IDisposable
             CpuProfiler.Stop("moe.upload-submit", ts);
             _sinceSubmit = 0;
         }
+    }
+
+    /// <summary>Waits until ring buffer <paramref name="ring"/> may be refilled: submits the open list when it holds the
+    /// buffer's last copy, then waits for that copy. Returns whether it had to wait for the GPU.</summary>
+    private bool WaitForStaging(int ring)
+    {
+        GpuDevice device = _b.Device;
+        GpuBuffer staging = _ring[ring];
+        bool waited = false;
+        if (staging.Epoch == device.OpenEpoch)
+        {
+            _b.Submit("expert upload");
+            _sinceSubmit = 0;
+        }
+        if (!device.IsComplete(staging.LastUseFence))
+        {
+            device.Wait(staging.LastUseFence);
+            waited = true;
+        }
+        if (!device.CopyComplete(_ringCopyFence[ring]))
+        {
+            device.WaitCopy(_ringCopyFence[ring]);
+            waited = true;
+        }
+        return waited;
+    }
+
+    // The running UploadLayer: its destinations and weights, the ring buffer of its first expert, what to call after
+    // each expert, and the experts whose copies are not submitted yet.
+    private readonly ExpertCopyStream _stream = new();
+
+    /// <summary>For tests: the stream of <see cref="UploadLayer"/>.</summary>
+    internal ExpertCopyStream Stream => _stream;
+
+    private GpuBufferRange[] _streamTo = [];
+    private ExpertWeights[] _streamWeights = [];
+    private Action<int>? _streamUploaded;
+    private bool _streamCopyQueue;
+    private int _streamBase, _streamOpen;
+
+    /// <summary>Uploads the first <paramref name="count"/> experts of <paramref name="weights"/>, any number of them,
+    /// each into its destination, as one stream (<see cref="ExpertCopyStream"/>): the threads fill the ring's staging
+    /// buffers while this one records the GPU copies in order and submits them every <see cref="MaxBatch"/> experts.
+    /// <paramref name="copyQueue"/>: they go to the device's copy queue (<see cref="GpuDevice.QueueCopy"/>), so they run
+    /// while the compute queue computes; the caller orders them after the readers of the destinations
+    /// (<see cref="GpuDevice.CopyAfter"/>). After expert i's copy is recorded, <paramref name="uploaded"/>(i) is called on this
+    /// thread: work it records and submits that reads experts 0..i runs after their copies, and the other threads go on
+    /// copying meanwhile. It must not use the pool. When this throws, the experts <paramref name="uploaded"/> was not
+    /// called for hold no valid copy.</summary>
+    public void UploadLayer(GpuBufferRange[] destinations, ExpertWeights[] weights, int count, bool copyQueue,
+        Action<int> uploaded)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            CheckFits(weights[i]);
+        }
+        (_streamTo, _streamWeights, _streamUploaded, _streamCopyQueue) = (destinations, weights, uploaded, copyQueue);
+        (_streamBase, _streamOpen) = (_next, 0);
+        try
+        {
+            _stream.Run(_pool, weights, count, this, _b.Device.UploadCancellation);
+            if (_streamOpen > 0)
+            {
+                SubmitStream();
+            }
+        }
+        finally
+        {
+            _next = (_streamBase + _stream.Queued) % _ring.Length;
+            (_streamTo, _streamWeights, _streamUploaded) = ([], [], null);
+        }
+        _b.Device.QueueProfiler?.Uploaded(count, _stream.Bytes);
+    }
+
+    private void CheckFits(in ExpertWeights w)
+    {
+        if ((ulong)w.Bytes > _ring[0].Size)
+        {
+            throw new ArgumentException(
+                $"{w.Gate.Name}: an expert of {w.Bytes} bytes; the staging buffers hold {_ring[0].Size}");
+        }
+    }
+
+    private int RingOf(int index) => (_streamBase + index) % _ring.Length;
+
+    int IExpertCopyTarget.Capacity => _ring.Length;
+
+    byte* IExpertCopyTarget.TryOpen(int index)
+    {
+        int ring = RingOf(index);
+        GpuBuffer staging = _ring[ring];
+        GpuDevice device = _b.Device;
+        return staging.Epoch != device.OpenEpoch && device.IsComplete(staging.LastUseFence) &&
+               device.CopyComplete(_ringCopyFence[ring])
+            ? staging.MappedPointer
+            : null;
+    }
+
+    void IExpertCopyTarget.WaitOpen(int index) => WaitForStaging(RingOf(index));
+
+    void IExpertCopyTarget.Queue(int index)
+    {
+        int ring = RingOf(index);
+        ulong bytes = (ulong)_streamWeights[index].Bytes;
+        GpuBufferRange to = _streamTo[index].Slice(0, bytes), from = _ring[ring].Slice(0, bytes);
+        if (_streamCopyQueue)
+        {
+            _ringCopyFence[ring] = _b.Device.QueueCopy(to, from);
+        }
+        else
+        {
+            _b.Device.Copy(to, from);
+        }
+        if (++_streamOpen >= Math.Max(MaxBatch, _streamCopyQueue ? 1 : _uploadsPerSubmit))
+        {
+            SubmitStream();
+        }
+        _streamUploaded!(index);
+    }
+
+    /// <summary>Submits the stream's copies recorded so far, so the GPU copies while the CPU fills the next staging
+    /// buffers.</summary>
+    private void SubmitStream()
+    {
+        _streamOpen = 0;
+        long ts = CpuProfiler.Start();
+        if (_streamCopyQueue)
+        {
+            _b.Device.SubmitCopies();
+        }
+        else
+        {
+            _b.Submit("expert upload");
+            _sinceSubmit = 0;
+        }
+        CpuProfiler.Stop("moe.upload-submit", ts);
     }
 
     public void Dispose()

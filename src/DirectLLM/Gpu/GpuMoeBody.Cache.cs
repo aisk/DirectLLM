@@ -58,109 +58,98 @@ internal sealed unsafe partial class GpuMoeBody
         }
         admission?.Advance(Layer, _plan.Tokens, use);
         int cpu = 0;
-        int queued = 0;
         // The copy queue takes a pipelined layer's uploads. Every earlier reader of a slot this layer evicts ran
         // before the routing the CPU waited for; only a pass restart below makes slots this layer's own GEMMs read
         // evictable, and it submits them and orders the next copies after them.
         bool copyQueue = passes && _m.Options.CopyQueue;
-        if (_upE.Length == 0 && _m.Uploader is { } up)
+        if (_upE.Length < distinct.Length)
         {
-            _upDst = new GpuBufferRange[up.MaxBatch];
-            _upW = new ExpertWeights[up.MaxBatch];
-            _upE = new int[up.MaxBatch];
+            _upDst = new GpuBufferRange[_b.Config.ExpertCount];
+            _upW = new ExpertWeights[_b.Config.ExpertCount];
+            _upE = new int[_b.Config.ExpertCount];
         }
-        // The misses queued for upload are copied a few at a time (one parallel memcpy fills several staging
-        // buffers), always before a pass that reads them is recorded and before their arena pins are released. Only
-        // a GEMM batch queues: a speculative verify's few misses go one by one, so the GPU copies the first while the
-        // CPU fills the next (batching them cost Qwen4-35B-A3B 3% of its speculative decode).
-        void FlushUploads()
-        {
-            if (queued == 0)
-            {
-                return;
-            }
-            try
-            {
-                _m.Uploader!.Upload(_upDst, _upW, queued, copyQueue);
-            }
-            catch
-            {
-                for (int i = 0; i < queued; i++)
-                {
-                    _m.InvalidateSlot(Layer, _upE[i]); // the slot holds no valid copy of the expert
-                }
-                queued = 0;
-                throw;
-            }
-            queued = 0;
-        }
-        // inPass: experts pinned since the last BeginBatch; pending: those of the current pass not recorded yet.
-        int inPass = distinct.Length - misses, pending = inPass;
-        int group = _m.Options.PrefillPassExperts;
-        if (passes && group > 0 && misses > 0 && pending > 0)
+        _assigned = _uploaded = 0;
+        // inPass: experts pinned since the last BeginBatch; _pending: those of the current pass not recorded yet.
+        int inPass = distinct.Length - misses;
+        _pending = inPass;
+        if (passes && _m.Options.PrefillPassExperts > 0 && misses > 0 && _pending > 0)
         {
             // The hits' GEMMs run while the CPU fills the staging buffers with the misses.
             FlushPass(pages);
-            pending = 0;
+            _pending = 0;
         }
-        for (int di = 0; di < distinct.Length; di++)
+        // A GEMM batch assigns slots to its misses first, as many as fit, and uploads them in one stream, always before
+        // the slots of a pass are handed out again and before the experts' arena pins are released. A speculative
+        // verify's few misses go one by one, so the GPU copies the first while the CPU fills the next (batching them
+        // cost Qwen4-35B-A3B 3% of its speculative decode).
+        try
         {
-            int e = distinct[di];
-            if (_slotOf[e] >= 0)
+            for (int di = 0; di < distinct.Length; di++)
             {
-                continue;
-            }
-            int slot = uploads > 0 ? _m.AllocateSlot(Layer, e, scan) : -1;
-            if (slot < 0 && uploads > 0 && passes && inPass > 0)
-            {
-                FlushUploads();
-                RecordPass(pages);
-                _pass++;
-                inPass = 0;
-                pending = 0;
-                if (copyQueue)
+                int e = distinct[di];
+                if (_slotOf[e] >= 0)
                 {
-                    _b.Device.CopyAfter(_b.Submit("moe experts"));
+                    continue;
                 }
-                lru.BeginBatch();
-                slot = _m.AllocateSlot(Layer, e, scan);
+                int slot = uploads > 0 ? _m.AllocateSlot(Layer, e, scan) : -1;
+                if (slot < 0 && uploads > 0 && passes && inPass > 0)
+                {
+                    UploadAssigned(pages, passes, copyQueue);
+                    RecordPass(pages);
+                    _pass++;
+                    inPass = 0;
+                    _pending = 0;
+                    if (copyQueue)
+                    {
+                        _b.Device.CopyAfter(_b.Submit("moe experts"));
+                    }
+                    lru.BeginBatch();
+                    slot = _m.AllocateSlot(Layer, e, scan);
+                }
+                if (slot < 0)
+                {
+                    _onCpu[e] = true;
+                    cpu++;
+                    continue;
+                }
+                uploads--;
+                try
+                {
+                    if (_experts.NeedsAcquire && !_held[e])
+                    {
+                        // Uploads read from the arena in windows: the next misses are read together (merged, in flight).
+                        UploadAssigned(pages, passes, copyQueue);
+                        ReleaseExperts();
+                        AcquireMisses(distinct, di, UploadWindow, scan);
+                    }
+                    _upDst[_assigned] = cache.SlotRange(slot);
+                    _upW[_assigned] = _experts.Get(e);
+                }
+                catch
+                {
+                    _m.InvalidateSlot(Layer, e); // it has a slot, but is not among the assigned ones yet
+                    throw;
+                }
+                _upE[_assigned++] = e;
+                _slotOf[e] = slot;
+                _onCpu[e] = false;
+                _passOf[e] = NotUploaded;
+                inPass++;
+                if (!passes)
+                {
+                    UploadAssigned(pages, passes, copyQueue);
+                }
             }
-            if (slot < 0)
-            {
-                _onCpu[e] = true;
-                cpu++;
-                continue;
-            }
-            uploads--;
-            if (_experts.NeedsAcquire && !_held[e])
-            {
-                // Uploads read from the arena in windows: the next misses are read together (merged, in flight).
-                FlushUploads();
-                ReleaseExperts();
-                AcquireMisses(distinct, di, UploadWindow, scan);
-            }
-            ExpertWeights w = _experts.Get(e);
-            _upDst[queued] = cache.SlotRange(slot);
-            _upW[queued] = w;
-            _upE[queued++] = e;
-            _m.Stats.UploadedBytes += w.Bytes;
-            _slotOf[e] = slot;
-            _onCpu[e] = false;
-            _passOf[e] = _pass;
-            inPass++;
-            if (queued == (passes ? _upE.Length : 1))
-            {
-                FlushUploads();
-            }
-            if (passes && group > 0 && ++pending >= group)
-            {
-                // The GEMMs of the experts uploaded so far run while the CPU copies the next ones.
-                FlushUploads();
-                FlushPass(pages);
-                pending = 0;
-            }
+            UploadAssigned(pages, passes, copyQueue);
         }
-        FlushUploads();
+        catch
+        {
+            for (int i = _uploaded; i < _assigned; i++)
+            {
+                _m.InvalidateSlot(Layer, _upE[i]); // the slot holds no valid copy of the expert
+            }
+            throw;
+        }
         if (policy == ExpertMissPolicy.Upload)
         {
             ReleaseExperts(); // the uploads copied them into staging already
@@ -175,6 +164,52 @@ internal sealed unsafe partial class GpuMoeBody
             _b.Device.Wait(_b.Submit("moe norm"));
         }
         return cpu;
+    }
+
+    // The misses that have a slot but no copy yet: _uploaded .. _assigned-1 of _upE, _upDst and _upW. _pending: the
+    // experts of the current pass whose GEMMs are not recorded.
+    private int _assigned, _uploaded, _pending;
+    private ExpertPages _uploadPages;
+    private bool _uploadPasses;
+    private Action<int>? _onUploaded;
+
+    /// <summary>_passOf of an expert whose copy is not recorded: no pass may read its slot.</summary>
+    private const int NotUploaded = -1;
+
+    /// <summary>Uploads the misses that were assigned a slot, in order. With <paramref name="passes"/> they go in one
+    /// stream, and the GEMMs of every <see cref="GpuMoeOptions.PrefillPassExperts"/> experts are recorded and submitted
+    /// as soon as their copies are, so the GPU computes while the CPU copies the next ones.</summary>
+    private void UploadAssigned(ExpertPages pages, bool passes, bool copyQueue)
+    {
+        if (_assigned == 0)
+        {
+            return;
+        }
+        (_uploadPages, _uploadPasses) = (pages, passes);
+        if (passes)
+        {
+            _m.Uploader!.UploadLayer(_upDst, _upW, _assigned, copyQueue, _onUploaded ??= OnUploaded);
+        }
+        else
+        {
+            _m.Uploader!.Upload(_upDst, _upW, _assigned);
+            OnUploaded(0); // one at a time
+        }
+        _assigned = _uploaded = 0;
+    }
+
+    /// <summary>The copy of assigned miss <paramref name="i"/> is recorded: it joins the current pass.</summary>
+    private void OnUploaded(int i)
+    {
+        _uploaded = i + 1;
+        _passOf[_upE[i]] = _pass;
+        _m.Stats.UploadedBytes += _upW[i].Bytes;
+        int group = _m.Options.PrefillPassExperts;
+        if (_uploadPasses && group > 0 && ++_pending >= group)
+        {
+            FlushPass(_uploadPages);
+            _pending = 0;
+        }
     }
 
     /// <summary>Acquires up to <paramref name="max"/> misses (slot -1) of <paramref name="distinct"/> from index
