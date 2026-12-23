@@ -114,6 +114,7 @@ internal static class CtxBenchCommand
                 // The plan's prefill estimate of the segment (from where it started) and of the whole prompt from 0.
                 // The load preloads no hot experts here, so the first segment starts with the expert cache empty.
                 int seg = s.PromptTokens - s.ReusedTokens;
+                PrefillTerms? estTerms = engine.Placement?.Prefill?.Terms(seg, point - seg, cold: point == seg);
                 double? estPrefill = engine.Placement?.EstimatedPrefillTokensPerSecond(seg, point - seg, cold: point == seg);
                 double? estPrefillAll = engine.Placement?.EstimatedPrefillTokensPerSecond(point, 0, cold: true);
                 string hits = s.DecodeExperts is { } e && e.Hits + e.Misses > 0
@@ -142,7 +143,8 @@ internal static class CtxBenchCommand
                         // The segment's expert uploads (with the hits, what the prefill estimate's upload term prices).
                         ["prefillExpertHitRate"] = s.PrefillExperts is { } px && px.Hits + px.Misses > 0 ? px.HitRate : null,
                         ["prefillUploadedBytes"] = s.PrefillExperts?.UploadedBytes,
-                        ["estimatedPrefillUploadSeconds"] = engine.Placement?.Prefill?.Terms(seg, point - seg, cold: point == seg).Uploads,
+                        ["estimatedPrefillUploadSeconds"] = estTerms?.Uploads,
+                        ["estimatedPrefillUploadedBytes"] = estTerms?.UploadedBytes,
                     });
                 }
                 else

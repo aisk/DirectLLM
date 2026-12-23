@@ -184,4 +184,28 @@ public class AgentContextTests
         // About Qwen3-8B on the RX 6800 at 2K: 13.9 GFLOP a token at 8.9 TFLOP/s, 600-700 tok/s.
         Assert.InRange(early, 300, 1500);
     }
+
+    /// <summary>The estimate's upload bytes are every copy: their time where nothing hides them, and the same bytes on
+    /// the copy queue, whose upload time is shorter.</summary>
+    [Fact]
+    public void ThePrefillEstimateCountsTheUploadedBytes()
+    {
+        ModelInventory inv = Moe30B();
+        PrefillTerms Terms(bool copyQueue)
+        {
+            PlacementPlan p = Plan(inv, M(15.2), Opts with
+            {
+                ContextSize = 16384,
+                Debug = Opts.Debug with { ExpertCopyQueue = copyQueue },
+            });
+            Assert.Equal(ExpertMode.Cache, p.ExpertMode);
+            Assert.Equal(copyQueue, p.ExpertCopyQueue);
+            return p.Prefill!.Terms(2000, 4000);
+        }
+        PrefillTerms inLine = Terms(false), beside = Terms(true);
+        Assert.True(inLine.UploadedBytes > 0);
+        Assert.Equal(1, inLine.Uploads * Measured.UploadBandwidth / inLine.UploadedBytes, 6);
+        Assert.Equal(inLine.UploadedBytes, beside.UploadedBytes);
+        Assert.True(beside.Uploads < inLine.Uploads);
+    }
 }

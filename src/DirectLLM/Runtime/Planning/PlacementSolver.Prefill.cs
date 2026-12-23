@@ -216,7 +216,7 @@ internal static partial class PlacementSolver
             {
                 int group = Math.Min(superBatch, position + tokens - g);
                 // Uploads: once per layer and group, of the distinct experts the group's tokens pick.
-                double uploads = 0;
+                double uploads = 0, uploadedBytes = 0;
                 if (streaming)
                 {
                     // Every batch: the distinct experts it picks less what the layer's slots kept (nothing when cold),
@@ -229,6 +229,7 @@ internal static partial class PlacementSolver
                         if (inv.ExpertBytes[i] > 0)
                         {
                             uploads += missed * inv.ExpertBytes[i] / m.UploadBandwidth + restarts * k.StreamPassSeconds;
+                            uploadedBytes += missed * inv.ExpertBytes[i];
                         }
                     }
                 }
@@ -242,6 +243,7 @@ internal static partial class PlacementSolver
                         if (inv.ExpertBytes[i] > 0 && gpuExperts && mode != ExpertMode.Resident)
                         {
                             uploads += touched * share * inv.ExpertBytes[i] / m.UploadBandwidth;
+                            uploadedBytes += touched * share * inv.ExpertBytes[i];
                         }
                     }
                 }
@@ -284,7 +286,7 @@ internal static partial class PlacementSolver
                 }
                 // On the copy queue the uploads run beside the GPU's kernels, hidden up to a share of the GEMM time.
                 double overlap = !p.ExpertCopyQueue || streaming ? 0 : ahead ? k.RouteAheadOverlap : k.CopyQueueOverlap;
-                t += gpu + new PrefillTerms(0, 0, Math.Max(0, uploads - overlap * gpu.Gemm), 0);
+                t += gpu + new PrefillTerms(0, 0, Math.Max(0, uploads - overlap * gpu.Gemm), 0, uploadedBytes);
             }
             return t;
         }
@@ -318,8 +320,10 @@ internal static partial class PlacementSolver
 
 /// <summary>Seconds of a prefill by the term that costs them: the GPU's matmuls (and recurrent state updates), its
 /// attention, the routed experts' uploads, and the CPU's share (CPU layers, the prefill stream, CPU experts, an MTP
-/// head on the CPU).</summary>
-internal readonly record struct PrefillTerms(double Gemm, double Attention, double Uploads, double Cpu)
+/// head on the CPU). <paramref name="Uploads"/> is what the uploads add to the GPU's kernels;
+/// <paramref name="UploadedBytes"/> is all they copy, hidden behind the kernels or not, and not a time.</summary>
+internal readonly record struct PrefillTerms(double Gemm, double Attention, double Uploads, double Cpu,
+    double UploadedBytes = 0)
 {
     public double Total => Gemm + Attention + Uploads + Cpu;
 
@@ -331,7 +335,8 @@ internal readonly record struct PrefillTerms(double Gemm, double Attention, doub
         : "CPU";
 
     public static PrefillTerms operator +(PrefillTerms a, PrefillTerms b) =>
-        new(a.Gemm + b.Gemm, a.Attention + b.Attention, a.Uploads + b.Uploads, a.Cpu + b.Cpu);
+        new(a.Gemm + b.Gemm, a.Attention + b.Attention, a.Uploads + b.Uploads, a.Cpu + b.Cpu,
+            a.UploadedBytes + b.UploadedBytes);
 }
 
 /// <summary>The fitted constants of the prefill estimate (<see cref="PlacementSolver.PrefillOf"/>). <see cref="Fitted"/>
