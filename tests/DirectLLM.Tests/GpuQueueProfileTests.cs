@@ -100,7 +100,7 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
         var kernels = new GpuKernels(gpu);
         const int n = 4096;
         int m = gpu.Caps.Software ? 8 : 512;
-        using GpuBuffer w = gpu.CreateBuffer((ulong)n * n * 4, GpuBufferKind.Device, "w");
+        using GpuBuffer w = gpu.CreateBuffer((ulong)n * n * 4 + 4, GpuBufferKind.Device, "w"); // tail padding of weights
         using GpuBuffer x = gpu.CreateBuffer((ulong)m * n * 4, GpuBufferKind.Device, "x");
         using GpuBuffer y = gpu.CreateBuffer((ulong)m * n * 4, GpuBufferKind.Device, "y");
         using GpuBuffer back = gpu.CreateBuffer(w.Size, GpuBufferKind.Readback, "back");
