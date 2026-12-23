@@ -49,10 +49,11 @@ internal sealed unsafe partial class GpuDevice
         }
         Frame frame = _frames[_frameIndex];
         int queries = _nextQuery;
+        ulong waited;
         try
         {
             // The open list may read what the copy queue writes: submit its copies, and the list waits for them.
-            JoinCopies();
+            waited = JoinCopies();
         }
         catch (Exception)
         {
@@ -61,13 +62,14 @@ internal sealed unsafe partial class GpuDevice
         }
         try
         {
+            _queueProfiler?.Compute.Close(_list, _openStamp);
             if (queries > 0)
             {
                 _list.ResolveQueryData(_queryHeap, QueryType.Timestamp, (uint)frame.QueryBase, (uint)queries,
                     _queryReadback.Resource, (ulong)frame.QueryBase * 8);
             }
             _list.Close();
-            _queue.ExecuteCommandList(_list);
+            Execute(_list, what, ref _openStamp, waited);
             _queue.Signal(_fence, _lastSubmitted + 1).CheckError();
         }
         catch (SharpGenException exception)
@@ -131,6 +133,7 @@ internal sealed unsafe partial class GpuDevice
         }
         next.Allocator.Reset();
         _list.Reset(next.Allocator);
+        _queueProfiler?.Compute.Open(_list, ref _openStamp);
         next.Regions.Clear();
         DrainDebugMessages();
         ReleaseCompleted();
@@ -180,6 +183,7 @@ internal sealed unsafe partial class GpuDevice
         {
             frame.Allocator.Reset();
             _list.Reset(frame.Allocator);
+            _queueProfiler?.Compute.Open(_list, ref _openStamp);
         }
         catch (SharpGenException)
         {
@@ -286,7 +290,9 @@ internal sealed unsafe partial class GpuDevice
     {
         try
         {
-            return _fence.CompletedValue;
+            ulong completed = _fence.CompletedValue;
+            _queueProfiler?.Compute.Seen(completed);
+            return completed;
         }
         catch (SharpGenException)
         {

@@ -67,6 +67,7 @@ public class DebugKeysTests
         Assert.True(t.Kmt);
         Assert.Equal(ProfileMode.Off, DebugKeys.Apply(["profile=off"]).Profile);
         Assert.Equal(ProfileMode.All, DebugKeys.Apply(["profile=all"]).Profile);
+        Assert.Equal(ProfileMode.Queue, DebugKeys.Apply(["profile=queue"]).Profile);
     }
 
     [Theory]

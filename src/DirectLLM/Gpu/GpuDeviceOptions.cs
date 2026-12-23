@@ -26,6 +26,10 @@ internal sealed record GpuDeviceOptions
     /// <summary>Timestamp queries available per submission (two per region).</summary>
     public int TimestampCapacity { get; init; } = 1024;
 
+    /// <summary>Stamp both ends of every command list (<see cref="GpuDevice.QueueProfiler"/>, debug key
+    /// profile=queue). Off: no such query exists.</summary>
+    public bool QueueTimestamps { get; init; }
+
     /// <summary>Command allocators rotated across submissions: at most this many
     /// submissions are in flight before <see cref="GpuDevice.Submit"/> waits. MoE decode with the expert cache
     /// submits twice per layer (route, experts); with 3 frames the expert submit of a layer waited for the previous

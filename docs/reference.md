@@ -336,7 +336,7 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `calibration` | auto / off / quick / full | auto | first-use calibration before a load of dllm run, serve and plan and the app: auto measures the cost model, checks the safe and prior kernel candidates against CPU references and times the others within calibration-budget (what does not fit continues at the next load); quick stops after the checks; full times every selector without a budget; off measures nothing (cached results are still used) |
 | `calibration-budget` | seconds | 10 | wall clock the calibration's timed kernel comparisons may take per load (0: none, the priors stay until a load with budget or dllm calibrate) |
 | `dml-gemm-outputs` | on / off | on | where the dml-gemm or dml-gemm-q4 kernel path chose DirectML: also the output projections (attn_output, ffn_down, ssm_out), whose large activations may overflow DirectML's fp16 GEMM on some models; off keeps them on the own GEMM (and their Q4_0 weights widened to Q8_0) |
-| `profile` | off / cpu / all | off | dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU) |
+| `profile` | off / cpu / queue / all | off | dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU); queue adds how long the GPU's compute queue was busy and idle, and which submission or copy it waited for, without serializing the GPU |
 | `trace` | on / off | off | dllm run: print the hidden-state checksums of every block |
 | `kv-sim` | off / k / v / kv / k-rot / v-rot / kv-rot | off | simulate an int8 KV cache on the GPU: the K and/or V rows a step writes are replaced by what int8 with one fp16 scale per row and KV head gives back, -rot after a Walsh-Hadamard rotation (K over the head, V over blocks of 64); to measure its quality against fp16 (dllm dev kvq) |
 | `show-top` | N | 0 | dllm run -p: print the top N candidates after the prompt |
@@ -348,6 +348,16 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `prefix-disk-write` | T1+T2+T3+T4+T5 | all | the disk tier's write triggers, joined by +: T1 a system prompt, T2 a prefix seen twice, T3 a parked conversation that was restored, T4 one evicted from RAM, T5 the conversations at unload |
 | `ram-reserve` | size | 2G | RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with 4 GiB more free |
 | `kmt` | on / off | on | read D3DKMTQueryStatistics (undocumented; used only after its layout check passes) |
+
+### Reading `profile=queue`
+`--debug profile=queue` stamps both ends of every command list and prints, after the CPU sections, where the compute queue's time went between the start of the prompt and the first token, then for the decode (`GpuQueueProfiler`, `QueueTimeline`). It adds no barriers. `dllm run` reports it for `-p` prompts.
+
+- `gpu.busy`: a list was running. `gpu.busy-or-held`: a list was submitted but its begin stamp says nothing, so it ran or waited to start; the idle time is then a lower bound.
+- `gpu.idle.<label>`: nothing was submitted until a submission of that label came. "at least ... by the fence alone" is a lower bound of the same time that needs no GPU clock.
+- `gpu.idle.copy-join`: a submitted list waited for the copy queue. `gpu.idle.sched`: it had not started, with nothing to wait for. `gpu.idle.(window end)`: nothing more was submitted.
+- `gpu.unattributed.<reason>`: not known. The lines add up to the window by construction, so their sum is no check; "idle in all, at least / at most" is the range to use.
+
+The clocks check themselves: an end stamp before its submit, before the end of the list before it, or after its fence was seen completed contradicts the CPU's view. When these add up to over 1% of the window, the GPU clock drifts by over 1 ms a second or over 5% of the window is unattributed, the report says NOT TRUSTED and prints only the counts and the fence's lower bounds.
 
 ## Environment variables
 

@@ -294,6 +294,12 @@ internal sealed unsafe partial class GpuDevice : IDisposable
             _queryHeap = _device.CreateQueryHeap<ID3D12QueryHeap>(new QueryHeapDescription(
                 QueryHeapType.Timestamp, (uint)(_queryCapacity * frames)));
             _queryReadback = CreateBuffer((ulong)(_queryCapacity * frames) * 8, GpuBufferKind.Readback, "timestamps");
+            if (options.QueueTimestamps)
+            {
+                _queueProfiler = new GpuQueueProfiler(this,
+                    CreateStamps(_queue, QueryHeapType.Timestamp, frames + _transfers.Length, "queue-timestamps"));
+                _queueProfiler.Compute.Open(_list, ref _openStamp);
+            }
 
             CreateDml(options, out _dml, out _dmlRecorder, out _dmlHeap, out _dmlHeaps,
                 out _descriptorIncrement);
@@ -456,6 +462,7 @@ internal sealed unsafe partial class GpuDevice : IDisposable
         DisposeCopyQueue();
         DisposeDml();
         _queryHeap?.Dispose();
+        _queueProfiler?.Dispose();
         _rootSignature?.Dispose();
         _fence?.Dispose();
         _list?.Dispose();

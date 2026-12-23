@@ -107,8 +107,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { CalibrationBudget = Seconds(v) } },
         new("dml-gemm-outputs", "on / off", "on", "where the dml-gemm or dml-gemm-q4 kernel path chose DirectML: also the output projections (attn_output, ffn_down, ssm_out), whose large activations may overflow DirectML's fp16 GEMM on some models; off keeps them on the own GEMM (and their Q4_0 weights widened to Q8_0)")
             { Apply = (t, v) => t with { DmlGemmOutputs = Bool(v) }, IsFlag = true },
-        new("profile", "off / cpu / all", "off", "dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU)")
-            { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("all", ProfileMode.All)) }, IsFlag = true },
+        new("profile", "off / cpu / queue / all", "off", "dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU); queue adds how long the GPU's compute queue was busy and idle, and which submission or copy it waited for, without serializing the GPU")
+            { Apply = (t, v) => t with { Profile = Flag(v) is { } on ? (on ? ProfileMode.All : ProfileMode.Off) : Choice(v, ("cpu", ProfileMode.Cpu), ("queue", ProfileMode.Queue), ("all", ProfileMode.All)) }, IsFlag = true },
         new("trace", "on / off", "off", "dllm run: print the hidden-state checksums of every block")
             { Apply = (t, v) => t with { Trace = Bool(v) }, IsFlag = true },
         new("kv-sim", "off / k / v / kv / k-rot / v-rot / kv-rot", "off", "simulate an int8 KV cache on the GPU: the K and/or V rows a step writes are replaced by what int8 with one fp16 scale per row and KV head gives back, -rot after a Walsh-Hadamard rotation (K over the head, V over blocks of 64); to measure its quality against fp16 (dllm dev kvq)")

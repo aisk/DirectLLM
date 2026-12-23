@@ -162,7 +162,8 @@ internal sealed record DebugOptions
     public bool DmlGemmOutputs { get; init; } = true;
 
     /// <summary>Section timing (<see cref="CpuProfiler"/>); with <see cref="ProfileMode.All"/> also per-kernel GPU
-    /// regions, whose barriers serialize the GPU.</summary>
+    /// regions, whose barriers serialize the GPU, with <see cref="ProfileMode.Queue"/> the queue's busy and idle
+    /// time (<see cref="Gpu.GpuQueueProfiler"/>), which leaves the schedule as it is.</summary>
     public ProfileMode Profile { get; init; } = ProfileMode.Off;
 
     /// <summary>Simulated int8 KV rows on the GPU (<see cref="Gpu.GpuKernels.KvSimulation"/>; phase 0.2 of
@@ -217,6 +218,9 @@ internal enum ProfileMode
 
     /// <summary>CPU sections only.</summary>
     Cpu,
+
+    /// <summary>CPU sections, and the busy and idle time of the GPU's compute queue.</summary>
+    Queue,
 
     /// <summary>CPU sections and per-kernel GPU regions.</summary>
     All,

@@ -190,6 +190,11 @@ internal static class RunCommand
             req = ChatTurnBuilder.Build(Turn(r, messages, grammar), engine, Defaults(r, effort));
             tokens = req.PromptWithMedia;
         }
+        if (CliOptions.ToDebugOptions(r).Profile == ProfileMode.Queue)
+        {
+            // The queue's window starts with the prompt, not with the load.
+            CpuProfiler.Reset();
+        }
         if (CliOptions.ToDebugOptions(r).ShowTop is int top and > 0)
         {
             float[] logits = session.Sync(tokens, out _, ct);

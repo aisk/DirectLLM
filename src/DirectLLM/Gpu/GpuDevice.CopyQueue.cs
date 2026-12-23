@@ -43,6 +43,11 @@ internal sealed unsafe partial class GpuDevice
         // The compute-queue fence value the open copy list waits for before it runs (0: none).
         public ulong AfterCompute;
         public ulong ComputeWaited;
+
+        // With profile=queue: its stamps, the open list's query slot and the bytes it copies.
+        public GpuQueueStamps? Stamps;
+        public int OpenStamp = -1;
+        public ulong Bytes;
     }
 
     /// <summary>Records a copy on the copy queue (created on first use). It runs after the compute-queue work that
@@ -90,6 +95,8 @@ internal sealed unsafe partial class GpuDevice
         c.List.CopyBufferRegion(destination.Buffer.Resource, destination.Offset, source.Buffer.Resource,
             source.Offset, source.Length);
         c.Recorded = true;
+        c.Bytes += source.Length;
+        _queueProfiler?.Copied(source.Buffer, source.Length);
         if (detached)
         {
             c.Detached = true;
@@ -137,13 +144,15 @@ internal sealed unsafe partial class GpuDevice
         ulong value = c.LastSubmitted + 1;
         try
         {
+            c.Stamps?.Close(c.List, c.OpenStamp);
             c.List.Close();
+            ulong waited = 0;
             if (c.AfterCompute > c.ComputeWaited && c.AfterCompute > CompletedFenceValue())
             {
                 c.Queue.Wait(_fence, c.AfterCompute).CheckError();
-                c.ComputeWaited = c.AfterCompute;
+                c.ComputeWaited = waited = c.AfterCompute;
             }
-            c.Queue.ExecuteCommandList(c.List);
+            ExecuteCopies(c, value, waited);
             c.Queue.Signal(c.Fence, value).CheckError();
             c.LastSubmitted = value;
             if (c.Joined)
@@ -158,6 +167,7 @@ internal sealed unsafe partial class GpuDevice
             WaitCopyCore(c, c.AllocatorFence[c.Index]);
             c.Allocators[c.Index].Reset();
             c.List.Reset(c.Allocators[c.Index]);
+            c.Stamps?.Open(c.List, ref c.OpenStamp);
         }
         catch (Exception exception) when (exception is not DeviceRemovedException)
         {
@@ -166,6 +176,32 @@ internal sealed unsafe partial class GpuDevice
                 exception);
         }
         return value;
+    }
+
+    /// <summary>Executes the closed copy list; with the queue profiler also notes when, and what it had to wait
+    /// for.</summary>
+    private static void ExecuteCopies(CopyQueueState c, ulong value, ulong waited)
+    {
+        if (c.Stamps is not { } stamps)
+        {
+            c.Queue.ExecuteCommandList(c.List);
+            return;
+        }
+        stamps.CalibrateIfDue();
+        bool drained = CopyCompleted(c) >= c.LastSubmitted;
+        long before = Stopwatch.GetTimestamp();
+        c.Queue.ExecuteCommandList(c.List);
+        stamps.Submitted(new QueueSubmission
+        {
+            Label = "copies",
+            Fence = value,
+            Before = before,
+            After = Stopwatch.GetTimestamp(),
+            Drained = drained,
+            WaitFence = waited,
+            Bytes = c.Bytes,
+        }, ref c.OpenStamp);
+        c.Bytes = 0;
     }
 
     /// <summary>Submits the open list's detached copies (if any) to run after compute fence
@@ -251,26 +287,30 @@ internal sealed unsafe partial class GpuDevice
 
     /// <summary>Before a compute submission: submits the open copy list unless it holds detached copies (they go
     /// after this submission) and makes the compute queue wait for every joined copy submitted so far and for the
-    /// copy <see cref="RequestCopyWait"/> named.</summary>
-    private void JoinCopies()
+    /// copy <see cref="RequestCopyWait"/> named. Returns the copy-queue fence it now waits for (0: nothing left to
+    /// wait for).</summary>
+    private ulong JoinCopies()
     {
         if (_copy is not { } c)
         {
-            return;
+            return 0;
         }
         if (!c.Detached)
         {
             SubmitCopies();
         }
         ulong target = Math.Max(c.LastJoined, _copyWaitRequest);
+        ulong waited = 0;
         if (target > _copyWaited)
         {
             if (target > CopyCompleted(c))
             {
                 _queue.Wait(c.Fence, target).CheckError();
+                waited = target;
             }
             _copyWaited = target;
         }
+        return waited;
     }
 
     /// <summary>After compute submission <paramref name="value"/>: submits the detached copies recorded before it.</summary>
@@ -361,7 +401,9 @@ internal sealed unsafe partial class GpuDevice
     {
         try
         {
-            return c.Fence.CompletedValue;
+            ulong completed = c.Fence.CompletedValue;
+            c.Stamps?.Seen(completed);
+            return completed;
         }
         catch (SharpGenException)
         {
@@ -407,7 +449,7 @@ internal sealed unsafe partial class GpuDevice
         {
             allocs[i] = _device.CreateCommandAllocator(CommandListType.Copy);
         }
-        return new CopyQueueState
+        var state = new CopyQueueState
         {
             Queue = _device.CreateCommandQueue(new CommandQueueDescription(CommandListType.Copy)),
             Fence = _device.CreateFence(),
@@ -415,6 +457,9 @@ internal sealed unsafe partial class GpuDevice
             Allocators = allocs,
             AllocatorFence = new ulong[allocators],
         };
+        state.Stamps = CreateCopyStamps(state.Queue, allocators);
+        state.Stamps?.Open(state.List, ref state.OpenStamp);
+        return state;
     }
 
     private void DisposeCopyQueue()

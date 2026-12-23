@@ -39,6 +39,18 @@ internal static class SystemMemory
             haveProcess ? (ulong)c.PrivateWorkingSetSize : 0);
     }
 
+    /// <summary>Page faults of this process so far, soft ones included (0: not known). The counter wraps.</summary>
+    public static uint PageFaults()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return 0;
+        }
+        // Without the EX fields the structure is PROCESS_MEMORY_COUNTERS, which every Windows takes.
+        var c = new ProcessMemoryCounters { Size = (uint)Marshal.OffsetOf<ProcessMemoryCounters>(nameof(ProcessMemoryCounters.PrivateUsage)) };
+        return K32GetProcessMemoryInfo(GetCurrentProcess(), ref c, c.Size) ? c.PageFaultCount : 0;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MemoryStatusEx
     {

@@ -269,6 +269,11 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
                 _staging[i] = device.CreateBuffer(b * (ulong)width, GpuBufferKind.HostVisible, $"hidden-in-{i}");
             }
             _download = device.CreateBuffer(b * (ulong)width, GpuBufferKind.Readback, "hidden-out");
+            if (device.QueueProfiler is { } queue)
+            {
+                queue.ProbeBeginStamps();
+                CpuProfiler.Attach(queue);
+            }
         }
         catch
         {
@@ -726,6 +731,10 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
         if (_timingsHandler is not null)
         {
             Device.TimingsCompleted -= _timingsHandler;
+        }
+        if (Device.QueueProfiler is { } queue)
+        {
+            CpuProfiler.Detach(queue);
         }
         if (!Device.IsLost)
         {

@@ -12,6 +12,7 @@ internal sealed unsafe partial class GpuDevice
         public required ID3D12CommandAllocator Allocator;
         public required ID3D12GraphicsCommandList List;
         public ulong Fence;
+        public int Stamp = -1;
         public GpuBuffer? Upload;
         public GpuBuffer? Download;
     }
@@ -35,6 +36,7 @@ internal sealed unsafe partial class GpuDevice
         WaitCore(slot.Fence, _waitTimeout, what);
         slot.Allocator.Reset();
         slot.List.Reset(slot.Allocator);
+        _queueProfiler?.Compute.Open(slot.List, ref slot.Stamp);
         return slot;
     }
 
@@ -42,9 +44,10 @@ internal sealed unsafe partial class GpuDevice
     {
         try
         {
+            _queueProfiler?.Compute.Close(slot.List, slot.Stamp);
             slot.List.Close();
-            JoinCopies();
-            _queue.ExecuteCommandList(slot.List);
+            ulong waited = JoinCopies();
+            Execute(slot.List, what, ref slot.Stamp, waited);
             _queue.Signal(_fence, _lastSubmitted + 1).CheckError();
         }
         catch (SharpGenException exception)

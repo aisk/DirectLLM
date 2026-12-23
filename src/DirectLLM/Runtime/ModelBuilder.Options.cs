@@ -160,6 +160,7 @@ internal static partial class ModelBuilder
                 ShaderCacheDirectory = ShaderCacheDirectory,
                 FramesInFlight = Debug.GpuFrames,
                 FrameSpinMicroseconds = Debug.GpuFrameSpinMicroseconds,
+                QueueTimestamps = CpuProfiler.Enabled && Debug.Profile == ProfileMode.Queue,
                 EnableDirectML = MayUseDmlAttention || gemm,
                 DirectMLOptional = true,
                 DmlDescriptorCapacity = AttentionDescriptors(config),

@@ -84,6 +84,9 @@ internal sealed record DeviceCaps
     /// <summary>The CPU can write VRAM directly through a GPU upload heap (resizable BAR, Options16).</summary>
     public bool GpuUploadHeap { get; init; }
 
+    /// <summary>Copy queues have timestamp queries (Options3.CopyQueueTimestampQueriesSupported).</summary>
+    public bool CopyQueueTimestamps { get; init; }
+
     /// <summary>D3D12_WAVE_MMA_TIER (Options9; 0 = not supported). Preview drivers only so far.</summary>
     public int WaveMmaTier { get; init; }
 
@@ -209,6 +212,7 @@ internal sealed record DeviceCaps
     {
         var options = new FeatureDataD3D12Options();
         var options1 = new FeatureDataD3D12Options1();
+        var options3 = new FeatureDataD3D12Options3();
         var options4 = new FeatureDataD3D12Options4();
         var options9 = new FeatureDataD3D12Options9();
         var options16 = new FeatureDataD3D12Options16();
@@ -226,6 +230,7 @@ internal sealed record DeviceCaps
         }
         Query(Feature.Options, ref options);
         Query(Feature.Options1, ref options1);
+        Query(Feature.Options3, ref options3);
         Query(Feature.Options4, ref options4);
         Query(Feature.Options9, ref options9);
         Query(Feature.Options16, ref options16);
@@ -245,6 +250,7 @@ internal sealed record DeviceCaps
             Int64ShaderOps = options1.Int64ShaderOps,
             Native16BitShaderOps = options4.Native16BitShaderOpsSupported,
             WaveMmaTier = (int)options9.WaveMMATier,
+            CopyQueueTimestamps = options3.CopyQueueTimestampQueriesSupported,
             GpuUploadHeap = options16.GPUUploadHeapSupported,
             ResourceHeapTier = (int)options.ResourceHeapTier,
             TiledResourcesTier = (int)options.TiledResourcesTier,
