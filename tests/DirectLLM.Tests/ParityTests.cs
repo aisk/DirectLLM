@@ -112,12 +112,15 @@ public class ParityTests(ITestOutputHelper output)
     private ParityReport Run(string model, int ctx, int chunks) => Run(output, model, ctx, chunks);
 
     /// <summary>Thresholds sit well above the spread llama.cpp shows against itself with flash attention on vs off
-    /// (0.6B: mean KL 2e-3, median 3e-4, top-1 99.6%).</summary>
+    /// (0.6B: mean KL 2e-3, median 3e-4, top-1 99.6%). The CPU path's true top-1 rate is about 97.8% (6120 positions
+    /// of another text), and the last bit of one activation function flips near-ties: over 254 positions that alone
+    /// moved it between 97.6% and 99.2%. Hence all 7 chunks of the corpus (889 positions, standard deviation 0.5%) and
+    /// a bound three standard deviations below the rate; the KL bounds are the tight ones.</summary>
     [SkippableFact]
     public void Qwen3_06B_TeacherForcedLogits()
     {
-        ParityReport r = Run(TestModels.Qwen3_06B, 256, 2);
-        new ParityBounds(MinTop1: 0.98, MaxMeanKl: 5e-3, MaxMedianKl: 1e-3).Check(r);
+        ParityReport r = Run(TestModels.Qwen3_06B, 256, 7);
+        new ParityBounds(MinTop1: 0.963, MaxMeanKl: 5e-3, MaxMedianKl: 1e-3).Check(r);
     }
 }
 

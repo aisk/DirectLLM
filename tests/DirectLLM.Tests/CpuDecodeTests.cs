@@ -63,6 +63,79 @@ public unsafe class CpuDecodeTests
         Assert.Equal(separate, fused);
     }
 
+    /// <summary>The vectorized SiLU times up against double, from deep in the negative tail to large gates, and the
+    /// scalar tail of a length that is no multiple of 8.</summary>
+    [Fact]
+    public void SiluMulMatchesDouble()
+    {
+        const int n = 40_003;
+        float[] gate = Enumerable.Range(0, n).Select(i => (i - n / 2) * 0.01f).ToArray(), got = (float[])gate.Clone();
+        float[] up = QuantRandom.Floats(n, new Random(1));
+        fixed (float* g = got, u = up)
+        {
+            CpuOps.SiluMul(g, u, n);
+        }
+        for (int i = 0; i < n; i++)
+        {
+            double want = gate[i] / (1 + Math.Exp(-(double)gate[i])) * up[i];
+            // Past exp's range in fp32 (gates under -88) the result is a zero, as with MathF.Exp.
+            Assert.True(Math.Abs(got[i] - want) <= 4e-7 * Math.Abs(want) + 1e-35, $"silu({gate[i]}) * {up[i]}: {got[i]} vs {want}");
+        }
+    }
+
+    /// <summary>NaN, infinities and gates past exp's range give what the fp32 formula gives, in the vector part and in
+    /// the tail, and leave their neighbours alone.</summary>
+    [Fact]
+    public void SiluMulKeepsNonFiniteValues()
+    {
+        float[] special = [float.NaN, float.PositiveInfinity, float.NegativeInfinity, 1000f, -1000f, 0f, -0f];
+        const int n = 15; // one vector and a tail of 7
+        for (int at = 0; at < n; at++)
+        {
+            foreach (float s in special)
+            {
+                foreach (bool inGate in new[] { true, false })
+                {
+                    float[] gate = Enumerable.Repeat(1.5f, n).ToArray(), up = Enumerable.Repeat(-2f, n).ToArray();
+                    (inGate ? gate : up)[at] = s;
+                    float[] got = (float[])gate.Clone();
+                    fixed (float* g = got, u = up)
+                    {
+                        CpuOps.SiluMul(g, u, n);
+                    }
+                    for (int i = 0; i < n; i++)
+                    {
+                        float want = gate[i] / (1f + MathF.Exp(-gate[i])) * up[i];
+                        Assert.True(float.IsFinite(want) ? MathF.Abs(got[i] - want) <= 1e-6f * MathF.Abs(want) : got[i].Equals(want),
+                            $"{(inGate ? "gate" : "up")}[{at}] = {s}, value {i}: {got[i]} vs {want}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Prefill calls it for a block of rows and decode for one row: the same bits, for every row length
+    /// modulo 8.</summary>
+    [Fact]
+    public void SiluMulDoesNotDependOnTheSplit()
+    {
+        const int rows = 9;
+        for (int nFf = 1001; nFf <= 1008; nFf++)
+        {
+            float[] block = QuantRandom.Floats(rows * nFf, new Random(nFf)).Select(v => v * 8).ToArray();
+            float[] single = (float[])block.Clone(), up = QuantRandom.Floats(rows * nFf, new Random(1));
+            fixed (float* b = block, s = single, u = up)
+            {
+                CpuOps.SiluMul(b, u, rows * nFf);
+                for (int r = 0; r < rows; r++)
+                {
+                    CpuOps.SiluMul(s + r * nFf, u + r * nFf, nFf);
+                }
+            }
+            Assert.True(block.AsSpan().SequenceEqual(single), $"row length {nFf}");
+        }
+    }
+
     /// <summary><see cref="CpuAttention.ScratchFloats"/> covers the grouped decode path on a full cache: a guard
     /// behind the scratch stays intact (Qwen3.5's gated attention sized it as threads x capacity, too small for a
     /// head-dim-128 hybrid model with grouped heads).</summary>

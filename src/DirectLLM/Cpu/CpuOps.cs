@@ -119,16 +119,31 @@ internal static unsafe class CpuOps
         }
     }
 
-    /// <summary>gate = silu(gate) * up.</summary>
+    /// <summary>gate = silu(gate) * up. The last n % 8 values go through the vector code too (the scalar exponential
+    /// can differ in the last bit), so a value's bits do not depend on where the caller splits the rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void SiluMul(float* gate, float* up, int n)
     {
-        for (int i = 0; i < n; i++)
+        int i = 0;
+        for (; i + 8 <= n; i += 8)
         {
-            float g = gate[i];
-            gate[i] = g / (1.0f + MathF.Exp(-g)) * up[i];
+            SiluMul(Vector256.Load(gate + i), Vector256.Load(up + i)).Store(gate + i);
+        }
+        if (i < n)
+        {
+            float* g = stackalloc float[8], u = stackalloc float[8];
+            new Span<float>(g, 8).Clear();
+            new Span<float>(u, 8).Clear();
+            new ReadOnlySpan<float>(gate + i, n - i).CopyTo(new Span<float>(g, 8));
+            new ReadOnlySpan<float>(up + i, n - i).CopyTo(new Span<float>(u, 8));
+            SiluMul(Vector256.Load(g), Vector256.Load(u)).Store(g);
+            new ReadOnlySpan<float>(g, n - i).CopyTo(new Span<float>(gate + i, n - i));
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<float> SiluMul(Vector256<float> gate, Vector256<float> up) =>
+        gate / (Vector256<float>.One + Vector256.Exp(-gate)) * up;
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Add(float* dst, float* src, long n) =>
