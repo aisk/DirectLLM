@@ -401,6 +401,23 @@ End to end on Qwen4-35B-A3B decode (`bench.ps1`, 5 runs each, 256 tokens): wave6
 
 **Would change it.** A driver or DirectML update measures everything again; an RX 6800 result that picks another candidate there would first need an end-to-end A/B. The `bench.ps1` A/B against the engine before the selectors showed no change on Qwen3-8B (prefill 1032 / 1059 tok/s, decode 78.0 / 78.0), Qwen3-30B-A3B (304 / 307, 66.5 / 66.4) or Qwen4-35B-A3B (260 / 258, 42.1 / 42.3), with the same greedy output.
 
+### A prompt batch against decode steps on Qwen4-35B
+
+`lanes8` first failed two session tests that compared one position of a fresh prompt batch with a session continued after decode or verify steps (limit: KL 0.05; measured 0.057 and 0.477). There was no fault, and `lanes4` had passed by the luck of the position (2026-12-23):
+
+- `gdn_recurrent.hlsl` gives the same bits for a batch and for its tokens in any parts, with 1, 2, 4 and 8 lanes (`RecurrentDoesNotDependOnTheBatchSplit`). Verify steps of 2 rows gave the logits of single steps bit for bit, and a session continued after a cancel or a rollback those of a session that decoded only the kept tokens.
+- The gap is the int8 prefill GEMMs' quantized activations. A difference in the last bits, such as another lane count's, flips some rounding steps, and the following layers amplify them. With `gemm-*:fp32` the same positions agree to a median KL under 1e-8, prompt batch against decode as well as `lanes4` against `lanes8`.
+- An out-of-place token makes a position sensitive (the cancel test appends " and" to a reply). 24 chat prompts at 4 reply lengths, prompt batch against decode, KL median / mean / share over 0.05:
+
+| Position | lanes4 | lanes8 | lanes2 |
+|---|---|---|---|
+| in the reply | 1.0e-4 / 2.1e-2 / 7% | 9.7e-5 / 2.3e-2 / 8% | 1.7e-4 / 1.8e-2 / 10% |
+| after an added " and" | 8.3e-2 / 0.137 / 69% | 9.1e-2 / 0.172 / 60% | 8.0e-2 / 0.140 / 72% |
+
+The larger mean of `lanes8` after " and" came back on 48 other prompts (0.194 against 0.154; the difference is 0.040 with a standard error of 0.023; 0.035 and 0.018 on the first 24), from a few large values: the medians and the shares over 0.05 stayed about equal. Together that is about 0.037 ± 0.014, 2.6 standard errors. A larger sample therefore compared int8 prefills with fp32 ones, 100 contexts of 128 tokens, the last 64 scored. Mean KL with " and" at every 8th token: `lanes4` 6.17e-2, `lanes8` 6.07e-2 (difference -0.8 standard errors); plain text: 3.83e-2 and 3.96e-2 (+1.6). `lanes8` is not measurably less accurate there. But that sample compares int8 with fp32, not a prompt batch with decode steps, which is too slow at that size: a slightly heavier tail between those two paths with `lanes8` is not ruled out ([roadmap](roadmap.md#directml-and-other-hardware)).
+
+The tests now compare a continued session bit for bit with a replay of the same tokens. A stale state in a single layer fails them; it moves the logits by a KL of only 5.4e-2, less than rounding can.
+
 ## Matvec shapes and wave pins as candidates for other GPUs
 **Decision (2026-12-23).** The dense matvecs and the attention kernels have candidates for hardware unlike RDNA2 (`matvec-shape`, `matvec-wave`, `attn-wave`; [design.md](design.md#kernel-paths)). The defaults and priors are the choices of before on every device. A candidate is timed only on the vendors with a reason below; `kernel=` forces it wherever the device can run it.
 

@@ -74,6 +74,48 @@ public abstract unsafe class Qwen35KernelChecks(DeviceFixture fixture, ITestOutp
             kernels.GdnRecurrent(conv, gb, state, o, n, hk, hv, d, channels), $"recurrent lanes {lanes}");
     }
 
+    /// <summary>A batch leaves bit for bit the state and the outputs of its tokens run one by one or in parts (the
+    /// kernel is token by token), so a session that continues from decode or verify steps sees the recurrence of a
+    /// fresh prefill.</summary>
+    [SkippableTheory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    [InlineData(8)]
+    public void RecurrentDoesNotDependOnTheBatchSplit(int lanes)
+    {
+        const int n = 67, hk = 2, hv = 4, d = 128, channels = (2 * hk + hv) * d;
+        GpuDevice gpu = fixture.Require();
+        var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps) with { GdnLanes = lanes });
+        var rng = new Random(lanes);
+        float[] initial = QuantRandom.Floats(hv * d * d, rng);
+        (float[] conv, float[] gb) = DeltaInputs(n, hk, hv, d, rng);
+        using GpuBuffer cb = Buffer<float>(gpu, conv, "conv");
+        using GpuBuffer gbb = Buffer<float>(gpu, gb, "gb");
+        (float[] O, float[] State) Run(int part)
+        {
+            using GpuBuffer sb = Buffer<float>(gpu, initial, "state");
+            using GpuBuffer ob = gpu.CreateBuffer(n * hv * d * 4, GpuBufferKind.Device, "o");
+            for (int t = 0; t < n; t += part)
+            {
+                int rows = Math.Min(part, n - t);
+                GpuBufferRange Part(GpuBuffer b, int stride, int offset, int count) =>
+                    ((GpuBufferRange)b).Slice((ulong)(t * stride) * 4, (ulong)(offset + count * stride) * 4);
+                // beta stays n * hv floats after the first token's g.
+                kernels.GdnRecurrent(Part(cb, channels, 0, rows), Part(gbb, hv, n * hv, rows), sb,
+                    Part(ob, hv * d, 0, rows), rows, hk, hv, d, channels, n * hv);
+            }
+            return (Read(gpu, ob, n * hv * d), Read(gpu, sb, hv * d * d));
+        }
+        (float[] o, float[] state) = Run(n);
+        foreach (int part in new[] { 1, 2, 4, 64 })
+        {
+            (float[] po, float[] ps) = Run(part);
+            Assert.True(o.AsSpan().SequenceEqual(po), $"outputs differ in parts of {part}");
+            Assert.True(state.AsSpan().SequenceEqual(ps), $"states differ in parts of {part}");
+        }
+    }
+
     private delegate void DeltaRule(GpuBuffer conv, GpuBuffer gb, GpuBuffer state, GpuBuffer o, int n, int hk, int hv,
         int channels);
 

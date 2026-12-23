@@ -118,6 +118,30 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         }
     }
 
+    /// <summary>Bit for bit: for two sessions that evaluated the same tokens in the same kinds of batches.</summary>
+    private static void AssertSame(float[] expected, float[] actual, string what)
+    {
+        if (!expected.AsSpan().SequenceEqual(actual))
+        {
+            var d = new LogitsDiff(expected.Length);
+            d.Add(expected, actual);
+            Assert.Fail($"{what} differs: {d}");
+        }
+    }
+
+    /// <summary>Evaluates a prompt and then <paramref name="reply"/> one decode step at a time, which gives the bits of
+    /// verify steps too (<see cref="VerifyBatchMatchesDecodeSteps"/>). The reference for a session that continues after
+    /// decode: a fresh prompt batch over the reply rounds differently, and on a 35B model one position can then be a KL
+    /// of 1 away with nothing wrong (<see cref="PromptBatchMatchesDecodeSteps"/>).</summary>
+    private static void Replay(Session session, IReadOnlyList<int> prompt, IEnumerable<int> reply)
+    {
+        session.Sync(prompt, out _);
+        foreach (int token in reply)
+        {
+            session.Eval([token]);
+        }
+    }
+
     private static List<int> Repeated(Engine engine, int times) =>
         engine.Tokenizer.Encode(string.Concat(Enumerable.Repeat("The quick brown fox jumps over the lazy dog. ", times)));
 
@@ -383,8 +407,8 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
 
     /// <summary>Cancelling a generation while a decode step runs (between its layers) lets the step finish: the
     /// session keeps the prompt and every token the generation yielded, the recurrent state is not rolled back to the
-    /// prompt's checkpoint, and the next prompt that extends the reply reuses all of it with the logits of a fresh
-    /// run. With speculation (depth 1: verify steps of 2 rows) the step that is cancelled has decided tokens the
+    /// prompt's checkpoint, and the next prompt that extends the reply reuses all of it with the logits, bit for bit, of
+    /// a session that decoded exactly the yielded tokens. With speculation (depth 1: verify steps of 2 rows) the step that is cancelled has decided tokens the
     /// generation never yields, and the session drops them.</summary>
     [SkippableTheory]
     [InlineData(0)]
@@ -429,8 +453,59 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         List<int> next = [.. prompt, .. yielded, .. engine.Tokenizer.Encode(" and")];
         float[] resumed = s.Sync(next, out int reused);
         Assert.Equal(prompt.Count + yielded.Count, reused);
-        using Session fresh = engine.CreateSession();
-        AssertClose(fresh.Sync(next, out _), resumed);
+        using Session replay = engine.CreateSession();
+        Replay(replay, prompt, yielded);
+        AssertSame(replay.Sync(next, out _), resumed, "the continued reply");
+        if (Fixture.MaxKl is null)
+        {
+            using Session fresh = engine.CreateSession();
+            AssertClose(fresh.Sync(next, out _), resumed);
+        }
+    }
+
+    /// <summary>A reply evaluated in one prompt batch and in decode steps. On the models compared by KL the two round
+    /// differently (int8 GEMMs quantize a batch's activations, a matvec does not) and may route to other experts, so
+    /// single positions differ by KLs up to about 1: the median over the positions and the share of far ones are
+    /// what stays small.</summary>
+    [SkippableFact]
+    public void PromptBatchMatchesDecodeSteps()
+    {
+        Engine engine = Fixture.Require();
+        string[] questions = ["Count from one to twenty in words.", "Explain why the sky is blue.", "List five European capitals."];
+        int vocab = engine.Config.VocabSize;
+        var kls = new List<double>();
+        foreach (string question in questions)
+        {
+            using Session steps = engine.CreateSession(), batch = engine.CreateSession();
+            IReadOnlyList<int> prompt = steps.BuildChatPrompt([ChatMessage.User(question)], ReasoningEffort.Off);
+            int next = ArgMax(steps.Sync(prompt, out _));
+            batch.Sync(prompt, out _);
+            var reply = new List<int>();
+            var logits = new List<float[]>();
+            for (int i = 0; i < 16; i++)
+            {
+                reply.Add(next);
+                logits.Add(steps.Eval([next]));
+                next = ArgMax(logits[^1]);
+            }
+            float[] rows = batch.EvalAll(reply.ToArray());
+            for (int i = 0; i < reply.Count; i++)
+            {
+                var d = new LogitsDiff(vocab);
+                d.Add(rows.AsSpan(i * vocab, vocab), logits[i]);
+                kls.Add(d.MeanKl);
+                Assert.True(Fixture.MaxKl is not null || d.MaxAbs < Fixture.Tolerance,
+                    $"'{question}' step {i}: {d} (tolerance {Fixture.Tolerance})");
+            }
+        }
+        kls.Sort();
+        double median = kls[kls.Count / 2];
+        double far = kls.Count(k => k > 0.05) / (double)kls.Count;
+        Output.WriteLine($"KL over {kls.Count} positions: median {median:E2}, mean {kls.Average():E2}, max {kls[^1]:E2}, " +
+            $"{far:P0} above 0.05");
+        Assert.True(median < 1e-3, $"median KL {median:E2}");
+        // A fault in fewer than half of the positions leaves the median alone. Qwen4-35B has 7-10% above 0.05.
+        Assert.True(far <= 0.25, $"{far:P0} of the positions have a KL above 0.05");
     }
 
     /// <summary>Every prompt batch leaves a checkpoint, also a batch of one token: a prompt of 5 tokens (its first
@@ -575,8 +650,8 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
 
     /// <summary>Speculative verification in one batch (the token and its drafts as rows of one forward pass): the
     /// logits are bit-identical to the same batch without speculation (the state is kept after each row without
-    /// changing the computation), and rolling back to any row continues like a fresh evaluation of the accepted
-    /// tokens.</summary>
+    /// changing the computation), and rolling back to any row continues bit for bit like a session that decoded only
+    /// the accepted tokens.</summary>
     [SkippableFact]
     public void BatchedVerifyRollsBackToEveryRow()
     {
@@ -603,9 +678,15 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
             spec.Kv.EndSpeculation();
             int next = x0;
             float[] resumed = spec.Eval([next]);
-            using Session fresh = engine.CreateSession();
-            fresh.Sync([.. prompt, .. batch.Take(1 + keep)], out _);
-            AssertClose(fresh.Eval([next]), resumed, $"accepted {keep}");
+            using Session replay = engine.CreateSession();
+            Replay(replay, prompt, batch.Take(1 + keep));
+            AssertSame(replay.Eval([next]), resumed, $"accepted {keep}");
+            if (Fixture.MaxKl is null)
+            {
+                using Session fresh = engine.CreateSession();
+                fresh.Sync([.. prompt, .. batch.Take(1 + keep)], out _);
+                AssertClose(fresh.Eval([next]), resumed, $"accepted {keep}, fresh");
+            }
         }
     }
 
