@@ -330,6 +330,15 @@ internal sealed unsafe class ExpertUploader : IDisposable
             }
         });
         CpuProfiler.Stop("moe.upload-memcpy", tc);
+        if (device.QueueProfiler is { } profiler)
+        {
+            long copied = 0;
+            for (int i = 0; i < count; i++)
+            {
+                copied += src[i].Total;
+            }
+            profiler.Uploaded(count, copied);
+        }
         if (direct)
         {
             return;

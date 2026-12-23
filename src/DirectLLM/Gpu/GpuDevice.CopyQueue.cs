@@ -96,7 +96,6 @@ internal sealed unsafe partial class GpuDevice
             source.Offset, source.Length);
         c.Recorded = true;
         c.Bytes += source.Length;
-        _queueProfiler?.Copied(source.Buffer, source.Length);
         if (detached)
         {
             c.Detached = true;

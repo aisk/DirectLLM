@@ -261,6 +261,10 @@ internal static partial class ModelBuilder
             };
             // Read once, here: CpuProfiler.Enabled must be set before the load.
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
+            if (device.QueueProfiler is { } queue)
+            {
+                queue.TimestampError = placement.CostModel.TimestampError;
+            }
             if (_gpu.Kernels.Profile && !placement.CostModel.SingleDispatchTimestamps)
             {
                 log($"warning: single-dispatch timestamp regions read {placement.CostModel.TimestampError * 100:F0}% off on " +

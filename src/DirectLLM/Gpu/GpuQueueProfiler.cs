@@ -215,6 +215,7 @@ internal sealed class GpuQueueProfiler(GpuDevice device, GpuQueueStamps compute)
 {
     private long _from = Stopwatch.GetTimestamp();
     private long _expertBytes;
+    private long _experts;
     private uint _pageFaults = SystemMemory.PageFaults();
     private BeginEvidence _probe;
 
@@ -226,14 +227,16 @@ internal sealed class GpuQueueProfiler(GpuDevice device, GpuQueueStamps compute)
     /// <summary>The compute queue's part of the last report.</summary>
     public QueueTimeline? Last { get; private set; }
 
-    /// <summary>A copy out of <paramref name="source"/> was recorded. Counts what <see cref="ExpertUploader"/> filled
-    /// in the foreground (its ring's buffers): the bytes of <c>moe.upload-memcpy</c>.</summary>
-    public void Copied(GpuBuffer source, ulong bytes)
+    /// <summary>The adapter's calibrated error of single-dispatch timestamp regions
+    /// (<see cref="Runtime.CostModel.TimestampError"/>); null: not calibrated by a load.</summary>
+    public double? TimestampError { get; set; }
+
+    /// <summary><see cref="ExpertUploader.Upload(GpuBufferRange[], Model.ExpertWeights[], int, bool)"/> copied
+    /// <paramref name="experts"/> experts, <paramref name="bytes"/> in all, in one <c>moe.upload-memcpy</c>.</summary>
+    public void Uploaded(int experts, long bytes)
     {
-        if (source.Name.StartsWith("expert-staging-", StringComparison.Ordinal))
-        {
-            Interlocked.Add(ref _expertBytes, (long)bytes);
-        }
+        Interlocked.Add(ref _experts, experts);
+        Interlocked.Add(ref _expertBytes, bytes);
     }
 
     /// <summary>Submits a few empty lists after idle gaps, to learn whether begin stamps mark the start of a list on
@@ -256,6 +259,7 @@ internal sealed class GpuQueueProfiler(GpuDevice device, GpuQueueStamps compute)
         Compute.BeginWindow();
         Copies?.BeginWindow();
         Interlocked.Exchange(ref _expertBytes, 0);
+        Interlocked.Exchange(ref _experts, 0);
         _pageFaults = SystemMemory.PageFaults();
         _from = Stopwatch.GetTimestamp();
     }
@@ -298,14 +302,18 @@ internal sealed class GpuQueueProfiler(GpuDevice device, GpuQueueStamps compute)
         }
         Last = compute;
         compute.Describe(sb);
+        if (TimestampError is { } error)
+        {
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                $"    calibrated error of a single-dispatch timestamp region: {error * 100:F1}%"));
+        }
         copy?.DescribeCopies(sb, Copies!.Timestamps);
 
         (double memcpyMs, long calls) = CpuProfiler.Section("moe.upload-memcpy");
         long bytes = Interlocked.Read(ref _expertBytes);
         sb.AppendLine(calls == 0 ? "  expert uploads: none"
-            : bytes == 0 ? $"  expert uploads: {calls} calls, bytes not known (written in place)"
             : string.Create(CultureInfo.InvariantCulture,
-                $"  expert uploads: {calls} calls, {bytes / 1e9:F3} GB, memcpy {bytes / memcpyMs / 1e6:F1} GB/s"));
+                $"  expert uploads: {calls} calls, {Interlocked.Read(ref _experts)} experts, {bytes} bytes, memcpy {bytes / memcpyMs / 1e6:F1} GB/s"));
         sb.Append(CultureInfo.InvariantCulture, $"  page faults of the process (soft and hard): {faults}");
         return sb.ToString();
     }

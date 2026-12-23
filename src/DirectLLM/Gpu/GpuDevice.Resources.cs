@@ -483,7 +483,6 @@ internal sealed unsafe partial class GpuDevice
         Require(dst, ResourceStates.CopyDest);
         FlushBarriers();
         _list.CopyBufferRegion(destination.Resource, destinationOffset, source.Resource, sourceOffset, bytes);
-        _queueProfiler?.Copied(source, bytes);
         _recorded = true;
         CommandCount++;
     }
