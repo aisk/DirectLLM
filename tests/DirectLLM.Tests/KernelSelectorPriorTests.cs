@@ -98,6 +98,19 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Throws<FormatException>(() => KernelSelectors.Parse("nothing-*:fp32"));
     }
 
+    /// <summary>expert-tiles is timed on the GEMM path a load runs for Q4_K experts.</summary>
+    [Fact]
+    public void ExpertTilesAreTimedOnTheChosenGemmPath()
+    {
+        var s = new ExpertTilesSelector();
+        Assert.Equal(["gemm-q4k"], s.DependsOn);
+        KernelPaths small = s.Apply(KernelPaths.Defaults(Rx6800), Rx6800, "mixed-small");
+        Assert.Equal(small, ExpertTilesSelector.MeasuredPaths(small, Rx6800, null));
+        Assert.Equal(small, ExpertTilesSelector.MeasuredPaths(small, Rx6800, _ => "int8"));
+        Assert.Equal(small with { Int8Classes = Int8GemmClass.All & ~Int8GemmClass.KQuant },
+            ExpertTilesSelector.MeasuredPaths(small, Rx6800, id => id == "gemm-q4k" ? "fp32" : null));
+    }
+
     /// <summary>int8-gemm-tiles times the GEMMs of the weight classes that chose int8.</summary>
     [Fact]
     public void Int8GemmTilesAreTimedOnTheClassesThatRunInt8()

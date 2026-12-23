@@ -38,6 +38,10 @@ internal sealed class ExpertTilesSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.1;
 
+    /// <summary>The workload's Q4_K experts run int8 or fp32 GEMMs as <c>gemm-q4k</c> chose, and the tile shapes cost
+    /// differently on the two.</summary>
+    public IReadOnlyList<string> DependsOn { get; } = [Int8GemmSelector.KQuantId];
+
     public static ExpertTilePath ToPath(string candidate) => candidate switch
     {
         Mixed => ExpertTilePath.Mixed,
@@ -164,6 +168,10 @@ internal sealed class ExpertTilesSelector : IKernelSelector
         return result;
     }
 
+    /// <summary><paramref name="paths"/> with the GEMM path chosen for the workload's weights.</summary>
+    internal static KernelPaths MeasuredPaths(KernelPaths paths, DeviceCaps caps, Func<string, string?>? chosen) =>
+        Int8GemmSelector.KQuant.ApplyChosen(paths, caps, chosen);
+
     public double Measure(CalibrationContext context, string candidate)
     {
         GpuDevice d = context.Device;
@@ -186,7 +194,10 @@ internal sealed class ExpertTilesSelector : IKernelSelector
         using GpuBuffer tb = Buffer<uint>(d, table, "calib-expert-tiles");
         try
         {
-            var k = new GpuKernels(d, context.PathsFor(this, candidate)) { QuantScratch = quant };
+            var k = new GpuKernels(d, MeasuredPaths(context.PathsFor(this, candidate), d.Caps, context.Chosen))
+            {
+                QuantScratch = quant,
+            };
             ExpertPages pages = ExpertPages.Single(w, stride);
             // Many repetitions per sample: on the RX 6800 a pass of mixed takes 1087 or 1135 us at random, so the median
             // of single passes fell on either side of the margin.
