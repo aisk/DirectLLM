@@ -273,7 +273,7 @@ Kernels whose best form depends on the hardware (wave size, tile shape, int8 or 
 A selector (`Runtime/Selection`, `IKernelSelector`) is a named decision:
 - its candidates, each with a feature gate on `DeviceCaps` (e.g. `[WaveSize]` needs SM 6.6 and the lane range);
 - a safe candidate that assumes nothing about the hardware, a default (the choice the engine made before the selector existed) and a prior per hardware class (`DeviceCaps.Class`; it orders and seeds, it never decides);
-- a known-answer check against a CPU reference in fp64, a fixed timed workload (`AdaptiveTiming`, median of passes) and a margin: another candidate replaces the prior only when it is that much faster (1.05; 1.06 for `expert-tiles`; 1.3 for the DirectML candidates).
+- a known-answer check against a CPU reference in fp64, a fixed timed workload (`AdaptiveTiming`, median of passes) and a margin: another candidate replaces the prior only when it is that much faster (1.05; 1.06 for `mixed-small` of `expert-tiles`; 1.3 for the DirectML candidates).
 
 Its source stamp hashes its id, version, candidates and the expanded sources of its shader files. `KernelSelectors.All` lists them in calibration order (a selector after those whose choice it is timed on, the matvec ones and `int8-gemm-tiles` last so they do not take the first load's budget from the others):
 

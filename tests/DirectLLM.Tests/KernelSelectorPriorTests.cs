@@ -242,6 +242,7 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Equal("mixed", s.Default(Rx6800));
         Assert.Equal("mixed", s.Prior(Rx6800));
         Assert.Equal("uniform", s.Safe);
+        Assert.Equal((1.05, 1.06), (s.MarginFor("uniform"), s.MarginFor("mixed-small")));
         Assert.All(s.Candidates, c => Assert.Null(s.Gate(Rx6800, c)));
         Assert.Equal(ExpertTilePath.Uniform, KernelChoices.Resolve(Rx6800, "x", "x",
             DebugKeys.Apply(["kernel=expert-tiles:uniform"]), null, k => KernelSelectors.Stamp(k)).Paths.ExpertTiles);

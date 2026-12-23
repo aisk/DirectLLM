@@ -32,9 +32,11 @@ internal sealed class ExpertTilesSelector : IKernelSelector
 
     public IReadOnlyList<string> ShaderFiles { get; } = ["gemm_expert.hlsl", "gemm_q8_expert.hlsl", "quant_q8_1.hlsl"];
 
-    /// <summary>Above the 3-5% by which the workload rates <c>mixed-small</c> better than <c>mixed</c> on the RX 6800,
-    /// where whole prefills are 0.4% slower with it.</summary>
-    public double Margin => 1.06;
+    public double Margin => 1.05;
+
+    /// <summary><c>mixed-small</c> needs more than the 3-5% by which the workload rates it better than <c>mixed</c> on the
+    /// RX 6800, where whole prefills are 0.4% slower with it.</summary>
+    public double MarginFor(string candidate) => candidate == MixedSmall ? 1.06 : Margin;
 
     public double EstimatedSeconds => 0.1;
 
