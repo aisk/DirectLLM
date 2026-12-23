@@ -26,81 +26,29 @@ cbuffer Constants : register(b0)
 ByteAddressBuffer X : register(t0);
 RWByteAddressBuffer XQ : register(u0);
 
-uint pack_q(float4 v, float id, inout int sum)
-{
-    int4 q = int4(round(v * id));
-#if QK == 256
-    q = min(q, 127);
-#endif
-    sum += (q.x + q.y) + (q.z + q.w);
-    return (uint(q.x) & 0xFFu) | ((uint(q.y) & 0xFFu) << 8) | ((uint(q.z) & 0xFFu) << 16) | (uint(q.w) << 24);
-}
+#define QUANT_THREADS 64
+#include "quant_q8_body.hlsl"
 
-#if QK == 256
-groupshared float Peak[64];
-#endif
-
-[numthreads(64, 1, 1)]
+[numthreads(QUANT_THREADS, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {
     uint b = (gid.y * gx + gid.x) * 64u + gi;
     bool live = b < blocks;
     float4 v[8];
-    float amax = 0;
-    float peak = 0; // the value of largest magnitude (first one on ties, as ggml)
     [unroll]
     for (uint i = 0; i < 8; i++)
     {
         v[i] = live ? asfloat(X.Load4(b * 128u + i * 16u)) : 0;
-        [unroll]
-        for (uint c = 0; c < 4; c++)
-        {
-            float x = v[i][c];
-            if (abs(x) > amax)
-            {
-                amax = abs(x);
-                peak = x;
-            }
-        }
     }
-#if QK == 256
-    // Super-blocks of 8 threads (blocks is a multiple of 8): the first block's peak wins ties.
-    Peak[gi] = peak;
-    GroupMemoryBarrierWithGroupSync();
-    uint first = gi & ~7u;
-    peak = Peak[first];
-    [unroll]
-    for (uint t = 1; t < 8; t++)
-    {
-        float p = Peak[first + t];
-        if (abs(p) > abs(peak))
-        {
-            peak = p;
-        }
-    }
-    if (!live)
-    {
-        return;
-    }
-    float id = peak != 0 ? -127.0 / peak : 0;
-    float d = peak != 0 ? 1.0 / id : 0;
-#else
-    if (!live)
-    {
-        return;
-    }
-    float d = round_f16(amax / 127.0); // f32tof16 may truncate; F16C rounds to nearest even
-
-    float id = amax > 0 ? 127.0 / amax : 0;
-#endif
+    // Super-blocks of 8 threads (blocks is a multiple of 8 with QK 256).
     uint q[8];
-    int sum = 0;
-    [unroll]
-    for (uint j = 0; j < 8; j++)
+    float2 ds;
+    quantize32(v, gi, q, ds);
+    if (!live)
     {
-        q[j] = pack_q(v[j], id, sum);
+        return;
     }
     XQ.Store4(b * 32u, uint4(q[0], q[1], q[2], q[3]));
     XQ.Store4(b * 32u + 16u, uint4(q[4], q[5], q[6], q[7]));
-    XQ.Store2(ds_off + b * 8u, uint2(asuint(d), asuint(d * float(sum))));
+    XQ.Store2(ds_off + b * 8u, asuint(ds));
 }

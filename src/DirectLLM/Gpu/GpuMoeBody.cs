@@ -48,7 +48,13 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     private int[] _predicted = [];
     private int _predictedCount;
     private RouteDecision[] _decisions = [];
-    private int _pass, _tilesUsed, _bm = 16;
+    private int _pass, _tilesUsed;
+
+    // The grouped GEMMs of the batch: the rows of the uniform path's tiles, a pass's tile runs, the quantized copy of
+    // the input (one for every pass; null until a pass made it) and the place of the activations'.
+    private int _uniformRows = 16;
+    private readonly ExpertTileRun[] _runs = new ExpertTileRun[4];
+    private bool _inputQuantized;
     private GpuBufferRange[] _upDst = [];
     private ExpertWeights[] _upW = [];
     private int[] _upE = [];
@@ -361,7 +367,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         if (mode == ExpertMode.Resident && !gemm)
         {
             // Ids stay on the GPU: the expert kernels read them as slot indices of the layer's expert buffer.
-            RecordExperts(_residentPages, _m.Ids, n, gemm: false, tiles: 0, bm: 0);
+            RecordMatVecs(_residentPages, _m.Ids, n);
             AddDownLora(n, null);
             output.AddExperts(kr, _m.Down, _m.Weights, _m.Ids, null, n, nEmbd, k);
             if (Layer == _m.GpuLayers - 1)
@@ -564,8 +570,9 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         _pass = 0;
         if (gemm)
         {
-            // Tile rows from the average pairs per expert; the order list covers every planned pair.
-            _bm = GpuKernels.ExpertGemmTile((double)_plan.PlannedPairs / Math.Max(1, distinct.Length));
+            // The order list covers every planned pair.
+            _uniformRows = ExpertTiles.UniformRows((double)_plan.PlannedPairs / Math.Max(1, distinct.Length));
+            _inputQuantized = false;
             uint* order = (uint*)(_m.Table.MappedPointer + _m.OrderOffset);
             ReadOnlySpan<int> ord = _plan.Order;
             for (int i = 0; i < ord.Length; i++)
@@ -593,7 +600,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             }
             else
             {
-                RecordExperts(pagesUsed, _m.Table, n, gemm: false, tiles: 0, bm: 0);
+                RecordMatVecs(pagesUsed, _m.Table, n);
             }
         }
 
@@ -733,8 +740,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         bool readback = wait || _m.Options.DecodeBound == DecodeBound.HitNoWait;
         ulong routeFence = readback ? SubmitRouteReadback(n, norm: false, table: null, hidden: false) : 0;
         ExpertPages all = cache.Pages;
-        RecordExperts(ExpertPages.Single(all.Page(Layer % all.Count), all.SlotStride), _m.Ids, n, gemm: false,
-            tiles: 0, bm: 0);
+        RecordMatVecs(ExpertPages.Single(all.Page(Layer % all.Count), all.SlotStride), _m.Ids, n);
         if (readback)
         {
             _b.Submit("moe experts");
@@ -762,7 +768,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         bool remember = warmer is not null && Layer + 1 < _m.GpuLayers;
         ulong routeFence = SubmitRouteReadback(n, norm: true, table, hidden: lookahead || remember);
         long ts = CpuProfiler.Start();
-        RecordExperts(_m.Cache!.Pages, table, n, gemm: false, tiles: 0, bm: 0);
+        RecordMatVecs(_m.Cache!.Pages, table, n);
         CpuProfiler.Stop("moe.record-experts", ts);
         ts = CpuProfiler.Start();
         _b.Submit("moe experts");
@@ -1161,12 +1167,35 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         _b.Submit("moe experts");
     }
 
-    /// <summary>Appends the tiles of the GPU experts of the current pass and records the grouped GEMMs for them.</summary>
+    /// <summary>Appends the tiles of the GPU experts of the current pass, grouped by height, and records the grouped
+    /// GEMMs for them.</summary>
     private void RecordPass(ExpertPages pages)
+    {
+        bool mixed = _b.Kernels.Paths.ExpertTiles != ExpertTilePath.Uniform;
+        int runs = 0;
+        foreach (int bm in mixed ? ExpertTiles.Heights : [_uniformRows])
+        {
+            int tile0 = _tilesUsed;
+            AppendTiles(bm, mixed);
+            if (_tilesUsed > tile0)
+            {
+                _runs[runs++] = new ExpertTileRun(bm, 0, 0, tile0, _tilesUsed - tile0);
+            }
+        }
+        if (runs > 0)
+        {
+            RecordGemms(pages, _runs.AsSpan(0, runs));
+        }
+    }
+
+    /// <summary>Appends the pass's tiles of <paramref name="bm"/> rows to the tile table: every tile of the uniform path,
+    /// or on the mixed ones (<paramref name="mixed"/>) those of this height (the full tiles are the tallest, an
+    /// expert's rest takes the smallest that holds it).</summary>
+    private void AppendTiles(int bm, bool mixed)
     {
         ReadOnlySpan<int> distinct = _plan.Experts;
         uint* tileTab = (uint*)(_m.Table.MappedPointer + _m.TilesOffset);
-        int tile0 = _tilesUsed;
+        int step = mixed ? ExpertTiles.MaxRows : bm;
         for (int i = 0; i < distinct.Length; i++)
         {
             int e = distinct[i];
@@ -1175,58 +1204,111 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
                 continue;
             }
             (int start, int count) = _plan.PairsOf(i);
-            for (int s = 0; s < count; s += _bm)
+            for (int s = 0; s < count; s += step)
             {
+                int rows = Math.Min(step, count - s);
+                if (mixed && ExpertTiles.Heights[ExpertTiles.HeightIndex(rows)] != bm)
+                {
+                    continue;
+                }
                 tileTab[_tilesUsed * 3] = (uint)_slotOf[e];
                 tileTab[_tilesUsed * 3 + 1] = (uint)(start + s);
-                tileTab[_tilesUsed * 3 + 2] = (uint)Math.Min(_bm, count - s);
+                tileTab[_tilesUsed * 3 + 2] = (uint)rows;
                 _tilesUsed++;
             }
         }
-        if (_tilesUsed > tile0)
-        {
-            RecordExperts(pages, _m.Table, _plan.Tokens, gemm: true, _tilesUsed - tile0, _bm, tile0);
-        }
     }
 
-    private void RecordExperts(ExpertPages pages, GpuBufferRange table, int n, bool gemm, int tiles, int bm,
-        int tile0 = 0)
+    /// <summary>Records one matvec per pair and matrix, slots from <paramref name="table"/> (decode and batches below
+    /// <see cref="GpuMoeOptions.GemmMinTokens"/>).</summary>
+    private void RecordMatVecs(ExpertPages pages, GpuBufferRange table, int n)
     {
         ModelConfig c = _b.Config;
         GpuKernels kr = _b.Kernels;
         int k = c.ExpertUsedCount, nEmbd = c.EmbeddingLength, nff = c.ExpertFeedForwardLength;
         int pairs = n * k;
-        // Fused: GateUp = [pairs][gate | up]. Split (gate and up of different types): GateUp = [pairs][gate] then
-        // [pairs][up].
+        (GpuBufferRange gateOut, GpuBufferRange upOut) = GateUpRanges(pairs);
         bool fused = _layout.FusedGateUp;
-        ulong half = (ulong)pairs * (ulong)nff * 4;
-        GpuBufferRange gateOut = fused ? _m.GateUp : _m.GateUp.Slice(0, half);
-        GpuBufferRange upOut = _m.GateUp.Slice(half, half);
-        if (!gemm)
+        kr.MatVecExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _input, k, table, pairs, gateOut);
+        if (!fused)
         {
-            kr.MatVecExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _input, k, table, pairs, gateOut);
-            if (!fused)
-            {
-                kr.MatVecExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _input, k, table, pairs, upOut);
-            }
-            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused, lora: LoraTerms);
-            kr.MatVecExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, 1, table, pairs, _m.Down);
+            kr.MatVecExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _input, k, table, pairs, upOut);
         }
-        else if (tiles > 0)
+        kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused, lora: LoraTerms);
+        kr.MatVecExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, 1, table, pairs, _m.Down);
+    }
+
+    /// <summary>Where the gate and up rows go. Fused: GateUp = [pairs][gate | up]. Split (gate and up of different
+    /// types): GateUp = [pairs][gate] then [pairs][up].</summary>
+    private (GpuBufferRange Gate, GpuBufferRange Up) GateUpRanges(int pairs)
+    {
+        ulong half = (ulong)pairs * (ulong)_b.Config.ExpertFeedForwardLength * 4;
+        return (_layout.FusedGateUp ? _m.GateUp : _m.GateUp.Slice(0, half), _m.GateUp.Slice(half, half));
+    }
+
+    /// <summary>Records the grouped GEMMs of a pass's tile <paramref name="runs"/> (their columns and stages are set
+    /// here, per weight type): gate and up, SwiGLU of the pass's pairs, down. On the int8 path the batch's input is
+    /// quantized once for all its passes, and the SwiGLU writes the down projection's int8 input itself.</summary>
+    private void RecordGemms(ExpertPages pages, Span<ExpertTileRun> runs)
+    {
+        ModelConfig c = _b.Config;
+        GpuKernels kr = _b.Kernels;
+        int n = _plan.Tokens, k = c.ExpertUsedCount, nEmbd = c.EmbeddingLength, nff = c.ExpertFeedForwardLength;
+        int pairs = n * k;
+        GgmlType gate = _layout.GateType, up = _layout.UpType, down = _layout.DownType;
+        bool fused = _layout.FusedGateUp;
+        (GpuBufferRange gateOut, GpuBufferRange upOut) = GateUpRanges(pairs);
+        GpuBufferRange tiles = _m.Table.Slice(_m.TilesOffset, _m.Table.Size - _m.TilesOffset);
+        ulong order = _m.OrderOffset - _m.TilesOffset;
+        ExpertTilePath path = kr.Paths.ExpertTiles;
+        ReadOnlySpan<ExpertTileRun> Shaped(Span<ExpertTileRun> r, GgmlType type)
         {
-            GpuBufferRange tileTable = table.Slice(_m.TilesOffset, table.Length - _m.TilesOffset);
-            ulong orderOffset = _m.OrderOffset - _m.TilesOffset;
-            kr.GemmExpert(_layout.GateType, pages, 0, nEmbd, fused ? 2 * nff : nff, _input, n, k, tileTable,
-                orderOffset, _plan.PlannedPairs, tiles, bm, pairs, gateOut, tile0);
-            if (!fused)
+            foreach (ref ExpertTileRun run in r)
             {
-                kr.GemmExpert(_layout.UpType, pages, _layout.UpOffset, nEmbd, nff, _input, n, k, tileTable,
-                    orderOffset, _plan.PlannedPairs, tiles, bm, pairs, upOut, tile0);
+                (int bn, int nb) = ExpertTiles.Shape(path, type, run.Bm);
+                run = run with { Bn = bn, Nb = nb };
             }
-            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused, lora: LoraTerms);
-            kr.GemmExpert(_layout.DownType, pages, _layout.DownOffset, nff, nEmbd, _m.Act, pairs, 1, tileTable,
-                orderOffset, _plan.PlannedPairs, tiles, bm, pairs, _m.Down, tile0);
+            return r;
         }
+
+        // The input's copy sits at the start of the quantization scratch, the activations' behind it.
+        GpuKernels.QuantizedRows? input = null, act = null;
+        if (kr.Int8Experts(gate, nEmbd) && (fused || kr.Int8Experts(up, nEmbd) &&
+                GpuKernels.ActivationBlock(up) == GpuKernels.ActivationBlock(gate)))
+        {
+            input = kr.QuantizedPlace(n, nEmbd, gate, 0);
+        }
+        // An adapter on the down projection reads the fp32 activations.
+        if (kr.Int8Experts(down, nff) && GpuKernels.SwigluTilesCover(nff, down) && _lora is not { Down.Length: > 0 })
+        {
+            act = kr.QuantizedPlace(pairs, nff, down, input?.Xq.Length ?? 0);
+        }
+        if (act is null)
+        {
+            input = null; // the down GEMM quantizes the activations itself, over the input's copy
+        }
+        if (input is { } q && !_inputQuantized)
+        {
+            kr.Quantize(_input, n, nEmbd, q);
+            _inputQuantized = true;
+        }
+        kr.GemmExpert(gate, pages, 0, nEmbd, fused ? 2 * nff : nff, _input, n, k, tiles, order, _plan.PlannedPairs,
+            Shaped(runs, gate), pairs, gateOut, input);
+        if (!fused)
+        {
+            kr.GemmExpert(up, pages, _layout.UpOffset, nEmbd, nff, _input, n, k, tiles, order, _plan.PlannedPairs,
+                Shaped(runs, up), pairs, upOut, input);
+        }
+        if (act is not null || GpuKernels.SwigluTilesCover(nff, null))
+        {
+            kr.MoeSwigluTiles(_m.GateUp, _m.Act, act, pairs, nff, tiles, order, runs, split: !fused, lora: LoraTerms);
+        }
+        else
+        {
+            kr.MoeSwiglu(_m.GateUp, _m.Act, pairs, nff, split: !fused, lora: LoraTerms);
+        }
+        kr.GemmExpert(down, pages, _layout.DownOffset, nff, nEmbd, _m.Act, pairs, 1, tiles, order, _plan.PlannedPairs,
+            Shaped(runs, down), pairs, _m.Down, act);
     }
 
     public void Dispose()

@@ -97,7 +97,7 @@ internal sealed record GpuMoeOptions
 
     /// <summary>A prefill layer with uploads records and submits its expert GEMMs after the hits and after every this
     /// many uploaded experts, so the GPU computes while the CPU copies the rest (0: one pass after every upload).</summary>
-    public int PrefillPassExperts { get; init; } = 16;
+    public int PrefillPassExperts { get; init; } = 24;
 
     /// <summary>A prefill layer's expert uploads run on the device's copy queue (<see cref="GpuDevice.QueueCopy"/>),
     /// concurrently with the compute queue's GEMMs and attention, instead of in line with them.</summary>

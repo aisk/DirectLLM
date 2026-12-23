@@ -1,3 +1,4 @@
+using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Selection;
@@ -23,12 +24,13 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
             Assert.Equal(paths.Length, paths.Distinct().Count());
         }
         DebugOptions forced = DebugKeys.Apply(["kernel=wave-reduction:tree", "kernel=gemm-q6k:fp32", "kernel=gdn-lanes:lanes8",
-            "kernel=attn-tile-shape:fp32-half-tq", "kernel=weight-buffers:direct"]);
+            "kernel=attn-tile-shape:fp32-half-tq", "kernel=weight-buffers:direct", "kernel=expert-tiles:mixed-small"]);
         KernelPaths p = KernelChoices.Resolve(caps, "x", "x", forced, null, s => KernelSelectors.Stamp(s)).Paths;
         Assert.Equal(defaults with
         {
             WaveReduction = WaveReduction.Tree, Int8Classes = Int8GemmClass.KQuant | Int8GemmClass.Block32, GdnLanes = 8,
             AttnTileShape = AttnTileShape.Fp32HalfTq, WeightKind = GpuBufferKind.HostVisible,
+            ExpertTiles = ExpertTilePath.MixedSmall,
         }, p);
         Assert.False(p.UsesDmlGemm);
     }
@@ -144,6 +146,35 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Equal(8, KernelChoices.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gdn-lanes:lanes8"]), null,
             s => KernelSelectors.Stamp(s)).Paths.GdnLanes);
         Assert.Equal(4, KernelChoices.None.Paths.GdnLanes);
+    }
+
+    [Fact]
+    public void ExpertTilesKeepMixedAsDefaultAndPrior()
+    {
+        var s = new ExpertTilesSelector();
+        Assert.Equal("mixed", s.Default(Rx6800));
+        Assert.Equal("mixed", s.Prior(Rx6800));
+        Assert.Equal("uniform", s.Safe);
+        Assert.All(s.Candidates, c => Assert.Null(s.Gate(Rx6800, c)));
+        Assert.Equal(ExpertTilePath.Uniform, KernelChoices.Resolve(Rx6800, "x", "x",
+            DebugKeys.Apply(["kernel=expert-tiles:uniform"]), null, k => KernelSelectors.Stamp(k)).Paths.ExpertTiles);
+        // Every pair of the workload is in one tile, whatever the path.
+        int[] counts = ExpertTilesSelector.WorkloadPairs();
+        foreach (ExpertTilePath path in Enum.GetValues<ExpertTilePath>())
+        {
+            (uint[] table, ulong order, ExpertTileRun[] runs) = ExpertTilesSelector.Tiles(path, GgmlType.Q4_K, counts);
+            var seen = new List<int>();
+            foreach (ExpertTileRun r in runs)
+            {
+                for (int t = r.Tile0; t < r.Tile0 + r.Tiles; t++)
+                {
+                    Assert.InRange((int)table[t * 3 + 2], 1, r.Bm);
+                    seen.AddRange(Enumerable.Range((int)table[t * 3 + 1], (int)table[t * 3 + 2]));
+                }
+            }
+            Assert.Equal(Enumerable.Range(0, counts.Sum()), seen.Order());
+            Assert.Equal((ulong)runs.Sum(r => r.Tiles) * 12, order);
+        }
     }
 
     [Fact]

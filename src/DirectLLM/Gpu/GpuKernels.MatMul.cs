@@ -128,13 +128,7 @@ internal sealed partial class GpuKernels
         {
             return true;
         }
-        uint blocks = (uint)((ulong)rows * (ulong)nIn / 32);
-        uint groups = (blocks + 63) / 64;
-        uint gx = Math.Min(groups, 65535u);
-        using (GpuDevice.TimingScope region = Region("quant_q8"))
-        {
-            _gpu.Dispatch(Kernel(KernelId.QuantQ8, block), gx, (groups + gx - 1) / gx, 1, [blocks, dsOff, gx], [x], [xq]);
-        }
+        RecordQuantize(x, rows, nIn, block, xq, dsOff);
         // Device buffers change only through recorded commands; host-visible ones the CPU may write at any time.
         _xqSource = x.Buffer.Kind == GpuBufferKind.Device ? x.Buffer : null;
         _xqOffset = x.Offset;
@@ -142,6 +136,15 @@ internal sealed partial class GpuKernels
         _xqIn = nIn;
         _xqBlock = block;
         return true;
+    }
+
+    private void RecordQuantize(GpuBufferRange x, int rows, int nIn, int block, GpuBufferRange xq, uint dsOff)
+    {
+        uint blocks = (uint)((ulong)rows * (ulong)nIn / 32);
+        uint groups = (blocks + 63) / 64;
+        uint gx = Math.Min(groups, 65535u);
+        using GpuDevice.TimingScope region = Region("quant_q8");
+        _gpu.Dispatch(Kernel(KernelId.QuantQ8, block), gx, (groups + gx - 1) / gx, 1, [blocks, dsOff, gx], [x], [xq]);
     }
 
     /// <summary>After an int8 GEMM that wrote <paramref name="y"/>: keeps the quantized X for the next GEMM unless
@@ -294,7 +297,7 @@ internal sealed partial class GpuKernels
         GemmTile tile = GemmTileOverride?.Invoke(m, nOut, nIn) ??
                         ChooseGemmTile(m, nOut, nIn, RowGranularity(type), ComputeUnits, GemmScratch?.Length ?? 0,
                             maxBm: int8 ? 64 : 128);
-        (int bm, int bn, int splits) = tile;
+        (int bm, int bn, int splits, int nb) = tile;
         if (bm is not (16 or 32 or 64 or 128) || bn is not (64 or 128) || splits < 1 || splits > MaxGemmSplits)
         {
             throw new ArgumentException($"gemm: tile {tile}");
@@ -305,7 +308,7 @@ internal sealed partial class GpuKernels
         GpuBufferRange input = int8 ? xq : x;
         if (splits == 1)
         {
-            ComputeKernel kernel = Kernel(id, wtype, bm, bn, accumulate ? 1 : 0);
+            ComputeKernel kernel = Kernel(id, wtype, bm, bn, accumulate ? 1 : 0, int8 ? nb << 1 : 0);
             using (GpuDevice.TimingScope region = Region(int8 ? "gemm_q8" : "gemm", type))
             {
                 _gpu.Dispatch(kernel, gx, gy, 1, int8
@@ -329,7 +332,7 @@ internal sealed partial class GpuKernels
         GpuBufferRange parts = scratch.Require(partBytes, "gemm split-K partials").Slice(0, partBytes);
         using (GpuDevice.TimingScope region = Region(int8 ? "gemm_q8" : "gemm", type))
         {
-            _gpu.Dispatch(Kernel(id, wtype, bm, bn, 0, 1), gx, gy, (uint)splits, int8
+            _gpu.Dispatch(Kernel(id, wtype, bm, bn, 0, int8 ? nb << 1 | 1 : 1), gx, gy, (uint)splits, int8
                 ? [(uint)m, (uint)nOut, (uint)nIn, (uint)ks, dsOff]
                 : [(uint)m, (uint)nOut, (uint)nIn, (uint)ks], [w, input], [parts]);
         }
@@ -352,7 +355,7 @@ internal sealed partial class GpuKernels
     internal static IEnumerable<KernelSpec> GemmKernelSpecs(GgmlType type, int m, int nOut, int nIn, int computeUnits,
         ulong scratchBytes, bool int8)
     {
-        (int bm, int bn, int splits) = ChooseGemmTile(m, nOut, nIn, RowGranularity(type), computeUnits, scratchBytes,
+        (int bm, int bn, int splits, int nb) = ChooseGemmTile(m, nOut, nIn, RowGranularity(type), computeUnits, scratchBytes,
             maxBm: int8 ? 64 : 128);
         string wtype = MatVecInfo(type).WType.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var defines = new Dictionary<string, string>
@@ -361,6 +364,10 @@ internal sealed partial class GpuKernels
             ["BN"] = bn.ToString(System.Globalization.CultureInfo.InvariantCulture), ["ACC"] = "0",
             ["SPLITK"] = splits > 1 ? "1" : "0",
         };
+        if (int8)
+        {
+            defines["NB"] = nb.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
         // Compile time grows with the tile: about 1.5, 0.7 and 0.45 s for 128 x 128, 64 x 128 and 64 x 64 fp32 tiles.
         yield return int8
             ? new KernelSpec("gemm_q8.hlsl", defines, Int8Profile, CompileCost: bm * bn / 8192.0)

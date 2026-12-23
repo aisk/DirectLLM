@@ -21,6 +21,8 @@ internal sealed class DmlBench(GpuDevice gpu, GpuKernels kernels, Func<Action, i
         ("30B-A3B", [(2048, 4096, "q 4096x2048"), (2048, 512, "k/v 512x2048"), (4096, 2048, "o 2048x4096"),
             (2048, 1536, "expert gate+up 1536x2048"), (768, 2048, "expert down 2048x768"),
             (2048, 151936, "head 151936x2048")]),
+        // Qwen4-35B-A3B's hyper-connection mixers (Q8_0): the down + inject and the up projection.
+        ("Q4-35B-A3B", [(8192, 260, "hc down+inject 260x8192"), (256, 8192, "hc up 8192x256")]),
     ];
 
     // ------------------------------------------------------------------ inventory

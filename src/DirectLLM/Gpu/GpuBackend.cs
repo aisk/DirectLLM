@@ -294,6 +294,8 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
     {
         c.HiddenWidth, 2 * c.EmbeddingLength, c.FeedForwardLength, c.QDim, c.ExpertUsedCount * c.ExpertFeedForwardLength,
         c.SharedExpertFeedForwardLength, c.Linear?.ValueDim ?? 0, c.Qwen4?.PleEmbedDim ?? 0,
+        // The routed experts keep the quantized input beside the activations of all pairs (GpuMoeBody).
+        c.ExpertUsedCount > 0 ? c.EmbeddingLength + c.ExpertUsedCount * c.ExpertFeedForwardLength : 0,
     }.Max();
 
     /// <summary>(token, head, chunk) slots of the attention partial buffer for a batch of <paramref name="maxBatch"/>.</summary>

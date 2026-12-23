@@ -126,7 +126,7 @@ internal sealed partial class GpuKernels
         MoeCombine, MoeMap, AttnMask, GemmReduce, Zero, GdnConv, GdnPrep, GdnRecurrent, GdnNormGate,
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
         QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnGroup, VitNorm, VitBias, VitAttn, VitQ8,
-        QuantQ8, GemmQ8, GemmExpertQ8, Lora, AttnTile,
+        QuantQ8, GemmQ8, GemmExpertQ8, Lora, AttnTile, MoeSwigluTile,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -157,9 +157,9 @@ internal sealed partial class GpuKernels
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
         KernelId.QuantQ8 => _gpu.GetKernel("quant_q8_1.hlsl", Defines(("QK", k.A))),
         KernelId.GemmQ8 => _gpu.GetKernel("gemm_q8.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
-            ("ACC", k.D), ("SPLITK", k.E)), profile: Int8Profile),
+            ("ACC", k.D), ("SPLITK", k.E & 1), ("NB", k.E >> 1)), profile: Int8Profile),
         KernelId.GemmExpertQ8 => _gpu.GetKernel("gemm_q8_expert.hlsl", Defines(("WTYPE", k.A), ("BM", k.B),
-            ("BN", k.C)), profile: Int8Profile),
+            ("BN", k.C), ("NB", k.D)), profile: Int8Profile),
         KernelId.RmsNorm => k.A > 1 ? _gpu.GetKernel("rmsnorm.hlsl", Defines(("GROUPS", k.A))) : _gpu.GetKernel("rmsnorm.hlsl"),
         KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", QkNormRopeDefines(k.A, k.B)),
         KernelId.Attn => _gpu.GetKernel("attn.hlsl", k.B != 0 ? Defines(("HD", k.A), ("SPARSE", 1)) : Defines(("HD", k.A))),
@@ -175,6 +175,9 @@ internal sealed partial class GpuKernels
         KernelId.GemmExpert => _gpu.GetKernel("gemm_expert.hlsl", Defines(("WTYPE", k.A), ("BM", k.B),
             ("BN", k.C))),
         KernelId.MoeSwiglu => _gpu.GetKernel("moe_swiglu.hlsl", Defines(("SPLIT", k.A), ("LORA", k.B))),
+        // C = QK (0: fp32 output)
+        KernelId.MoeSwigluTile => _gpu.GetKernel("moe_swiglu_tile.hlsl", Defines(("SPLIT", k.A), ("LORA", k.B),
+            ("QK", k.C))),
         KernelId.MoeCombine => _gpu.GetKernel("moe_combine.hlsl"),
         KernelId.MoeMap => _gpu.GetKernel("moe_map.hlsl"),
         KernelId.AttnMask => _gpu.GetKernel("attn_mask.hlsl"),
@@ -259,4 +262,4 @@ internal sealed partial class GpuKernels
 }
 
 /// <summary>GEMM dispatch shape: BM x BN output tile per thread group and the split-K factor (1 = none).</summary>
-internal readonly record struct GemmTile(int Bm, int Bn, int SplitK = 1);
+internal readonly record struct GemmTile(int Bm, int Bn, int SplitK = 1, int Nb = 2);

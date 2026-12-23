@@ -225,19 +225,88 @@ public abstract class Int8GemmChecks(DeviceFixture fixture, ITestOutputHelper ou
         gpu.Upload(xb, x.AsSpan());
         gpu.Upload(tb, tableData.AsSpan());
         var kr = new GpuKernels(gpu) { QuantScratch = quant };
-        foreach (int bm in new[] { 16, 32, 64 })
+        foreach (ExpertTileRun shape in from bm in new[] { 16, 32, 48, 64 }
+                                        from bn in new[] { 64, 128 }
+                                        from nb in new[] { 1, 2, 4 }
+                                        select new ExpertTileRun(bm, bn, nb, 0, 1))
         {
+            // Two runs, as the mixed tile paths record them.
+            gpu.Upload(yb, new float[pairs * nOut].AsSpan());
             kr.GemmExpert(type, ExpertPages.Single(page, stride), 0, nIn, nOut, xb, pairs, 1, tb, orderOffset,
-                order.Length, tiles: 4, bm: bm, pairs, yb);
+                order.Length, [shape, new ExpertTileRun(16, 64, 2, 1, 3)], pairs, yb);
+            kr.GemmExpert(type, ExpertPages.Single(page, stride), 0, nIn, nOut, xb, pairs, 1, tb, orderOffset,
+                order.Length, [shape with { Tile0 = 1, Tiles = 3 }], pairs, yb);
             gpu.Flush();
             float[] got = gpu.Readback<float>(yb, pairs * nOut);
             foreach (int p in new[] { 0, 1, 3, 4, 5 })
             {
                 float[] want = Reference(wf[slotOf[p]], x[(p * nIn)..((p + 1) * nIn)], 1, nIn, nOut);
                 double err = ErrorMetrics.L2Rel(got.AsSpan(p * nOut, nOut), want);
-                Assert.True(err < 1e-5, $"{type} BM {bm} pair {p}: err {err}");
+                Assert.True(err < 1e-5, $"{type} {shape} pair {p}: err {err}");
             }
         }
+    }
+
+    /// <summary>The SwiGLU over expert tiles gives the bits of the whole-batch SwiGLU, as fp32 rows and quantized (then
+    /// the bits of quant_q8_1.hlsl), for the pairs of its tiles, and writes no other row; fused and split gate and up,
+    /// with and without LoRA terms.</summary>
+    [SkippableTheory]
+    [InlineData(0, false, false)]
+    [InlineData(32, false, false)]
+    [InlineData(256, false, false)]
+    [InlineData(0, true, true)]
+    [InlineData(32, true, true)]
+    [InlineData(256, true, false)]
+    [InlineData(256, false, true)]
+    public void SwigluOverTilesMatchesTheWholeBatch(int block, bool split, bool lora)
+    {
+        GpuDevice gpu = Require();
+        const int nff = 768, pairs = 100;
+        GgmlType type = block == 256 ? GgmlType.Q4_K : GgmlType.Q8_0;
+        var rng = new Random(71 + block);
+        float[] gu = QuantRandom.Floats(pairs * nff * 2, rng), terms = QuantRandom.Floats(pairs * nff * 2, rng);
+        gu.AsSpan(5 * nff, 64).Clear(); // blocks whose largest magnitude is 0
+        // Pairs 0..99 in a shuffled order; the last 7 of it are in no tile.
+        uint[] order = [.. Enumerable.Range(0, pairs).Select(i => (uint)(i * 37 % pairs))];
+        const int live = pairs - 7;
+        uint[] tiles = [0, 0, 5, 0, 5, 24, 0, 29, 64];
+        const ulong orderOffset = 9 * 4;
+        ulong quantBytes = GpuKernels.QuantizedActivationBytes(pairs, nff);
+        using GpuBuffer gb = Buffer<float>(gpu, gu, "gu");
+        using GpuBuffer lb = Buffer<float>(gpu, terms, "terms");
+        using GpuBuffer tb = Buffer<uint>(gpu, [.. tiles, .. order], "table");
+        using GpuBuffer want = gpu.CreateBuffer((ulong)pairs * nff * 4, GpuBufferKind.Device, "want");
+        using GpuBuffer got = Buffer<float>(gpu, new float[pairs * nff], "got");
+        using GpuBuffer quant = gpu.CreateBuffer(2 * quantBytes, GpuBufferKind.Device, "gemm-q8");
+        gpu.Upload(quant, new byte[2 * quantBytes]);
+        var kr = new GpuKernels(gpu) { QuantScratch = quant };
+        ExpertTileRun[] runs = [new(16, 0, 0, 0, 1), new(32, 0, 0, 1, 1), new(64, 0, 0, 2, 1)];
+        GpuBufferRange? d = lora ? new GpuBufferRange?(lb) : new GpuBufferRange?();
+        kr.MoeSwiglu(gb, want, pairs, nff, split, d);
+        GpuKernels.QuantizedRows? a = block == 0 ? null : kr.QuantizedPlace(pairs, nff, type, 0);
+        kr.MoeSwigluTiles(gb, got, a, pairs, nff, tb, orderOffset, runs, split, d);
+        if (block != 0)
+        {
+            kr.Quantize(want, pairs, nff, kr.QuantizedPlace(pairs, nff, type, quantBytes)!.Value);
+        }
+        gpu.Flush();
+        void SameRows<T>(T[] x, T[] y, int offset, int row, string what) where T : unmanaged, IEquatable<T>
+        {
+            for (int i = 0; i < pairs; i++)
+            {
+                int p = (int)order[i] * row + offset;
+                Assert.True(x.AsSpan(p, row).SequenceEqual(i < live ? y.AsSpan(p, row) : new T[row]),
+                    $"{what}: pair {order[i]} ({(i < live ? "in" : "outside")} the tiles)");
+            }
+        }
+        if (block == 0)
+        {
+            SameRows(gpu.Readback<int>(got, pairs * nff), gpu.Readback<int>(want, pairs * nff), 0, nff, "fp32");
+            return;
+        }
+        byte[] q = gpu.Readback<byte>(quant, (int)quantBytes), r = gpu.Readback<byte>(quant, (int)quantBytes, quantBytes);
+        SameRows(q, r, 0, nff, "int8");
+        SameRows(q, r, pairs * nff, nff / 4, "scales");
     }
 }
 

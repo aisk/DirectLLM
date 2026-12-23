@@ -25,7 +25,7 @@
 #define IH TM
 #endif
 #if BM % 16 != 0 || BM < 16 || BM > 128
-#error BM must be 16, 32, 64 or 128
+#error BM must be a multiple of 16, at most 128
 #endif
 #if BN % 64 != 0 || BN > 128
 #error BN must be 64 or 128 (W tiles load 64 rows per pass)

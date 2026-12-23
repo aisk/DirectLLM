@@ -101,7 +101,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
         // A model whose forward pass takes the selector's kernels (the quant mix has F16, F32 and Q4_0 matrices).
         string model = selector switch
         {
-            GdnLanesSelector.SelectorId => SyntheticModels.Qwen35Moe,
+            GdnLanesSelector.SelectorId or ExpertTilesSelector.SelectorId => SyntheticModels.Qwen35Moe,
             Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or DmlGemmSelector.DenseId or DmlGemmSelector.Q4Id =>
                 SyntheticModels.Qwen3QuantMix,
             _ => SyntheticModels.Qwen3Grouped,

@@ -109,45 +109,159 @@ internal sealed partial class GpuKernels
         return _expertSrvs;
     }
 
-    /// <summary>Tile rows of the grouped expert GEMM for an average number of pairs per expert.</summary>
-    public static int ExpertGemmTile(double pairsPerExpert) => pairsPerExpert <= 16 ? 16 : pairsPerExpert <= 32 ? 32 : 64;
+    /// <summary>The kernel <see cref="GemmExpert"/> compiles for a tile shape on the int8 path or the fp32 one (for
+    /// <see cref="ShaderCompiler.Precompile"/>).</summary>
+    internal static KernelSpec ExpertGemmSpec(GgmlType type, int bm, int bn, int nb, bool int8)
+    {
+        Dictionary<string, string> defines = Defines(("WTYPE", MatVecInfo(type).WType), ("BM", bm), ("BN", bn));
+        if (int8)
+        {
+            defines["NB"] = nb.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return int8
+            ? new KernelSpec("gemm_q8_expert.hlsl", defines, Int8Profile, CompileCost: bm * bn / 8192.0)
+            : new KernelSpec("gemm_expert.hlsl", defines, CompileCost: bm * bn / 4096.0);
+    }
+
+    /// <summary>Activations of routed experts quantized for the int8 GEMMs: the copy, the byte offset of its scales
+    /// and the values per scale (<see cref="ActivationBlock"/>).</summary>
+    internal readonly record struct QuantizedRows(GpuBufferRange Xq, uint ScaleOffset, int Block);
+
+    /// <summary>Whether the expert GEMMs of <paramref name="type"/> over rows of <paramref name="nIn"/> run on int8 dot
+    /// products (the dense choice of the type's class).</summary>
+    public bool Int8Experts(GgmlType type, int nIn) =>
+        SupportsInt8Gemm(type) && (Paths.Int8Classes & ClassOf(type)) != 0 && nIn % ActivationBlock(type) == 0;
+
+    /// <summary>The place of a quantized copy of X [rows][nIn] for <paramref name="type"/> in the
+    /// <see cref="QuantScratch"/> from byte <paramref name="offset"/> on, or null when it does not fit. Any GEMM that
+    /// quantizes its own input overwrites the scratch.</summary>
+    public QuantizedRows? QuantizedPlace(int rows, int nIn, GgmlType type, ulong offset)
+    {
+        ulong bytes = QuantizedActivationBytes(rows, nIn);
+        if (_quantScratch is not { } scratch || offset + bytes > scratch.Length)
+        {
+            return null;
+        }
+        return new QuantizedRows(scratch.Slice(offset, bytes), (uint)((ulong)rows * (ulong)nIn), ActivationBlock(type));
+    }
+
+    /// <summary>Quantizes X [rows][nIn] into <paramref name="to"/>.</summary>
+    public void Quantize(GpuBufferRange x, int rows, int nIn, QuantizedRows to)
+    {
+        x.Require((ulong)rows * (ulong)nIn * 4, "quantize X");
+        _xqSource = null; // the shared copy at the start of the scratch may be overwritten
+        RecordQuantize(x, rows, nIn, to.Block, to.Xq, to.ScaleOffset);
+    }
 
     /// <summary>Grouped expert GEMM: for each tile {slot, start, count} of the table (12 bytes each, at the start of
     /// <paramref name="table"/>), Y[order[start + r]] = W_slot · X[order[start + r] / xDiv] for r &lt; count
-    /// (count &lt;= <paramref name="bm"/>). order[] (uint pair ids) starts at byte <paramref name="orderOffset"/>.</summary>
+    /// (count &lt;= the run's rows). order[] (uint pair ids) starts at byte <paramref name="orderOffset"/>. The runs'
+    /// tiles must not share a pair. <paramref name="quantized"/>: X as int8 already (<paramref name="x"/> is then not
+    /// read); null: this quantizes it where the int8 GEMM runs.</summary>
     public void GemmExpert(GgmlType type, ExpertPages pages, ulong offset, int nIn, int nOut, GpuBufferRange x,
-        int xRows, int xDiv, GpuBufferRange table, ulong orderOffset, int orderCount, int tiles, int bm, int pairs,
-        GpuBufferRange y, int tile0 = 0)
+        int xRows, int xDiv, GpuBufferRange table, ulong orderOffset, int orderCount, ReadOnlySpan<ExpertTileRun> runs,
+        int pairs, GpuBufferRange y, QuantizedRows? quantized = null)
     {
         CheckExpertMatrix(type, pages, offset, nIn, nOut, "gemm_expert");
-        if (tiles <= 0 || tiles > 65535 || bm is not (16 or 32 or 64) || xDiv <= 0 || orderOffset % 4 != 0)
+        if (xDiv <= 0 || orderOffset % 4 != 0)
         {
-            throw new ArgumentException($"gemm_expert: {tiles} tiles, BM {bm}, x_div {xDiv}");
+            throw new ArgumentException($"gemm_expert: x_div {xDiv}, order at {orderOffset}");
+        }
+        foreach (ExpertTileRun run in runs)
+        {
+            if (run.Tiles <= 0 || run.Tiles > 65535 || run.Tile0 < 0 || run.Bm is not (16 or 32 or 48 or 64) ||
+                run.Bn is not (64 or 128) || run.Nb is not (1 or 2 or 4))
+            {
+                throw new ArgumentException($"gemm_expert: {run}");
+            }
+            table.Require(Math.Max((ulong)(run.Tile0 + run.Tiles) * 12, orderOffset + (ulong)orderCount * 4),
+                "gemm_expert tiles");
         }
         x.Require((ulong)xRows * (ulong)nIn * 4, "gemm_expert X");
-        table.Require(Math.Max((ulong)(tile0 + tiles) * 12, orderOffset + (ulong)orderCount * 4), "gemm_expert tiles");
         y.Require((ulong)pairs * (ulong)nOut * 4, "gemm_expert Y");
         (_, _, int wtype) = MatVecInfo(type);
-        int bn = 64;
-        uint gx = (uint)((nOut + bn - 1) / bn);
-        if (SupportsInt8Gemm(type) && QuantizeActivations(x, xRows, nIn, type, out GpuBufferRange xq, out uint dsOff))
+        bool int8 = quantized is not null;
+        GpuBufferRange input = x;
+        uint dsOff = 0;
+        if (quantized is { } q)
         {
-            using (GpuDevice.TimingScope region = Region("gemm_expert_q8", type))
+            if (!SupportsInt8Gemm(type) || q.Block != ActivationBlock(type))
             {
-                _gpu.Dispatch(Kernel(KernelId.GemmExpertQ8, wtype, bm, bn), gx, (uint)tiles, 1,
-                    [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
-                        (uint)xDiv, (uint)orderOffset, (uint)tile0, dsOff],
-                    ExpertSrvs(pages, xq, table), [y]);
+                throw new ArgumentException($"gemm_expert: activations quantized per {q.Block} for {type}");
             }
-            KeepQuantized(y);
-            return;
+            (input, dsOff) = (q.Xq, q.ScaleOffset);
         }
-        ComputeKernel kernel = Kernel(KernelId.GemmExpert, wtype, bm, bn);
-        using GpuDevice.TimingScope fp32Region = Region("gemm_expert", type);
-        _gpu.Dispatch(kernel, gx, (uint)tiles, 1,
-            [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset, (uint)pages.SlotsPerPage,
-                (uint)xDiv, (uint)orderOffset, (uint)tile0],
-            ExpertSrvs(pages, x, table), [y]);
+        else if (SupportsInt8Gemm(type) && QuantizeActivations(x, xRows, nIn, type, out GpuBufferRange xq, out dsOff))
+        {
+            int8 = true;
+            input = xq;
+        }
+        // One timing region for the runs: a region per dispatch would serialize them.
+        using (GpuDevice.TimingScope region = Region(int8 ? "gemm_expert_q8" : "gemm_expert", type))
+        using (_gpu.DisjointWrites(y))
+        {
+            foreach (ExpertTileRun run in runs)
+            {
+                uint gx = (uint)((nOut + run.Bn - 1) / run.Bn);
+                if (int8)
+                {
+                    _gpu.Dispatch(Kernel(KernelId.GemmExpertQ8, wtype, run.Bm, run.Bn, run.Nb), gx, (uint)run.Tiles, 1,
+                        [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset,
+                            (uint)pages.SlotsPerPage, (uint)xDiv, (uint)orderOffset, (uint)run.Tile0, dsOff],
+                        ExpertSrvs(pages, input, table), [y]);
+                }
+                else
+                {
+                    _gpu.Dispatch(Kernel(KernelId.GemmExpert, wtype, run.Bm, run.Bn), gx, (uint)run.Tiles, 1,
+                        [(uint)pairs, (uint)nOut, (uint)nIn, (uint)pages.SlotStride, (uint)offset,
+                            (uint)pages.SlotsPerPage, (uint)xDiv, (uint)orderOffset, (uint)run.Tile0],
+                        ExpertSrvs(pages, input, table), [y]);
+                }
+            }
+        }
+        if (int8 && quantized is null)
+        {
+            KeepQuantized(y);
+        }
+    }
+
+    /// <summary>Whether <see cref="MoeSwigluTiles"/> covers expert rows of <paramref name="nff"/> with its output for a
+    /// down projection of <paramref name="down"/> (null: fp32).</summary>
+    public static bool SwigluTilesCover(int nff, GgmlType? down) =>
+        nff % (down is { } t ? ActivationBlock(t) : 32) == 0;
+
+    /// <summary><see cref="MoeSwiglu"/> for the pairs of the tile <paramref name="runs"/> only, into fp32 rows
+    /// (<paramref name="a"/>) or, with <paramref name="quantized"/>, straight into the int8 rows the down GEMM reads
+    /// (the bits <see cref="Quantize"/> gives).</summary>
+    public void MoeSwigluTiles(GpuBufferRange gu, GpuBufferRange a, QuantizedRows? quantized, int pairs, int nff,
+        GpuBufferRange table, ulong orderOffset, ReadOnlySpan<ExpertTileRun> runs, bool split, GpuBufferRange? lora)
+    {
+        int qk = quantized?.Block ?? 0;
+        if (pairs <= 0 || nff <= 0 || nff % Math.Max(32, qk) != 0)
+        {
+            throw new ArgumentException($"moe_swiglu_tile: {pairs} pairs, nff {nff}, blocks of {qk}");
+        }
+        ulong count = (ulong)pairs * (ulong)nff;
+        gu.Require(count * 8, "moe_swiglu_tile GU");
+        lora?.Require(count * 8, "moe_swiglu_tile LoRA terms");
+        a.Require(count * 4, "moe_swiglu_tile A");
+        GpuBufferRange to = a;
+        uint dsOff = 0;
+        if (quantized is { } q)
+        {
+            (to, dsOff) = (q.Xq, q.ScaleOffset);
+            _xqSource = null;
+        }
+        ComputeKernel kernel = Kernel(KernelId.MoeSwigluTile, split ? 1 : 0, lora is null ? 0 : 1, qk);
+        using GpuDevice.TimingScope region = Region("moe_swiglu");
+        using GpuDevice.DisjointWriteScope scope = _gpu.DisjointWrites(to);
+        foreach (ExpertTileRun run in runs)
+        {
+            uint gx = (uint)((run.Bm * (nff / 32) + 63) / 64);
+            _gpu.Dispatch(kernel, gx, (uint)run.Tiles, 1,
+                [(uint)nff, (uint)pairs, (uint)orderOffset, (uint)run.Tile0, (uint)run.Bm, dsOff],
+                [gu, lora ?? gu, table], [to]);
+        }
     }
 
     /// <summary>A[p] = silu(GU[p][0, nff)) * GU[p][nff, 2 nff) for <paramref name="pairs"/> rows; with

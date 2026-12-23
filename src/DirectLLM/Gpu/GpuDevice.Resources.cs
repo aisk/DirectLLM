@@ -321,6 +321,28 @@ internal sealed unsafe partial class GpuDevice
         }
     }
 
+    private GpuBuffer? _disjointWrites;
+
+    /// <summary>The dispatches recorded until the returned scope is disposed write disjoint elements of
+    /// <paramref name="range"/> (and do not read them): they run without a UAV barrier between them, after the earlier
+    /// writes of the range. The writes stay pending for what follows the scope.</summary>
+    public DisjointWriteScope DisjointWrites(GpuBufferRange range)
+    {
+        if (_disjointWrites is not null)
+        {
+            throw new InvalidOperationException("disjoint write scopes do not nest");
+        }
+        Require(range, ResourceStates.UnorderedAccess);
+        _disjointWrites = range.Buffer;
+        return new DisjointWriteScope(this);
+    }
+
+    /// <summary>Ends <see cref="DisjointWrites"/>.</summary>
+    internal readonly ref struct DisjointWriteScope(GpuDevice device)
+    {
+        public void Dispose() => device._disjointWrites = null;
+    }
+
     /// <summary>Queue what <paramref name="range"/> needs before being accessed in
     /// <paramref name="state"/>: implicit promotion from COMMON, a transition, or
     /// a UAV barrier if it overlaps unordered writes.</summary>
@@ -334,7 +356,8 @@ internal sealed unsafe partial class GpuDevice
         }
         if (buffer.State == state)
         {
-            if (state == ResourceStates.UnorderedAccess && OverlapsPending(buffer, range))
+            if (state == ResourceStates.UnorderedAccess && !ReferenceEquals(buffer, _disjointWrites) &&
+                OverlapsPending(buffer, range))
             {
                 if (!HasUavBarrier(buffer))
                 {

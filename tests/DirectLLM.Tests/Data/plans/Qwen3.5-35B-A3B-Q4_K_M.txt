@@ -29,437 +29,437 @@ cpu batch: 512
 cpu context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 12.4 tok/s at 4096, 12.6 empty and 10.1 (81%) with 32768 full; 8.4 (68%) with 65536 full)
 cpu context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 12.4 tok/s at 4096, 12.6 empty and 10.1 (81%) with 32768 full; 8.4 (68%) with 65536 full)
 cpu agent: 32768 Slow mtp=False 0/40 head=False experts=on CPU est=11.201339732944241 #4A8C9FDC622BF6BF (auto:64K: the largest that costs nothing up front)
-1G ctx4k: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
-1G mtp: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
-1G ctx32k-b512: 4/40 head=False experts=on CPU est=11.811808453853583 #B6CB9F6656446CC3
-1G sessions3: 4/40 head=False experts=on CPU est=13.017994412871419 #E1FC8D638D2DC642
+1G ctx4k: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
+1G mtp: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
+1G ctx32k-b512: 4/40 head=False experts=on CPU est=11.811808453853583 #A7A24BBE87270DEA
+1G sessions3: 4/40 head=False experts=on CPU est=13.017994412871419 #1BB266161CF88C6F
 1G half-layers: throws OutOfVideoMemoryException: 20 GPU layers need 1189 MiB of video memory, 512 MiB are available; at most 6 layers fit (gpu-layers=6)
 1G all-layers: throws OutOfVideoMemoryException: 40 GPU layers need 2666 MiB of video memory, 512 MiB are available; at most 6 layers fit (gpu-layers=6)
 1G experts-cache: throws OutOfVideoMemoryException: 0 MiB leave room for only 0 expert slots
-1G experts-cpu: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
+1G experts-cpu: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
 1G experts-resident: throws OutOfVideoMemoryException: resident experts need 2784 MiB, 0 MiB are left after the other weights
-1G slots64: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
+1G slots64: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
 1G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-1G dml-on-16k: 6/40 head=False experts=on CPU est=12.788169188742936 #23EA93DB207BA05E
-1G dml-auto-16k: 6/40 head=False experts=on CPU est=12.788169188742936 #23EA93DB207BA05E
-1G dml-off-16k: 6/40 head=False experts=on CPU est=12.788169188742936 #23EA93DB207BA05E
-1G stream-on: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
+1G dml-on-16k: 6/40 head=False experts=on CPU est=12.788169188742936 #7D637FC16A8BEED9
+1G dml-auto-16k: 6/40 head=False experts=on CPU est=12.788169188742936 #7D637FC16A8BEED9
+1G dml-off-16k: 6/40 head=False experts=on CPU est=12.788169188742936 #7D637FC16A8BEED9
+1G stream-on: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
 1G stream-on-half: throws OutOfVideoMemoryException: 20 GPU layers need 1189 MiB of video memory, 512 MiB are available; at most 6 layers fit (gpu-layers=6)
-1G stream-off: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
-1G arena-2g: 6/40 head=False experts=on CPU est=3.099444289072081 #19C0430A6F626EB1
-1G source-mmap: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
-1G prefill-miss-cpu: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
-1G experts-cpu-miss-cpu: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
-1G decode-miss-upload: 6/40 head=False experts=on CPU est=13.362653381770233 #755C7A51A0CFE759
-1G speculate-auto: 6/40 head=False experts=on CPU est=13.362653381770233 #65E5463D53AB0E55
-1G speculate-on-mtp: 6/40 head=False experts=on CPU est=13.362653381770233 #FB029A95EA1581B7
-1G mtp-dml-on-16k: 6/40 head=False experts=on CPU est=12.788169188742936 #23EA93DB207BA05E
-1G vision: 6/40 head=False experts=on CPU est=13.362653381770233 #5B4D49F415B4616F
-1G vision-mtp: 6/40 head=False experts=on CPU est=13.362653381770233 #5B4D49F415B4616F
+1G stream-off: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
+1G arena-2g: 6/40 head=False experts=on CPU est=3.099444289072081 #A91E817A1EA9FDC8
+1G source-mmap: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
+1G prefill-miss-cpu: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
+1G experts-cpu-miss-cpu: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
+1G decode-miss-upload: 6/40 head=False experts=on CPU est=13.362653381770233 #4B92F19C35970CE0
+1G speculate-auto: 6/40 head=False experts=on CPU est=13.362653381770233 #C17A259D152A2893
+1G speculate-on-mtp: 6/40 head=False experts=on CPU est=13.362653381770233 #BE8614EC97B795A2
+1G mtp-dml-on-16k: 6/40 head=False experts=on CPU est=12.788169188742936 #7D637FC16A8BEED9
+1G vision: 6/40 head=False experts=on CPU est=13.362653381770233 #A1572F18DD36E2BB
+1G vision-mtp: 6/40 head=False experts=on CPU est=13.362653381770233 #A1572F18DD36E2BB
 1G batch: 128
 1G context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 13.4 tok/s at 4096, 13.6 empty and 12.1 (91%) with 16384 full; 32768 would cost GPU layers (5/40, head on CPU))
 1G context-batch: 16384 batch 256 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 13.4 tok/s at 4096, 13.6 empty and 12.1 (91%) with 16384 full; 32768 would cost GPU layers (5/40, head on CPU))
-1G agent: 32768 Slow mtp=False 5/40 head=False experts=on CPU est=11.951660051496438 #0913784692489E06 (auto:64K: 32768 for agents, paid up front (16384 would decode at 12.1 tok/s full))
-2G ctx4k: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
-2G mtp: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
-2G ctx32k-b512: 19/40 head=False experts=on CPU est=14.784131573509677 #3A2B887798FDD95D
-2G sessions3: 17/40 head=False experts=on CPU est=15.588409444951207 #55DC111534C9261F
-2G half-layers: 20/40 head=False experts=cached (85 slots) est=16.71537724113537 #99C64FD2EABA91DA
+1G agent: 32768 Slow mtp=False 5/40 head=False experts=on CPU est=11.951660051496438 #0998AB4E8E343079 (auto:64K: 32768 for agents, paid up front (16384 would decode at 12.1 tok/s full))
+2G ctx4k: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
+2G mtp: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
+2G ctx32k-b512: 19/40 head=False experts=on CPU est=14.784131573509677 #2F885C0615774CD0
+2G sessions3: 16/40 head=False experts=on CPU est=15.351342517563165 #698D8EA9610A1102
+2G half-layers: 20/40 head=False experts=cached (85 slots) est=16.71537724113537 #63A47E743062330E
 2G all-layers: throws OutOfVideoMemoryException: 40 GPU layers need 2666 MiB of video memory, 1536 MiB are available; at most 26 layers fit (gpu-layers=26)
 2G experts-cache: throws OutOfVideoMemoryException: 0 MiB leave room for only 0 expert slots
-2G experts-cpu: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
+2G experts-cpu: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
 2G experts-resident: throws OutOfVideoMemoryException: resident experts need 12065 MiB, 0 MiB are left after the other weights
-2G slots64: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
+2G slots64: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
 2G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-2G dml-on-16k: 23/40 head=False experts=on CPU est=16.58849817546287 #5A5C4DDE6F0803BB
-2G dml-auto-16k: 23/40 head=False experts=on CPU est=16.58849817546287 #5A5C4DDE6F0803BB
-2G dml-off-16k: 23/40 head=False experts=on CPU est=16.58849817546287 #5A5C4DDE6F0803BB
-2G stream-on: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
-2G stream-on-half: 20/40 head=False experts=cached (85 slots) est=16.71537724113537 #99C64FD2EABA91DA
-2G stream-off: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
-2G arena-2g: 26/40 head=False experts=on CPU est=3.2983846867482227 #211560DE8B7D6FE5
-2G source-mmap: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
-2G prefill-miss-cpu: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
-2G experts-cpu-miss-cpu: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
-2G decode-miss-upload: 26/40 head=False experts=on CPU est=18.058475385108594 #49849DB1DC6C070E
-2G speculate-auto: 26/40 head=False experts=on CPU est=18.058475385108594 #350FDDCCC43413A0
-2G speculate-on-mtp: 26/40 head=False experts=on CPU est=18.058475385108594 #4A900C1DDE97AF2C
-2G mtp-dml-on-16k: 23/40 head=False experts=on CPU est=16.58849817546287 #5A5C4DDE6F0803BB
-2G vision: 26/40 head=False experts=on CPU est=18.058475385108594 #C3616D4743753054
-2G vision-mtp: 26/40 head=False experts=on CPU est=18.058475385108594 #C3616D4743753054
+2G dml-on-16k: 23/40 head=False experts=on CPU est=16.58849817546287 #0F7170370B1175AE
+2G dml-auto-16k: 23/40 head=False experts=on CPU est=16.58849817546287 #0F7170370B1175AE
+2G dml-off-16k: 23/40 head=False experts=on CPU est=16.58849817546287 #0F7170370B1175AE
+2G stream-on: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
+2G stream-on-half: 20/40 head=False experts=cached (85 slots) est=16.71537724113537 #63A47E743062330E
+2G stream-off: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
+2G arena-2g: 26/40 head=False experts=on CPU est=3.2983846867482227 #7475DA35349DBB47
+2G source-mmap: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
+2G prefill-miss-cpu: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
+2G experts-cpu-miss-cpu: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
+2G decode-miss-upload: 26/40 head=False experts=on CPU est=18.058475385108594 #6A8A6352BAFA4F48
+2G speculate-auto: 26/40 head=False experts=on CPU est=18.058475385108594 #86F6CEE0B96DE6DD
+2G speculate-on-mtp: 26/40 head=False experts=on CPU est=18.058475385108594 #31EC121C81E101F7
+2G mtp-dml-on-16k: 23/40 head=False experts=on CPU est=16.58849817546287 #0F7170370B1175AE
+2G vision: 26/40 head=False experts=on CPU est=18.058475385108594 #4B2BADD991C182C1
+2G vision-mtp: 26/40 head=False experts=on CPU est=18.058475385108594 #4B2BADD991C182C1
 2G batch: 128
 2G context: 4096 (auto: est. decode 18.1 tok/s at 4096; 8192 would cost GPU layers (25/40, head on CPU))
 2G context-batch: 4096 batch 128 (auto: est. decode 18.1 tok/s at 4096; 8192 would cost GPU layers (25/40, head on CPU))
-2G agent: 32768 Slow mtp=False 21/40 head=False experts=on CPU est=15.399207183279108 #9388FB16DB1F2BEF (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (25/40, head on CPU)))
-4G ctx4k: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #B78B059E6D5CE412
-4G mtp: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #B78B059E6D5CE412
-4G ctx32k-b512: 40/40 head=True experts=on CPU est=31.96764233997997 #511857D8C931EE62
-4G sessions3: 39/40 head=False experts=on CPU est=23.41419255435634 #25B991E8FA844752
-4G half-layers: 20/40 head=False experts=cached (1073 slots) est=17.932561718643267 #8E3F6185103B24CD
-4G all-layers: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #B78B059E6D5CE412
-4G experts-cache: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #B78B059E6D5CE412
-4G experts-cpu: 40/40 head=True experts=on CPU (prefill: 259 VRAM slots) est=32.72605788000239 #3F1303CFB6551265
+2G agent: 32768 Slow mtp=False 21/40 head=False experts=on CPU est=15.399207183279108 #2B7D8D8E6CB5FCBF (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (25/40, head on CPU)))
+4G ctx4k: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #D529D2102C09E318
+4G mtp: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #D529D2102C09E318
+4G ctx32k-b512: 40/40 head=True experts=on CPU est=31.96764233997997 #8E4C1FA91C28B6BD
+4G sessions3: 39/40 head=False experts=on CPU est=23.41419255435634 #16E2D67F91F27DC8
+4G half-layers: 20/40 head=False experts=cached (1073 slots) est=17.932561718643267 #81810293360F27CA
+4G all-layers: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #D529D2102C09E318
+4G experts-cache: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #D529D2102C09E318
+4G experts-cpu: 40/40 head=True experts=on CPU (prefill: 258 VRAM slots) est=32.72605788000239 #664DE4A8D9849B1D
 4G experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 469 MiB are left after the other weights
-4G slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #87860ABA64AB4CB8
+4G slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #0EB5302086669C08
 4G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-4G dml-on-16k: 40/40 head=True experts=cached (257 slots) est=34.814489284381175 #0AC5D4B6287B82DB
-4G dml-auto-16k: 40/40 head=True experts=cached (257 slots) est=34.814489284381175 #0AC5D4B6287B82DB
-4G dml-off-16k: 40/40 head=True experts=cached (257 slots) est=34.814489284381175 #0AC5D4B6287B82DB
-4G stream-on: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #B78B059E6D5CE412
-4G stream-on-half: 20/40 head=False experts=cached (1073 slots) est=17.932561718643267 #8E3F6185103B24CD
-4G stream-off: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #B78B059E6D5CE412
-4G arena-2g: 40/40 head=True experts=cached (259 slots) est=4.1040263440275195 #2CF84D690EE36B67
-4G source-mmap: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #B78B059E6D5CE412
-4G prefill-miss-cpu: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #B78B059E6D5CE412
-4G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #916CC4E710516817
-4G decode-miss-upload: 40/40 head=True experts=on CPU (prefill: 259 VRAM slots) est=32.72605788000239 #3F1303CFB6551265
-4G speculate-auto: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #63C5B1726A76BA25
-4G speculate-on-mtp: 40/40 head=True experts=cached (259 slots) est=37.69445657398258 #A95601750CB33EC7
-4G mtp-dml-on-16k: 40/40 head=True experts=cached (257 slots) est=34.814489284381175 #0AC5D4B6287B82DB
-4G vision: 40/40 head=True experts=on CPU (prefill: 38 VRAM slots) est=32.72605788000239 #412E73109A5F5AC0
-4G vision-mtp: 40/40 head=True experts=on CPU (prefill: 38 VRAM slots) est=32.72605788000239 #412E73109A5F5AC0
+4G dml-on-16k: 40/40 head=True experts=cached (256 slots) est=34.79420779776133 #2C24E44C6727FE73
+4G dml-auto-16k: 40/40 head=True experts=cached (256 slots) est=34.79420779776133 #2C24E44C6727FE73
+4G dml-off-16k: 40/40 head=True experts=cached (256 slots) est=34.79420779776133 #2C24E44C6727FE73
+4G stream-on: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #D529D2102C09E318
+4G stream-on-half: 20/40 head=False experts=cached (1073 slots) est=17.932561718643267 #81810293360F27CA
+4G stream-off: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #D529D2102C09E318
+4G arena-2g: 40/40 head=True experts=cached (258 slots) est=4.1019298445066035 #BDAC34D4C4F54B89
+4G source-mmap: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #D529D2102C09E318
+4G prefill-miss-cpu: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #D529D2102C09E318
+4G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #5053C5DF9510CCE8
+4G decode-miss-upload: 40/40 head=True experts=on CPU (prefill: 258 VRAM slots) est=32.72605788000239 #664DE4A8D9849B1D
+4G speculate-auto: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #204D01F2820196E0
+4G speculate-on-mtp: 40/40 head=True experts=cached (258 slots) est=37.677330106099724 #F9B48070ED88C9A1
+4G mtp-dml-on-16k: 40/40 head=True experts=cached (256 slots) est=34.79420779776133 #2C24E44C6727FE73
+4G vision: 40/40 head=True experts=on CPU (prefill: 38 VRAM slots) est=32.72605788000239 #AFB020F68B957EB7
+4G vision-mtp: 40/40 head=True experts=on CPU (prefill: 38 VRAM slots) est=32.72605788000239 #AFB020F68B957EB7
 4G batch: 512
 4G context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 37.7 tok/s at 4096, 37.8 empty and 34.3 (91%) with 16384 full; 32768 would change the expert mode (on CPU))
 4G context-batch: 16384 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 37.7 tok/s at 4096, 37.8 empty and 34.3 (91%) with 16384 full; 32768 would change the expert mode (on CPU))
-4G agent: 32768 Slow mtp=False 40/40 head=True experts=on CPU est=31.96764233997997 #E24F979D38D4D341 (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU)))
-6G ctx4k: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #2B0CE9DA58CE0DF9
-6G mtp: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #2B0CE9DA58CE0DF9
-6G ctx32k-b512: 40/40 head=True experts=cached (1187 slots) est=40.401274207112905 #8E441F5B8EA318CC
-6G sessions3: 40/40 head=True experts=cached (587 slots) est=42.65488883373224 #E170BDF46E06F25B
-6G half-layers: 20/40 head=False experts=cached (2062 slots) est=18.512756054915528 #C99A638B89352ABF
-6G all-layers: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #2B0CE9DA58CE0DF9
-6G experts-cache: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #2B0CE9DA58CE0DF9
-6G experts-cpu: 40/40 head=True experts=on CPU (prefill: 1229 VRAM slots) est=32.72605788000239 #A7BD1FD7035D36F1
+4G agent: 32768 Slow mtp=False 40/40 head=True experts=on CPU est=31.96764233997997 #345E1972DA040E1B (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU)))
+6G ctx4k: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #E3A282A70FFD9F32
+6G mtp: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #E3A282A70FFD9F32
+6G ctx32k-b512: 40/40 head=True experts=cached (1186 slots) est=40.401274207112905 #55524158911CA1D3
+6G sessions3: 40/40 head=True experts=cached (586 slots) est=42.64119462670242 #E8DCEEBBD00F104F
+6G half-layers: 20/40 head=False experts=cached (2062 slots) est=18.512756054915528 #B62C211E2C94AEFB
+6G all-layers: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #E3A282A70FFD9F32
+6G experts-cache: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #E3A282A70FFD9F32
+6G experts-cpu: 40/40 head=True experts=on CPU (prefill: 1229 VRAM slots) est=32.72605788000239 #246541F918D42B65
 6G experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 2261 MiB are left after the other weights
-6G slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #A7A32C470ABDFA67
+6G slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #E55497D7F1BCFDBE
 6G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-6G dml-on-16k: 40/40 head=True experts=cached (1128 slots) est=42.052875853357165 #77752D08A95685B5
-6G dml-auto-16k: 40/40 head=True experts=cached (1227 slots) est=42.83053979512321 #CCFB37F1EC0D1E04
-6G dml-off-16k: 40/40 head=True experts=cached (1227 slots) est=42.83053979512321 #CCFB37F1EC0D1E04
-6G stream-on: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #2B0CE9DA58CE0DF9
-6G stream-on-half: 20/40 head=False experts=cached (2062 slots) est=18.512756054915528 #C99A638B89352ABF
-6G stream-off: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #2B0CE9DA58CE0DF9
-6G arena-2g: 40/40 head=True experts=cached (1229 slots) est=6.627445460228369 #AC6BEAD1F999CC56
-6G source-mmap: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #2B0CE9DA58CE0DF9
-6G prefill-miss-cpu: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #2B0CE9DA58CE0DF9
-6G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #8C558BAC54B6DB94
-6G decode-miss-upload: 40/40 head=True experts=on CPU (prefill: 1229 VRAM slots) est=32.72605788000239 #A7BD1FD7035D36F1
-6G speculate-auto: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #1E30F8962202C77B
-6G speculate-on-mtp: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #586B65AF3D0E4DA5
-6G mtp-dml-on-16k: 40/40 head=True experts=cached (1128 slots) est=42.052875853357165 #77752D08A95685B5
-6G vision: 40/40 head=True experts=cached (1009 slots) est=42.71666266592772 #E48C2E77988BF5BA
-6G vision-mtp: 40/40 head=True experts=cached (1009 slots) est=42.71666266592772 #E48C2E77988BF5BA
+6G dml-on-16k: 40/40 head=True experts=cached (1127 slots) est=42.03679997248896 #8ACBA91D017BEDF3
+6G dml-auto-16k: 40/40 head=True experts=cached (1227 slots) est=42.83053979512321 #A4A3343FCD6F4303
+6G dml-off-16k: 40/40 head=True experts=cached (1227 slots) est=42.83053979512321 #A4A3343FCD6F4303
+6G stream-on: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #E3A282A70FFD9F32
+6G stream-on-half: 20/40 head=False experts=cached (2062 slots) est=18.512756054915528 #B62C211E2C94AEFB
+6G stream-off: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #E3A282A70FFD9F32
+6G arena-2g: 40/40 head=True experts=cached (1229 slots) est=6.627445460228369 #67AAC462DE50DA9B
+6G source-mmap: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #E3A282A70FFD9F32
+6G prefill-miss-cpu: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #E3A282A70FFD9F32
+6G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #E18225D56F2BEA90
+6G decode-miss-upload: 40/40 head=True experts=on CPU (prefill: 1229 VRAM slots) est=32.72605788000239 #246541F918D42B65
+6G speculate-auto: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #D0141748F5103C0A
+6G speculate-on-mtp: 40/40 head=True experts=cached (1229 slots) est=44.47819204736039 #0C5ACF6DD01AE511
+6G mtp-dml-on-16k: 40/40 head=True experts=cached (1127 slots) est=42.03679997248896 #8ACBA91D017BEDF3
+6G vision: 40/40 head=True experts=cached (1008 slots) est=42.708438161296634 #7B78F0FB388428A4
+6G vision-mtp: 40/40 head=True experts=cached (1008 slots) est=42.708438161296634 #7B78F0FB388428A4
 6G batch: 1024
 6G context: 65536 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 44.5 tok/s at 4096, 44.6 empty and 37.2 (84%) with 65536 full; 131072 would change the expert mode (on CPU))
 6G context-batch: 65536 batch 256 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 44.5 tok/s at 4096, 44.6 empty and 37.2 (84%) with 65536 full; 131072 would change the expert mode (on CPU))
-6G agent: 65536 Ok mtp=False 40/40 head=True experts=cached (1220 slots) est=39.66446086453573 #C8319A04387C1890 (auto:64K: the target)
-10G ctx4k: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #670485C305A19758
-10G mtp: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #670485C305A19758
-10G ctx32k-b512: 40/40 head=True experts=cached (3242 slots) est=53.76309514779527 #F5E052754FF57337
-10G sessions3: 40/40 head=True experts=cached (2642 slots) est=54.20559048003401 #CD8F4117EEA9A55E
-10G half-layers: 20/40 head=False experts=cached (4117 slots) est=18.971994431874986 #29BF85B73AF597C6
-10G all-layers: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #670485C305A19758
-10G experts-cache: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #670485C305A19758
-10G experts-cpu: 40/40 head=True experts=on CPU (prefill: 3284 VRAM slots) est=32.72605788000239 #DC329EBE57B3B564
-10G experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 5986 MiB are left after the other weights
-10G slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #217DBC56AB9DE9A6
+6G agent: 65536 Ok mtp=False 40/40 head=True experts=cached (1220 slots) est=39.66446086453573 #B7EF67DA337BEDDF (auto:64K: the target)
+10G ctx4k: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #F0CC7887FBAF218B
+10G mtp: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #F0CC7887FBAF218B
+10G ctx32k-b512: 40/40 head=True experts=cached (3241 slots) est=53.730917947272815 #882C53A62775CEFB
+10G sessions3: 40/40 head=True experts=cached (2641 slots) est=54.199486636591175 #7D18666ED948CF33
+10G half-layers: 20/40 head=False experts=cached (4116 slots) est=18.971888661597358 #8613B49A8351BFD5
+10G all-layers: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #F0CC7887FBAF218B
+10G experts-cache: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #F0CC7887FBAF218B
+10G experts-cpu: 40/40 head=True experts=on CPU (prefill: 3284 VRAM slots) est=32.72605788000239 #2D778A22D0D8BF5F
+10G experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 5985 MiB are left after the other weights
+10G slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #30AFE02DB67A01C8
 10G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-10G dml-on-16k: 40/40 head=True experts=cached (3101 slots) est=55.15551517700596 #AEA32FF1CB2958FA
-10G dml-auto-16k: 40/40 head=True experts=cached (3282 slots) est=56.17566705231388 #CBA2969651032A70
-10G dml-off-16k: 40/40 head=True experts=cached (3282 slots) est=56.17566705231388 #CBA2969651032A70
-10G stream-on: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #670485C305A19758
-10G stream-on-half: 20/40 head=False experts=cached (4117 slots) est=18.971994431874986 #29BF85B73AF597C6
-10G stream-off: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #670485C305A19758
-10G arena-2g: 40/40 head=True experts=cached (3284 slots) est=18.183284527396523 #D9CF11783D43A3E8
-10G source-mmap: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #670485C305A19758
-10G prefill-miss-cpu: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #670485C305A19758
-10G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #89BBFA131B298A59
-10G decode-miss-upload: 40/40 head=True experts=cached (3284 slots) est=44.08122252376583 #474CE59ECC4F24ED
-10G speculate-auto: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #338670F09EEA9F3E
-10G speculate-on-mtp: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #DD31A7DC7B4851A5
-10G mtp-dml-on-16k: 40/40 head=True experts=cached (3101 slots) est=55.15551517700596 #AEA32FF1CB2958FA
-10G vision: 40/40 head=True experts=cached (3064 slots) est=56.68943069043114 #94F5F9638CA1C1FD
-10G vision-mtp: 40/40 head=True experts=cached (3064 slots) est=56.68943069043114 #94F5F9638CA1C1FD
+10G dml-on-16k: 40/40 head=True experts=cached (3100 slots) est=55.15551517700596 #58AD31BA1D39BB15
+10G dml-auto-16k: 40/40 head=True experts=cached (3282 slots) est=56.17566705231388 #1C40E2D67D6E80E0
+10G dml-off-16k: 40/40 head=True experts=cached (3282 slots) est=56.17566705231388 #1C40E2D67D6E80E0
+10G stream-on: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #F0CC7887FBAF218B
+10G stream-on-half: 20/40 head=False experts=cached (4116 slots) est=18.971888661597358 #8613B49A8351BFD5
+10G stream-off: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #F0CC7887FBAF218B
+10G arena-2g: 40/40 head=True experts=cached (3284 slots) est=18.183284527396523 #9CC7C88895D3B47B
+10G source-mmap: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #F0CC7887FBAF218B
+10G prefill-miss-cpu: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #F0CC7887FBAF218B
+10G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #C982682234B78AAD
+10G decode-miss-upload: 40/40 head=True experts=cached (3284 slots) est=44.08122252376583 #991E56AF2853667B
+10G speculate-auto: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #0036F5E8E4549D96
+10G speculate-on-mtp: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #31DA04C9535657F4
+10G mtp-dml-on-16k: 40/40 head=True experts=cached (3100 slots) est=55.15551517700596 #58AD31BA1D39BB15
+10G vision: 40/40 head=True experts=cached (3063 slots) est=56.6837575749869 #79E9C578F0D8C4C2
+10G vision-mtp: 40/40 head=True experts=cached (3063 slots) est=56.6837575749869 #79E9C578F0D8C4C2
 10G batch: 2048
 10G context: 65536 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 57.9 tok/s at 4096, 58.2 empty and 46.0 (79%) with 65536 full; 37.3 (64%) with 131072 full)
-10G context-batch: 65536 batch 2048 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 57.9 tok/s at 4096, 58.2 empty and 46.0 (79%) with 65536 full; 37.3 (64%) with 131072 full)
-10G agent: 65536 Ok mtp=False 40/40 head=True experts=cached (3275 slots) est=49.82911767679633 #C4FC115D99F3A06A (auto:64K: the target)
-14G ctx4k: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #C1B11A52563A8353
-14G mtp: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #C1B11A52563A8353
-14G ctx32k-b512: 40/40 head=True experts=cached (5321 slots) est=62.87142088261353 #47CA86BF40AEDC5F
-14G sessions3: 40/40 head=True experts=cached (4720 slots) est=64.72473890021321 #B32533CFAD1F1AB6
-14G half-layers: 20/40 head=False experts=resident est=19.763618021979013 #12A63F5285A7E203
-14G all-layers: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #C1B11A52563A8353
-14G experts-cache: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #C1B11A52563A8353
-14G experts-cpu: 40/40 head=True experts=on CPU (prefill: 5363 VRAM slots) est=31.226734874227102 #2991FFE10D5A4E1D
+10G context-batch: 65536 batch 1024 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 57.9 tok/s at 4096, 58.2 empty and 46.0 (79%) with 65536 full; 37.3 (64%) with 131072 full)
+10G agent: 65536 Ok mtp=False 40/40 head=True experts=cached (3275 slots) est=49.82911767679633 #B742C6D28C51406F (auto:64K: the target)
+14G ctx4k: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #F347F67E06BF2E85
+14G mtp: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #F347F67E06BF2E85
+14G ctx32k-b512: 40/40 head=True experts=cached (5320 slots) est=62.84031354313859 #E7112A5F0A92AEC3
+14G sessions3: 40/40 head=True experts=cached (4720 slots) est=64.72473890021321 #00C9ECC0D87CF9CA
+14G half-layers: 20/40 head=False experts=resident est=19.763618021979013 #B413A222F5FA77C9
+14G all-layers: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #F347F67E06BF2E85
+14G experts-cache: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #F347F67E06BF2E85
+14G experts-cpu: 40/40 head=True experts=on CPU (prefill: 5363 VRAM slots) est=31.226734874227102 #F3D814A5F6217D35
 14G experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 9754 MiB are left after the other weights
-14G slots64: 40/40 head=True experts=cached (64 slots) est=32.33305148925463 #6EEC696D07F3AC6A
+14G slots64: 40/40 head=True experts=cached (64 slots) est=32.33305148925463 #9C74E227BBAFF579
 14G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-14G dml-on-16k: 40/40 head=True experts=cached (5180 slots) est=64.65061705136576 #1A2A81362B4F9032
-14G dml-auto-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #686998C06A938609
-14G dml-off-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #686998C06A938609
-14G stream-on: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #C1B11A52563A8353
-14G stream-on-half: 20/40 head=False experts=resident est=19.763618021979013 #12A63F5285A7E203
-14G stream-off: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #C1B11A52563A8353
-14G arena-2g: 40/40 head=True experts=cached (5363 slots) est=40.96919908236524 #AD8E639F13DFB81F
-14G source-mmap: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #3BF5BF963A949F10
-14G prefill-miss-cpu: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #C1B11A52563A8353
-14G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=31.226734874227102 #EADD883C5BCBC0D8
-14G decode-miss-upload: 40/40 head=True experts=cached (5363 slots) est=57.958604045266625 #AF78144B23E26E9F
-14G speculate-auto: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #49DDDFAD9904DA89
-14G speculate-on-mtp: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #6E983B91895AD16A
-14G mtp-dml-on-16k: 40/40 head=True experts=cached (5180 slots) est=64.65061705136576 #1A2A81362B4F9032
-14G vision: 40/40 head=True experts=cached (5142 slots) est=66.355337034014 #B2989F9EA1740F75
-14G vision-mtp: 40/40 head=True experts=cached (5142 slots) est=66.355337034014 #B2989F9EA1740F75
+14G dml-on-16k: 40/40 head=True experts=cached (5179 slots) est=64.65061705136576 #D73B2CB65A6ADB18
+14G dml-auto-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #84AB1F9A8D5188EA
+14G dml-off-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #84AB1F9A8D5188EA
+14G stream-on: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #F347F67E06BF2E85
+14G stream-on-half: 20/40 head=False experts=resident est=19.763618021979013 #B413A222F5FA77C9
+14G stream-off: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #F347F67E06BF2E85
+14G arena-2g: 40/40 head=True experts=cached (5363 slots) est=40.96919908236524 #225655BD452C7BAD
+14G source-mmap: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #E50DADD915D2E6AE
+14G prefill-miss-cpu: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #F347F67E06BF2E85
+14G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=31.226734874227102 #7F671DD510E333FF
+14G decode-miss-upload: 40/40 head=True experts=cached (5363 slots) est=57.958604045266625 #5B12DA882E3457EF
+14G speculate-auto: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #24D608F7C669B423
+14G speculate-on-mtp: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #A351B1A5247ECA4C
+14G mtp-dml-on-16k: 40/40 head=True experts=cached (5179 slots) est=64.65061705136576 #D73B2CB65A6ADB18
+14G vision: 40/40 head=True experts=cached (5142 slots) est=66.355337034014 #AB45C5B67CD66A38
+14G vision-mtp: 40/40 head=True experts=cached (5142 slots) est=66.355337034014 #AB45C5B67CD66A38
 14G batch: 2048
 14G context: 65536 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 67.1 tok/s at 4096, 67.6 empty and 53.5 (80%) with 65536 full; 43.9 (65%) with 131072 full)
 14G context-batch: 65536 batch 2048 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 67.1 tok/s at 4096, 67.6 empty and 53.5 (80%) with 65536 full; 43.9 (65%) with 131072 full)
-14G agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5354 slots) est=58.70727888802067 #5CB40B9E16C4435A (auto:64K: the target)
-24G ctx4k: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G mtp: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G ctx32k-b512: 40/40 head=True experts=cached (9024 slots) est=71.44027187191885 #F8CFC804F71555B9
-24G sessions3: 40/40 head=True experts=cached (9006 slots) est=75.31895967922976 #889E7D086DF3B38A
-24G half-layers: 20/40 head=False experts=resident est=19.763618021979013 #2735643919A30F7B
-24G all-layers: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G experts-cache: 40/40 head=True experts=cached (9006 slots) est=75.31895967922976 #C9052EF756BB4D67
-24G experts-cpu: 40/40 head=True experts=on CPU (prefill: 9006 VRAM slots) est=32.72605788000239 #B41B0CDBF60C3120
-24G experts-resident: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #51EB1BFF69807820
+14G agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5353 slots) est=58.70727888802067 #15F99A10240CAE72 (auto:64K: the target)
+24G ctx4k: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G mtp: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G ctx32k-b512: 40/40 head=True experts=cached (9024 slots) est=71.44027187191885 #A97AE9520D743625
+24G sessions3: 40/40 head=True experts=cached (9006 slots) est=75.31895967922976 #89874FEBEDFB8F5C
+24G half-layers: 20/40 head=False experts=resident est=19.763618021979013 #18C5681247FD9244
+24G all-layers: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G experts-cache: 40/40 head=True experts=cached (9006 slots) est=75.31895967922976 #08DC89DF8D733688
+24G experts-cpu: 40/40 head=True experts=on CPU (prefill: 9006 VRAM slots) est=32.72605788000239 #A4D16A8FE7AF06BC
+24G experts-resident: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #3C1740BD4CA637CD
 24G slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-24G dml-on-16k: 40/40 head=True experts=resident est=104.54159563473944 #AC7F8DDA2CEAD017
-24G dml-auto-16k: 40/40 head=True experts=resident est=104.54159563473944 #4FD2854B9078CBE2
-24G dml-off-16k: 40/40 head=True experts=resident est=104.54159563473944 #4FD2854B9078CBE2
-24G stream-on: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G stream-on-half: 20/40 head=False experts=resident est=19.763618021979013 #2735643919A30F7B
-24G stream-off: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G arena-2g: 40/40 head=True experts=resident est=108.05108885990288 #85144D3F23CDF6F3
-24G source-mmap: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G prefill-miss-cpu: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #AEC9E04E884EFABA
-24G decode-miss-upload: 40/40 head=True experts=resident est=108.05108885990288 #96A618FFDD94B63F
-24G speculate-auto: 40/40 head=True experts=resident est=108.05108885990288 #4DC7CF751366C874
-24G speculate-on-mtp: 40/40 head=True experts=resident est=108.05108885990288 #FABB9BE6FCD2FC0E
-24G mtp-dml-on-16k: 40/40 head=True experts=resident est=104.54159563473944 #AC7F8DDA2CEAD017
-24G vision: 40/40 head=True experts=resident est=108.05108885990288 #0D90DE9C4FD2F010
-24G vision-mtp: 40/40 head=True experts=resident est=108.05108885990288 #0D90DE9C4FD2F010
+24G dml-on-16k: 40/40 head=True experts=resident est=104.54159563473944 #60E5042EB8382977
+24G dml-auto-16k: 40/40 head=True experts=resident est=104.54159563473944 #80AD3EA5913E3603
+24G dml-off-16k: 40/40 head=True experts=resident est=104.54159563473944 #80AD3EA5913E3603
+24G stream-on: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G stream-on-half: 20/40 head=False experts=resident est=19.763618021979013 #18C5681247FD9244
+24G stream-off: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G arena-2g: 40/40 head=True experts=resident est=108.05108885990288 #9DAA4DCFCE6BAD8F
+24G source-mmap: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G prefill-miss-cpu: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #4ED06F27719BEA70
+24G decode-miss-upload: 40/40 head=True experts=resident est=108.05108885990288 #13408E7E05565FF4
+24G speculate-auto: 40/40 head=True experts=resident est=108.05108885990288 #F14197B7B56FDDC4
+24G speculate-on-mtp: 40/40 head=True experts=resident est=108.05108885990288 #453D110FF3E13BF9
+24G mtp-dml-on-16k: 40/40 head=True experts=resident est=104.54159563473944 #60E5042EB8382977
+24G vision: 40/40 head=True experts=resident est=108.05108885990288 #2D53BFEF3C4D0A91
+24G vision-mtp: 40/40 head=True experts=resident est=108.05108885990288 #2D53BFEF3C4D0A91
 24G batch: 512
 24G context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 108.1 tok/s at 4096, 109.3 empty and 92.5 (86%) with 32768 full; 65536 would change the expert mode (cached (9024 slots)))
 24G context-batch: 32768 batch 256 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 108.1 tok/s at 4096, 109.3 empty and 92.5 (86%) with 32768 full; 65536 would change the expert mode (cached (9024 slots)))
-24G agent: 32768 Ok mtp=False 40/40 head=True experts=resident est=100.20218078541784 #9BC273D7FD686AEF (auto:64K: the largest that costs nothing up front)
-8G-ram8 ctx4k: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #66E4745C4C16CA55
-8G-ram8 mtp: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #66E4745C4C16CA55
-8G-ram8 ctx32k-b512: 40/40 head=True experts=cached (2202 slots) est=13.532689534476937 #305308AB2AEACBBF
-8G-ram8 sessions3: 40/40 head=True experts=cached (1602 slots) est=11.872629707025565 #5E8356A980467732
-8G-ram8 half-layers: 20/40 head=False experts=cached (3077 slots) est=5.994369994958062 #A7BD25DDCB566B88
-8G-ram8 all-layers: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #66E4745C4C16CA55
-8G-ram8 experts-cache: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #66E4745C4C16CA55
-8G-ram8 experts-cpu: 40/40 head=True experts=on CPU (prefill: 2245 VRAM slots) est=5.281110421073346 #0F5C665FECD687D8
-8G-ram8 experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 4102 MiB are left after the other weights
-8G-ram8 slots64: 40/40 head=True experts=cached (64 slots) est=5.4680190035439695 #04BEACD4C8C0EF3F
+24G agent: 32768 Ok mtp=False 40/40 head=True experts=resident est=100.20218078541784 #776F224EB7EAA07F (auto:64K: the largest that costs nothing up front)
+8G-ram8 ctx4k: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #1A982D3B71CA5AB9
+8G-ram8 mtp: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #1A982D3B71CA5AB9
+8G-ram8 ctx32k-b512: 40/40 head=True experts=cached (2202 slots) est=13.532689534476937 #7C54E42E8C0CB91A
+8G-ram8 sessions3: 40/40 head=True experts=cached (1602 slots) est=11.872629707025565 #D92C4E2C68A63340
+8G-ram8 half-layers: 20/40 head=False experts=cached (3077 slots) est=5.994369994958062 #0E15CEC2B969CE8A
+8G-ram8 all-layers: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #1A982D3B71CA5AB9
+8G-ram8 experts-cache: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #1A982D3B71CA5AB9
+8G-ram8 experts-cpu: 40/40 head=True experts=on CPU (prefill: 2245 VRAM slots) est=5.281110421073346 #A22935D7E42012AE
+8G-ram8 experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 4101 MiB are left after the other weights
+8G-ram8 slots64: 40/40 head=True experts=cached (64 slots) est=5.4680190035439695 #D0BCC74BA82F1F97
 8G-ram8 slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-8G-ram8 dml-on-16k: 40/40 head=True experts=cached (2243 slots) est=15.077539100050645 #D9568113569416FA
-8G-ram8 dml-auto-16k: 40/40 head=True experts=cached (2243 slots) est=15.077539100050645 #D9568113569416FA
-8G-ram8 dml-off-16k: 40/40 head=True experts=cached (2243 slots) est=15.077539100050645 #D9568113569416FA
-8G-ram8 stream-on: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #66E4745C4C16CA55
-8G-ram8 stream-on-half: 20/40 head=False experts=cached (3077 slots) est=5.994369994958062 #A7BD25DDCB566B88
-8G-ram8 stream-off: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #66E4745C4C16CA55
-8G-ram8 arena-2g: 40/40 head=True experts=cached (2245 slots) est=11.039835136491444 #D7D38C5BCDF106FB
-8G-ram8 source-mmap: 40/40 head=True experts=cached (2245 slots) est=24.989630370316753 #C01A955A079C8918
-8G-ram8 prefill-miss-cpu: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #66E4745C4C16CA55
-8G-ram8 experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=5.281110421073346 #3FDE3D13A167D42B
-8G-ram8 decode-miss-upload: 40/40 head=True experts=cached (2245 slots) est=14.165086142852125 #9EF90D29F92DA888
-8G-ram8 speculate-auto: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #E4FFC9CBF9CB9B9C
-8G-ram8 speculate-on-mtp: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #8893D769DF636EAD
-8G-ram8 mtp-dml-on-16k: 40/40 head=True experts=cached (2243 slots) est=15.077539100050645 #D9568113569416FA
-8G-ram8 vision: 40/40 head=True experts=cached (2024 slots) est=13.534871720256676 #E3B68707BDB4C58B
-8G-ram8 vision-mtp: 40/40 head=True experts=cached (2024 slots) est=13.534871720256676 #E3B68707BDB4C58B
+8G-ram8 dml-on-16k: 40/40 head=True experts=cached (2242 slots) est=15.077539100050645 #EB4F464F4A881C18
+8G-ram8 dml-auto-16k: 40/40 head=True experts=cached (2242 slots) est=15.077539100050645 #EB4F464F4A881C18
+8G-ram8 dml-off-16k: 40/40 head=True experts=cached (2242 slots) est=15.077539100050645 #EB4F464F4A881C18
+8G-ram8 stream-on: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #1A982D3B71CA5AB9
+8G-ram8 stream-on-half: 20/40 head=False experts=cached (3077 slots) est=5.994369994958062 #0E15CEC2B969CE8A
+8G-ram8 stream-off: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #1A982D3B71CA5AB9
+8G-ram8 arena-2g: 40/40 head=True experts=cached (2245 slots) est=11.039835136491444 #8FCE661D0A1D8492
+8G-ram8 source-mmap: 40/40 head=True experts=cached (2245 slots) est=24.989630370316753 #449F4B6BF12E6379
+8G-ram8 prefill-miss-cpu: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #1A982D3B71CA5AB9
+8G-ram8 experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=5.281110421073346 #C0F6481FFBD07FEF
+8G-ram8 decode-miss-upload: 40/40 head=True experts=cached (2245 slots) est=14.165086142852125 #BC603D698D6F7C21
+8G-ram8 speculate-auto: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #00F2CF3BFC18CAA0
+8G-ram8 speculate-on-mtp: 40/40 head=True experts=cached (2245 slots) est=16.154961954794494 #C7CD4352276C4502
+8G-ram8 mtp-dml-on-16k: 40/40 head=True experts=cached (2242 slots) est=15.077539100050645 #EB4F464F4A881C18
+8G-ram8 vision: 40/40 head=True experts=cached (2024 slots) est=13.534871720256676 #6803A0FAD533F193
+8G-ram8 vision-mtp: 40/40 head=True experts=cached (2024 slots) est=13.534871720256676 #6803A0FAD533F193
 8G-ram8 batch: 512
 8G-ram8 context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 16.2 tok/s at 4096, 16.1 empty and 13.6 (84%) with 32768 full; 11.3 (70%) with 65536 full)
 8G-ram8 context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 16.2 tok/s at 4096, 16.1 empty and 13.6 (84%) with 32768 full; 11.3 (70%) with 65536 full)
-8G-ram8 agent: 32768 Ok mtp=False 40/40 head=True experts=cached (2240 slots) est=13.792306029492343 #EF03E92E537F8BBD (auto:64K: the largest that costs nothing up front)
-14G-ramlimit6 ctx4k: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #61C6AB0BC80479D2
-14G-ramlimit6 mtp: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #61C6AB0BC80479D2
-14G-ramlimit6 ctx32k-b512: 40/40 head=True experts=cached (5321 slots) est=53.74400490011752 #6F2AB3F4C1470A3B
-14G-ramlimit6 sessions3: 40/40 head=True experts=cached (4720 slots) est=52.86302586996162 #03115FA052E1B95E
-14G-ramlimit6 half-layers: 20/40 head=False experts=resident est=15.593022898777853 #D63427C17A6917AF
-14G-ramlimit6 all-layers: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #61C6AB0BC80479D2
-14G-ramlimit6 experts-cache: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #61C6AB0BC80479D2
-14G-ramlimit6 experts-cpu: 40/40 head=True experts=on CPU (prefill: 5363 VRAM slots) est=8.764448743166485 #E1D7C418B84B23E2
+8G-ram8 agent: 32768 Ok mtp=False 40/40 head=True experts=cached (2240 slots) est=13.792306029492343 #0E0511248B37D8B7 (auto:64K: the largest that costs nothing up front)
+14G-ramlimit6 ctx4k: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #F843B53849682BD1
+14G-ramlimit6 mtp: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #F843B53849682BD1
+14G-ramlimit6 ctx32k-b512: 40/40 head=True experts=cached (5320 slots) est=53.6595804249806 #F893D5CCE347B367
+14G-ramlimit6 sessions3: 40/40 head=True experts=cached (4720 slots) est=52.86302586996162 #7DD0789985E2C5D9
+14G-ramlimit6 half-layers: 20/40 head=False experts=resident est=15.593022898777853 #F66EF3F155389285
+14G-ramlimit6 all-layers: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #F843B53849682BD1
+14G-ramlimit6 experts-cache: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #F843B53849682BD1
+14G-ramlimit6 experts-cpu: 40/40 head=True experts=on CPU (prefill: 5363 VRAM slots) est=8.764448743166485 #4B72607A267EC0C6
 14G-ramlimit6 experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 9754 MiB are left after the other weights
-14G-ramlimit6 slots64: 40/40 head=True experts=cached (64 slots) est=9.090162130263197 #ABBDE5A360080545
+14G-ramlimit6 slots64: 40/40 head=True experts=cached (64 slots) est=9.090162130263197 #68ACA2EC8E6BD4E5
 14G-ramlimit6 slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-14G-ramlimit6 dml-on-16k: 40/40 head=True experts=cached (5261 slots) est=56.004382618768275 #24507450946DB72F
-14G-ramlimit6 dml-auto-16k: 40/40 head=True experts=cached (5361 slots) est=56.95048325210096 #43CE4573F4DD0282
-14G-ramlimit6 dml-off-16k: 40/40 head=True experts=cached (5361 slots) est=56.95048325210096 #43CE4573F4DD0282
-14G-ramlimit6 stream-on: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #61C6AB0BC80479D2
-14G-ramlimit6 stream-on-half: 20/40 head=False experts=resident est=15.593022898777853 #D63427C17A6917AF
-14G-ramlimit6 stream-off: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #61C6AB0BC80479D2
-14G-ramlimit6 arena-2g: 40/40 head=True experts=cached (5363 slots) est=40.96919908236524 #4560A6A80F9FA814
-14G-ramlimit6 source-mmap: 40/40 head=True experts=cached (5363 slots) est=59.341370331931024 #AEA8ED1C6D5B4CB0
-14G-ramlimit6 prefill-miss-cpu: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #61C6AB0BC80479D2
-14G-ramlimit6 experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=8.764448743166485 #B5E5E8ABBA3314A4
-14G-ramlimit6 decode-miss-upload: 40/40 head=True experts=cached (5363 slots) est=52.046864981532046 #9B0704252D717295
-14G-ramlimit6 speculate-auto: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #33CB2C9E0072E64E
-14G-ramlimit6 speculate-on-mtp: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #94D1E6F1007BB7CB
-14G-ramlimit6 mtp-dml-on-16k: 40/40 head=True experts=cached (5261 slots) est=56.004382618768275 #24507450946DB72F
-14G-ramlimit6 vision: 40/40 head=True experts=cached (5142 slots) est=55.98972660743057 #242A3AB4AD3AB4D9
-14G-ramlimit6 vision-mtp: 40/40 head=True experts=cached (5142 slots) est=55.98972660743057 #242A3AB4AD3AB4D9
+14G-ramlimit6 dml-on-16k: 40/40 head=True experts=cached (5261 slots) est=56.004382618768275 #7FF54C5F8087F891
+14G-ramlimit6 dml-auto-16k: 40/40 head=True experts=cached (5361 slots) est=56.95048325210096 #4A439AD83332AB16
+14G-ramlimit6 dml-off-16k: 40/40 head=True experts=cached (5361 slots) est=56.95048325210096 #4A439AD83332AB16
+14G-ramlimit6 stream-on: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #F843B53849682BD1
+14G-ramlimit6 stream-on-half: 20/40 head=False experts=resident est=15.593022898777853 #F66EF3F155389285
+14G-ramlimit6 stream-off: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #F843B53849682BD1
+14G-ramlimit6 arena-2g: 40/40 head=True experts=cached (5363 slots) est=40.96919908236524 #5FB8FCC5CCD0726C
+14G-ramlimit6 source-mmap: 40/40 head=True experts=cached (5363 slots) est=59.341370331931024 #6A5EA5483CF99CA3
+14G-ramlimit6 prefill-miss-cpu: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #F843B53849682BD1
+14G-ramlimit6 experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=8.764448743166485 #69CE026AB6AB4F69
+14G-ramlimit6 decode-miss-upload: 40/40 head=True experts=cached (5363 slots) est=52.046864981532046 #249D31D38BCCF0C8
+14G-ramlimit6 speculate-auto: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #8457216C14897041
+14G-ramlimit6 speculate-on-mtp: 40/40 head=True experts=cached (5363 slots) est=59.33816793767742 #4E5E4CCC6EA30552
+14G-ramlimit6 mtp-dml-on-16k: 40/40 head=True experts=cached (5261 slots) est=56.004382618768275 #7FF54C5F8087F891
+14G-ramlimit6 vision: 40/40 head=True experts=cached (5142 slots) est=55.98972660743057 #846F12E39E2A1E9A
+14G-ramlimit6 vision-mtp: 40/40 head=True experts=cached (5142 slots) est=55.98972660743057 #846F12E39E2A1E9A
 14G-ramlimit6 batch: 1024
 14G-ramlimit6 context: 65536 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 59.3 tok/s at 4096, 59.6 empty and 44.9 (76%) with 65536 full; 34.5 (58%) with 131072 full)
 14G-ramlimit6 context-batch: 65536 batch 1024 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 59.3 tok/s at 4096, 59.6 empty and 44.9 (76%) with 65536 full; 34.5 (58%) with 131072 full)
-14G-ramlimit6 agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5354 slots) est=48.566560031995614 #CCA0005CE3361D5E (auto:64K: the target)
-6G-uma ctx4k: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #84255F64CF9FED10
-6G-uma mtp: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #84255F64CF9FED10
-6G-uma ctx32k-b512: 40/40 head=True experts=cached (1187 slots) est=35.12744199217487 #36F9A9E1B9D7D1B0
-6G-uma sessions3: 40/40 head=True experts=cached (587 slots) est=36.86684858382914 #EAE3C54C3D8E094A
-6G-uma half-layers: 20/40 head=False experts=cached (2062 slots) est=18.187830085450813 #DB33A47FF1B563B5
-6G-uma all-layers: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #84255F64CF9FED10
-6G-uma experts-cache: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #84255F64CF9FED10
-6G-uma experts-cpu: 40/40 head=True experts=on CPU (prefill: 1229 VRAM slots) est=32.72605788000239 #015F006D1CBA9F95
+14G-ramlimit6 agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5353 slots) est=48.566560031995614 #DE0742FA7CA0196E (auto:64K: the target)
+6G-uma ctx4k: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #C0F5F58781E6A34D
+6G-uma mtp: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #C0F5F58781E6A34D
+6G-uma ctx32k-b512: 40/40 head=True experts=cached (1186 slots) est=35.12744199217487 #15E58D4EF4144A42
+6G-uma sessions3: 40/40 head=True experts=cached (586 slots) est=36.855911880625456 #2D1540CE1AC6DD49
+6G-uma half-layers: 20/40 head=False experts=cached (2062 slots) est=18.187830085450813 #57248CCDF1A7287C
+6G-uma all-layers: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #C0F5F58781E6A34D
+6G-uma experts-cache: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #C0F5F58781E6A34D
+6G-uma experts-cpu: 40/40 head=True experts=on CPU (prefill: 1229 VRAM slots) est=32.72605788000239 #3AC69DFC87EEB706
 6G-uma experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 2261 MiB are left after the other weights
-6G-uma slots64: 40/40 head=True experts=on CPU (prefill: 64 VRAM slots) est=32.72605788000239 #EB581D67D91C7082
+6G-uma slots64: 40/40 head=True experts=on CPU (prefill: 64 VRAM slots) est=32.72605788000239 #EA5D8464C4906019
 6G-uma slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-6G-uma dml-on-16k: 40/40 head=True experts=cached (1128 slots) est=36.41399821357743 #30FCF39287FA8FD7
-6G-uma dml-auto-16k: 40/40 head=True experts=cached (1227 slots) est=37.039960345827076 #A0A92D64445FBD8E
-6G-uma dml-off-16k: 40/40 head=True experts=cached (1227 slots) est=37.039960345827076 #A0A92D64445FBD8E
-6G-uma stream-on: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #84255F64CF9FED10
-6G-uma stream-on-half: 20/40 head=False experts=cached (2062 slots) est=18.187830085450813 #DB33A47FF1B563B5
-6G-uma stream-off: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #84255F64CF9FED10
-6G-uma arena-2g: 40/40 head=True experts=cached (1229 slots) est=6.473032391145265 #64AF01415E9B4027
-6G-uma source-mmap: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #84255F64CF9FED10
-6G-uma prefill-miss-cpu: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #84255F64CF9FED10
-6G-uma experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #CB09E8D69CF46344
-6G-uma decode-miss-upload: 40/40 head=True experts=on CPU (prefill: 1229 VRAM slots) est=32.72605788000239 #015F006D1CBA9F95
-6G-uma speculate-auto: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #4EC5A2BA8CB98F6D
-6G-uma speculate-on-mtp: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #81E88CDDE13A9573
-6G-uma mtp-dml-on-16k: 40/40 head=True experts=cached (1128 slots) est=36.41399821357743 #30FCF39287FA8FD7
-6G-uma vision: 40/40 head=True experts=cached (1009 slots) est=36.91619808418736 #196E5995ABC5C4C0
-6G-uma vision-mtp: 40/40 head=True experts=cached (1009 slots) est=36.91619808418736 #196E5995ABC5C4C0
+6G-uma dml-on-16k: 40/40 head=True experts=cached (1127 slots) est=36.40112235871832 #E5097145415977FD
+6G-uma dml-auto-16k: 40/40 head=True experts=cached (1227 slots) est=37.039960345827076 #4D05CE774493765C
+6G-uma dml-off-16k: 40/40 head=True experts=cached (1227 slots) est=37.039960345827076 #4D05CE774493765C
+6G-uma stream-on: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #C0F5F58781E6A34D
+6G-uma stream-on-half: 20/40 head=False experts=cached (2062 slots) est=18.187830085450813 #57248CCDF1A7287C
+6G-uma stream-off: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #C0F5F58781E6A34D
+6G-uma arena-2g: 40/40 head=True experts=cached (1229 slots) est=6.473032391145265 #13F53D5DFE7DBCC7
+6G-uma source-mmap: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #C0F5F58781E6A34D
+6G-uma prefill-miss-cpu: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #C0F5F58781E6A34D
+6G-uma experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #2D657273DC2C8701
+6G-uma decode-miss-upload: 40/40 head=True experts=on CPU (prefill: 1229 VRAM slots) est=32.72605788000239 #3AC69DFC87EEB706
+6G-uma speculate-auto: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #D1668B31F964F1DB
+6G-uma speculate-on-mtp: 40/40 head=True experts=cached (1229 slots) est=38.34013554456478 #4559C4249CB0A068
+6G-uma mtp-dml-on-16k: 40/40 head=True experts=cached (1127 slots) est=36.40112235871832 #E5097145415977FD
+6G-uma vision: 40/40 head=True experts=cached (1008 slots) est=36.90962331337225 #A6692AE49C2B70F7
+6G-uma vision-mtp: 40/40 head=True experts=cached (1008 slots) est=36.90962331337225 #A6692AE49C2B70F7
 6G-uma batch: 1024
 6G-uma context: 65536 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 38.3 tok/s at 4096, 38.4 empty and 32.7 (85%) with 65536 full; 131072 would change the expert mode (on CPU))
 6G-uma context-batch: 65536 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 38.3 tok/s at 4096, 38.4 empty and 32.7 (85%) with 65536 full; 131072 would change the expert mode (on CPU))
-6G-uma agent: 65536 Ok mtp=False 40/40 head=True experts=cached (1220 slots) est=34.594589117050226 #70EF81062E22A811 (auto:64K: the target)
-14G-dml-unprobed ctx4k: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D1371E54E099C233
-14G-dml-unprobed mtp: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D1371E54E099C233
-14G-dml-unprobed ctx32k-b512: 40/40 head=True experts=cached (5321 slots) est=62.87142088261353 #ECAE5B059DDAD5F9
-14G-dml-unprobed sessions3: 40/40 head=True experts=cached (4720 slots) est=64.72473890021321 #EC48EF3D19656EAE
-14G-dml-unprobed half-layers: 20/40 head=False experts=resident est=19.763618021979013 #D3C9FF28AF7E1FC4
-14G-dml-unprobed all-layers: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D1371E54E099C233
-14G-dml-unprobed experts-cache: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D1371E54E099C233
-14G-dml-unprobed experts-cpu: 40/40 head=True experts=on CPU (prefill: 5363 VRAM slots) est=32.72605788000239 #FB5D73593CF0FD1E
+6G-uma agent: 65536 Ok mtp=False 40/40 head=True experts=cached (1220 slots) est=34.594589117050226 #2A3B0CAC85789C43 (auto:64K: the target)
+14G-dml-unprobed ctx4k: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D9AABC8EAE2BB7F8
+14G-dml-unprobed mtp: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D9AABC8EAE2BB7F8
+14G-dml-unprobed ctx32k-b512: 40/40 head=True experts=cached (5320 slots) est=62.84031354313859 #DD0E620A120E8F09
+14G-dml-unprobed sessions3: 40/40 head=True experts=cached (4720 slots) est=64.72473890021321 #F1654C484FAAA462
+14G-dml-unprobed half-layers: 20/40 head=False experts=resident est=19.763618021979013 #A6CC7B1F6D7039DB
+14G-dml-unprobed all-layers: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D9AABC8EAE2BB7F8
+14G-dml-unprobed experts-cache: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D9AABC8EAE2BB7F8
+14G-dml-unprobed experts-cpu: 40/40 head=True experts=on CPU (prefill: 5363 VRAM slots) est=32.72605788000239 #33BB871DF5831902
 14G-dml-unprobed experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 9754 MiB are left after the other weights
-14G-dml-unprobed slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #F884ED84AA81532E
+14G-dml-unprobed slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #FAF5A486E5F8399E
 14G-dml-unprobed slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-14G-dml-unprobed dml-on-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #C939EDE16AF53A24
-14G-dml-unprobed dml-auto-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #C939EDE16AF53A24
-14G-dml-unprobed dml-off-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #C939EDE16AF53A24
-14G-dml-unprobed stream-on: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D1371E54E099C233
-14G-dml-unprobed stream-on-half: 20/40 head=False experts=resident est=19.763618021979013 #D3C9FF28AF7E1FC4
-14G-dml-unprobed stream-off: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D1371E54E099C233
-14G-dml-unprobed arena-2g: 40/40 head=True experts=cached (5363 slots) est=40.96919908236524 #9E10B79AC2099682
-14G-dml-unprobed source-mmap: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D1371E54E099C233
-14G-dml-unprobed prefill-miss-cpu: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D1371E54E099C233
-14G-dml-unprobed experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #02DA73EC0AB4A199
-14G-dml-unprobed decode-miss-upload: 40/40 head=True experts=cached (5363 slots) est=57.958604045266625 #2FD5B6B73E4B0B8E
-14G-dml-unprobed speculate-auto: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #B72BC1972E065EFB
-14G-dml-unprobed speculate-on-mtp: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #65AA5B58478F587E
-14G-dml-unprobed mtp-dml-on-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #C939EDE16AF53A24
-14G-dml-unprobed vision: 40/40 head=True experts=cached (5142 slots) est=66.355337034014 #C34F9BCD60F37A63
-14G-dml-unprobed vision-mtp: 40/40 head=True experts=cached (5142 slots) est=66.355337034014 #C34F9BCD60F37A63
+14G-dml-unprobed dml-on-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #FD354A93501F9851
+14G-dml-unprobed dml-auto-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #FD354A93501F9851
+14G-dml-unprobed dml-off-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #FD354A93501F9851
+14G-dml-unprobed stream-on: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D9AABC8EAE2BB7F8
+14G-dml-unprobed stream-on-half: 20/40 head=False experts=resident est=19.763618021979013 #A6CC7B1F6D7039DB
+14G-dml-unprobed stream-off: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D9AABC8EAE2BB7F8
+14G-dml-unprobed arena-2g: 40/40 head=True experts=cached (5363 slots) est=40.96919908236524 #45EF81757203E326
+14G-dml-unprobed source-mmap: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D9AABC8EAE2BB7F8
+14G-dml-unprobed prefill-miss-cpu: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #D9AABC8EAE2BB7F8
+14G-dml-unprobed experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #17B4E08752C5D6FB
+14G-dml-unprobed decode-miss-upload: 40/40 head=True experts=cached (5363 slots) est=57.958604045266625 #9F261A029E85BADB
+14G-dml-unprobed speculate-auto: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #211F00C852ACEC31
+14G-dml-unprobed speculate-on-mtp: 40/40 head=True experts=cached (5363 slots) est=67.14654077271983 #F882B577DC40E798
+14G-dml-unprobed mtp-dml-on-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #FD354A93501F9851
+14G-dml-unprobed vision: 40/40 head=True experts=cached (5142 slots) est=66.355337034014 #A27B34E5522D5659
+14G-dml-unprobed vision-mtp: 40/40 head=True experts=cached (5142 slots) est=66.355337034014 #A27B34E5522D5659
 14G-dml-unprobed batch: 2048
 14G-dml-unprobed context: 65536 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 67.1 tok/s at 4096, 67.6 empty and 53.5 (80%) with 65536 full; 43.9 (65%) with 131072 full)
 14G-dml-unprobed context-batch: 65536 batch 2048 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 67.1 tok/s at 4096, 67.6 empty and 53.5 (80%) with 65536 full; 43.9 (65%) with 131072 full)
-14G-dml-unprobed agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5354 slots) est=58.70727888802067 #0CBA97D6B1DE9A07 (auto:64K: the target)
-14G-dml-wins ctx4k: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #18D2B42417B0EF6C
-14G-dml-wins mtp: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #18D2B42417B0EF6C
-14G-dml-wins ctx32k-b512: 40/40 head=True experts=cached (5124 slots) est=62.171484842998986 #3D4714D7C8056A39
-14G-dml-wins sessions3: 40/40 head=True experts=cached (4671 slots) est=64.52491783276785 #0363F168C7360F8D
-14G-dml-wins half-layers: 20/40 head=False experts=resident est=19.763618021979013 #6B3B4D760293A039
-14G-dml-wins all-layers: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #18D2B42417B0EF6C
-14G-dml-wins experts-cache: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #18D2B42417B0EF6C
-14G-dml-wins experts-cpu: 40/40 head=True experts=on CPU (prefill: 5314 VRAM slots) est=32.72605788000239 #865BC6610AB897BE
+14G-dml-unprobed agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5353 slots) est=58.70727888802067 #4E2EBAD39A07F266 (auto:64K: the target)
+14G-dml-wins ctx4k: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #6510889DC6B288AD
+14G-dml-wins mtp: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #6510889DC6B288AD
+14G-dml-wins ctx32k-b512: 40/40 head=True experts=cached (5123 slots) est=62.171484842998986 #DB0C2BE9ACF517BD
+14G-dml-wins sessions3: 40/40 head=True experts=cached (4671 slots) est=64.52491783276785 #BB5E68F9358C8031
+14G-dml-wins half-layers: 20/40 head=False experts=resident est=19.763618021979013 #B87FB79D52A5008F
+14G-dml-wins all-layers: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #6510889DC6B288AD
+14G-dml-wins experts-cache: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #6510889DC6B288AD
+14G-dml-wins experts-cpu: 40/40 head=True experts=on CPU (prefill: 5314 VRAM slots) est=32.72605788000239 #22F6CFD6FC335F48
 14G-dml-wins experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 9754 MiB are left after the other weights
-14G-dml-wins slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #E95D24C4B2932E01
+14G-dml-wins slots64: 40/40 head=True experts=cached (64 slots) est=33.83108374407022 #3AB5BD23A849EC35
 14G-dml-wins slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-14G-dml-wins dml-on-16k: 40/40 head=True experts=cached (5180 slots) est=64.65061705136576 #1A2988EDA3054169
-14G-dml-wins dml-auto-16k: 40/40 head=True experts=cached (5180 slots) est=64.65061705136576 #1A2988EDA3054169
-14G-dml-wins dml-off-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #C939EDE16AF53A24
-14G-dml-wins stream-on: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #18D2B42417B0EF6C
-14G-dml-wins stream-on-half: 20/40 head=False experts=resident est=19.763618021979013 #6B3B4D760293A039
-14G-dml-wins stream-off: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #18D2B42417B0EF6C
-14G-dml-wins arena-2g: 40/40 head=True experts=cached (5314 slots) est=40.352883002736 #03EBCD68B5851CBD
-14G-dml-wins source-mmap: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #18D2B42417B0EF6C
-14G-dml-wins prefill-miss-cpu: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #18D2B42417B0EF6C
-14G-dml-wins experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #DB83044956ACA9D8
-14G-dml-wins decode-miss-upload: 40/40 head=True experts=cached (5314 slots) est=57.685483414458595 #7FAC5246B85D8122
-14G-dml-wins speculate-auto: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #03F404B7608A58AE
-14G-dml-wins speculate-on-mtp: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #1B8198FB2F604FD1
-14G-dml-wins mtp-dml-on-16k: 40/40 head=True experts=cached (5180 slots) est=64.65061705136576 #1A2988EDA3054169
-14G-dml-wins vision: 40/40 head=True experts=cached (5093 slots) est=66.17416499195362 #EA418880500EAE29
-14G-dml-wins vision-mtp: 40/40 head=True experts=cached (5093 slots) est=66.17416499195362 #EA418880500EAE29
+14G-dml-wins dml-on-16k: 40/40 head=True experts=cached (5179 slots) est=64.65061705136576 #298C62FCF4FE6786
+14G-dml-wins dml-auto-16k: 40/40 head=True experts=cached (5179 slots) est=64.65061705136576 #298C62FCF4FE6786
+14G-dml-wins dml-off-16k: 40/40 head=True experts=cached (5361 slots) est=65.28767626367181 #FD354A93501F9851
+14G-dml-wins stream-on: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #6510889DC6B288AD
+14G-dml-wins stream-on-half: 20/40 head=False experts=resident est=19.763618021979013 #B87FB79D52A5008F
+14G-dml-wins stream-off: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #6510889DC6B288AD
+14G-dml-wins arena-2g: 40/40 head=True experts=cached (5314 slots) est=40.352883002736 #E3A8C09FAE6F9AB5
+14G-dml-wins source-mmap: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #6510889DC6B288AD
+14G-dml-wins prefill-miss-cpu: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #6510889DC6B288AD
+14G-dml-wins experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=32.72605788000239 #584AF39639EDB5CA
+14G-dml-wins decode-miss-upload: 40/40 head=True experts=cached (5314 slots) est=57.685483414458595 #12A1F248C6E1C978
+14G-dml-wins speculate-auto: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #E8C57CE087E29D89
+14G-dml-wins speculate-on-mtp: 40/40 head=True experts=cached (5314 slots) est=66.97473718969194 #A7A17153008B2903
+14G-dml-wins mtp-dml-on-16k: 40/40 head=True experts=cached (5179 slots) est=64.65061705136576 #298C62FCF4FE6786
+14G-dml-wins vision: 40/40 head=True experts=cached (5093 slots) est=66.17416499195362 #7321E95BAD30B6E9
+14G-dml-wins vision-mtp: 40/40 head=True experts=cached (5093 slots) est=66.17416499195362 #7321E95BAD30B6E9
 14G-dml-wins batch: 2048
 14G-dml-wins context: 65536 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 67.0 tok/s at 4096, 66.7 empty and 52.8 (79%) with 65536 full; 43.9 (65%) with 131072 full)
 14G-dml-wins context-batch: 65536 batch 2048 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 67.0 tok/s at 4096, 66.7 empty and 52.8 (79%) with 65536 full; 43.9 (65%) with 131072 full)
-14G-dml-wins agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5123 slots) est=57.89936726352627 #FBBC4C9BFA189F04 (auto:64K: the target)
-4G-default-cost ctx4k: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #534DD14BBBF8EE46
-4G-default-cost mtp: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #534DD14BBBF8EE46
-4G-default-cost ctx32k-b512: 40/40 head=True experts=on CPU est=24.237028320283425 #C5CD7277ECE5C045
-4G-default-cost sessions3: 39/40 head=False experts=on CPU est=17.513039466633987 #F66EF6AD01CB6468
-4G-default-cost half-layers: 20/40 head=False experts=cached (1073 slots) est=13.651108443249418 #25B6DC40FAE04991
-4G-default-cost all-layers: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #534DD14BBBF8EE46
-4G-default-cost experts-cache: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #534DD14BBBF8EE46
-4G-default-cost experts-cpu: 40/40 head=True experts=on CPU (prefill: 259 VRAM slots) est=24.74003006759056 #FCF999ACD7DF0B38
+14G-dml-wins agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5122 slots) est=57.89936726352627 #51CB35C3C6FDDB68 (auto:64K: the target)
+4G-default-cost ctx4k: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A2504DCFE4AFFEBA
+4G-default-cost mtp: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A2504DCFE4AFFEBA
+4G-default-cost ctx32k-b512: 40/40 head=True experts=on CPU est=24.237028320283425 #4908856B84130838
+4G-default-cost sessions3: 39/40 head=False experts=on CPU est=17.513039466633987 #AF6C4EE4783DD3CA
+4G-default-cost half-layers: 20/40 head=False experts=cached (1073 slots) est=13.651108443249418 #108D28A61A7ECB74
+4G-default-cost all-layers: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A2504DCFE4AFFEBA
+4G-default-cost experts-cache: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A2504DCFE4AFFEBA
+4G-default-cost experts-cpu: 40/40 head=True experts=on CPU (prefill: 258 VRAM slots) est=24.74003006759056 #ECA350D9F1AC3BB8
 4G-default-cost experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 469 MiB are left after the other weights
-4G-default-cost slots64: 40/40 head=True experts=cached (64 slots) est=26.50263335768454 #55BEA0FE21B46DA4
+4G-default-cost slots64: 40/40 head=True experts=cached (64 slots) est=26.50263335768454 #C3CA0B4D66230D92
 4G-default-cost slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-4G-default-cost dml-on-16k: 40/40 head=True experts=cached (257 slots) est=27.387261940333662 #DD136F5E4216AE29
-4G-default-cost dml-auto-16k: 40/40 head=True experts=cached (257 slots) est=27.387261940333662 #DD136F5E4216AE29
-4G-default-cost dml-off-16k: 40/40 head=True experts=cached (257 slots) est=27.387261940333662 #DD136F5E4216AE29
-4G-default-cost stream-on: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #534DD14BBBF8EE46
-4G-default-cost stream-on-half: 20/40 head=False experts=cached (1073 slots) est=13.651108443249418 #25B6DC40FAE04991
-4G-default-cost stream-off: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #534DD14BBBF8EE46
-4G-default-cost arena-2g: 40/40 head=True experts=cached (259 slots) est=3.9888113345064644 #A67F0C836906C7E5
-4G-default-cost source-mmap: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #534DD14BBBF8EE46
-4G-default-cost prefill-miss-cpu: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #534DD14BBBF8EE46
-4G-default-cost experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=24.74003006759056 #38A731D882628F43
-4G-default-cost decode-miss-upload: 40/40 head=True experts=on CPU (prefill: 259 VRAM slots) est=24.74003006759056 #FCF999ACD7DF0B38
-4G-default-cost speculate-auto: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #F04F14CDD11F8480
-4G-default-cost speculate-on-mtp: 40/40 head=True experts=cached (259 slots) est=29.79098674342968 #6515928F391B85F0
-4G-default-cost mtp-dml-on-16k: 40/40 head=True experts=cached (257 slots) est=27.387261940333662 #DD136F5E4216AE29
-4G-default-cost vision: 40/40 head=True experts=cached (38 slots) est=24.74003006759056 #D3FC9F269E88709B
-4G-default-cost vision-mtp: 40/40 head=True experts=cached (38 slots) est=24.74003006759056 #D3FC9F269E88709B
+4G-default-cost dml-on-16k: 40/40 head=True experts=cached (256 slots) est=27.369983273655816 #0B3FBEC9438DD632
+4G-default-cost dml-auto-16k: 40/40 head=True experts=cached (256 slots) est=27.369983273655816 #0B3FBEC9438DD632
+4G-default-cost dml-off-16k: 40/40 head=True experts=cached (256 slots) est=27.369983273655816 #0B3FBEC9438DD632
+4G-default-cost stream-on: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A2504DCFE4AFFEBA
+4G-default-cost stream-on-half: 20/40 head=False experts=cached (1073 slots) est=13.651108443249418 #108D28A61A7ECB74
+4G-default-cost stream-off: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A2504DCFE4AFFEBA
+4G-default-cost arena-2g: 40/40 head=True experts=cached (258 slots) est=3.986760438786426 #FD58765DA676A695
+4G-default-cost source-mmap: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A2504DCFE4AFFEBA
+4G-default-cost prefill-miss-cpu: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A2504DCFE4AFFEBA
+4G-default-cost experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=24.74003006759056 #5029D72B9ABA1FAD
+4G-default-cost decode-miss-upload: 40/40 head=True experts=on CPU (prefill: 258 VRAM slots) est=24.74003006759056 #ECA350D9F1AC3BB8
+4G-default-cost speculate-auto: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #A884E5F3C6DBFB68
+4G-default-cost speculate-on-mtp: 40/40 head=True experts=cached (258 slots) est=29.776359057344305 #FCEDC39144A24A15
+4G-default-cost mtp-dml-on-16k: 40/40 head=True experts=cached (256 slots) est=27.369983273655816 #0B3FBEC9438DD632
+4G-default-cost vision: 40/40 head=True experts=cached (38 slots) est=24.74003006759056 #E42C7C2EB99EB320
+4G-default-cost vision-mtp: 40/40 head=True experts=cached (38 slots) est=24.74003006759056 #E42C7C2EB99EB320
 4G-default-cost batch: 512
 4G-default-cost context: 16384 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 29.8 tok/s at 4096, 29.9 empty and 27.0 (91%) with 16384 full; 32768 would change the expert mode (on CPU))
 4G-default-cost context-batch: 16384 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 29.8 tok/s at 4096, 29.9 empty and 27.0 (91%) with 16384 full; 32768 would change the expert mode (on CPU))
-4G-default-cost agent: 32768 Slow mtp=False 40/40 head=True experts=on CPU est=24.237028320283425 #389206FF2FC69CD7 (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU)))
-10G-sata ctx4k: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #7909AF26B41ABABE
-10G-sata mtp: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #7909AF26B41ABABE
-10G-sata ctx32k-b512: 40/40 head=True experts=cached (3242 slots) est=48.87019504450266 #8B9A00301AD00105
-10G-sata sessions3: 40/40 head=True experts=cached (2642 slots) est=47.009471329061824 #1DC07DFCBD69A08B
-10G-sata half-layers: 20/40 head=False experts=cached (4117 slots) est=13.36459927373531 #3B18E3C69F23711B
-10G-sata all-layers: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #7909AF26B41ABABE
-10G-sata experts-cache: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #7909AF26B41ABABE
-10G-sata experts-cpu: 40/40 head=True experts=on CPU (prefill: 3284 VRAM slots) est=16.936644707387185 #F582E8DA90641F66
-10G-sata experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 5986 MiB are left after the other weights
-10G-sata slots64: 40/40 head=True experts=cached (64 slots) est=17.6110797608179 #24924DC24C6F3FFC
+4G-default-cost agent: 32768 Slow mtp=False 40/40 head=True experts=on CPU est=24.237028320283425 #C617BA196FD37004 (auto:64K: 32768 for agents, paid up front (32768 would change the expert mode (on CPU)))
+10G-sata ctx4k: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #0A080F1BAF4B694E
+10G-sata mtp: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #0A080F1BAF4B694E
+10G-sata ctx32k-b512: 40/40 head=True experts=cached (3241 slots) est=48.80087576712345 #988881B85DD137BF
+10G-sata sessions3: 40/40 head=True experts=cached (2641 slots) est=46.9968674623007 #CB5A51CE7174B11F
+10G-sata half-layers: 20/40 head=False experts=cached (4116 slots) est=13.364546786914776 #96526D62D3DFD604
+10G-sata all-layers: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #0A080F1BAF4B694E
+10G-sata experts-cache: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #0A080F1BAF4B694E
+10G-sata experts-cpu: 40/40 head=True experts=on CPU (prefill: 3284 VRAM slots) est=16.936644707387185 #191F9DD7B52135CE
+10G-sata experts-resident: throws OutOfVideoMemoryException: resident experts need 18562 MiB, 5985 MiB are left after the other weights
+10G-sata slots64: 40/40 head=True experts=cached (64 slots) est=17.6110797608179 #51A38A8694F88E27
 10G-sata slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-10G-sata dml-on-16k: 40/40 head=True experts=cached (3223 slots) est=51.744702201275665 #702A09DD2E89B9A3
-10G-sata dml-auto-16k: 40/40 head=True experts=cached (3282 slots) est=52.45464740118705 #40000BAF569BD1E7
-10G-sata dml-off-16k: 40/40 head=True experts=cached (3282 slots) est=52.45464740118705 #40000BAF569BD1E7
-10G-sata stream-on: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #7909AF26B41ABABE
-10G-sata stream-on-half: 20/40 head=False experts=cached (4117 slots) est=13.36459927373531 #3B18E3C69F23711B
-10G-sata stream-off: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #7909AF26B41ABABE
-10G-sata arena-2g: 40/40 head=True experts=cached (3284 slots) est=7.665647240003963 #23A2F4494F6F97C5
-10G-sata source-mmap: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #0D0B652296EF2890
-10G-sata prefill-miss-cpu: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #7909AF26B41ABABE
-10G-sata experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=16.936644707387185 #01CFCF63928077B6
-10G-sata decode-miss-upload: 40/40 head=True experts=cached (3284 slots) est=42.3408441962773 #2954C9FBF76400BB
-10G-sata speculate-auto: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #7DEF0586396FCA19
-10G-sata speculate-on-mtp: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #5364723F92442AA8
-10G-sata mtp-dml-on-16k: 40/40 head=True experts=cached (3223 slots) est=51.744702201275665 #702A09DD2E89B9A3
-10G-sata vision: 40/40 head=True experts=cached (3064 slots) est=50.99211230611385 #1F0D5AEED57EB300
-10G-sata vision-mtp: 40/40 head=True experts=cached (3064 slots) est=50.99211230611385 #1F0D5AEED57EB300
+10G-sata dml-on-16k: 40/40 head=True experts=cached (3223 slots) est=51.744702201275665 #610545C68799C1DB
+10G-sata dml-auto-16k: 40/40 head=True experts=cached (3282 slots) est=52.45464740118705 #BBFFD351FD9ADEE4
+10G-sata dml-off-16k: 40/40 head=True experts=cached (3282 slots) est=52.45464740118705 #BBFFD351FD9ADEE4
+10G-sata stream-on: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #0A080F1BAF4B694E
+10G-sata stream-on-half: 20/40 head=False experts=cached (4116 slots) est=13.364546786914776 #96526D62D3DFD604
+10G-sata stream-off: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #0A080F1BAF4B694E
+10G-sata arena-2g: 40/40 head=True experts=cached (3284 slots) est=7.665647240003963 #742D7D0B7BE82BFF
+10G-sata source-mmap: 40/40 head=True experts=cached (3284 slots) est=57.912991837257195 #DFCE75F63C27B6B0
+10G-sata prefill-miss-cpu: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #0A080F1BAF4B694E
+10G-sata experts-cpu-miss-cpu: 40/40 head=True experts=on CPU est=16.936644707387185 #8B33D36E14C566EA
+10G-sata decode-miss-upload: 40/40 head=True experts=cached (3284 slots) est=42.3408441962773 #D24A944141233913
+10G-sata speculate-auto: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #CF0400F88A341A85
+10G-sata speculate-on-mtp: 40/40 head=True experts=cached (3284 slots) est=54.94582981645192 #094EF2703890D6E8
+10G-sata mtp-dml-on-16k: 40/40 head=True experts=cached (3223 slots) est=51.744702201275665 #610545C68799C1DB
+10G-sata vision: 40/40 head=True experts=cached (3063 slots) est=50.979579119326395 #BB7212E8728784C3
+10G-sata vision-mtp: 40/40 head=True experts=cached (3063 slots) est=50.979579119326395 #BB7212E8728784C3
 10G-sata batch: 1024
 10G-sata context: 32768 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 54.9 tok/s at 4096, 55.2 empty and 47.4 (86%) with 32768 full; 40.5 (74%) with 65536 full)
 10G-sata context-batch: 32768 batch 512 (auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 54.9 tok/s at 4096, 55.2 empty and 47.4 (86%) with 32768 full; 40.5 (74%) with 65536 full)
-10G-sata agent: 65536 Ok mtp=False 40/40 head=True experts=cached (3275 slots) est=43.459556731377575 #B70FCE9A6385179B (auto:64K: the target)
+10G-sata agent: 65536 Ok mtp=False 40/40 head=True experts=cached (3275 slots) est=43.459556731377575 #FE0C43BC90EC1F2A (auto:64K: the target)

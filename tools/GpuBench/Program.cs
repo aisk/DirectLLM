@@ -18,6 +18,8 @@ using DirectLLM.Gpu;
 // Causal prefill attention, the grouped or per-head kernel against every candidate tile shape of attn_tile.hlsl, at
 // pos0 = keys - rows (the last batch of a prompt of `keys` tokens):
 //   [attntile --rows 512 --keys 2048,8192,32768 --models 0.6B,8B,30B-A3B,9B,35B-A3B,1B]
+// Grouped routed-expert GEMMs (Qwen4-35B-A3B's experts), the cost of a row by tile shape, tiles full:
+//   [expertgemm --types Q4_K,Q6_K,Q8_0]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
 var sections = args.Where(a => !a.StartsWith("--")).ToHashSet();
@@ -737,6 +739,11 @@ if (sections.Contains("gemmtune"))
     GemmTune();
 }
 
+if (sections.Contains("expertgemm"))
+{
+    ExpertGemmTune();
+}
+
 if (sections.Contains("record"))
 {
     // CPU cost of recording one Qwen3-8B decode token (36 layers, same dispatch sequence as the GPU blocks; the
@@ -847,6 +854,62 @@ if (sections.Contains("record"))
                       $"{alloc / tokens} bytes allocated per token, {total.Elapsed.TotalMilliseconds / tokens:F2} ms per token incl. GPU");
 }
 
+// The routed-expert GEMMs over 128 distinct slots (past the last-level cache), 12288 pairs: the cost of a row by tile shape.
+void ExpertGemmTune()
+{
+    const int slots = 128, pairs = 12288;
+    Console.WriteLine();
+    Console.WriteLine("| type | shape | tile | ms | TOPS | ns/row | ns/tile |");
+    Console.WriteLine("|---|---|---|---|---|---|---|");
+    foreach (GgmlType type in types.Where(GpuKernels.SupportsInt8Gemm))
+    {
+        foreach ((int nIn, int nOut) in new[] { (2048, 1024), (512, 2048) })
+        {
+            ulong stride = (GpuKernels.WeightBytes(type, nIn, nOut) + GpuKernels.WeightTailPadding + 255) & ~255UL;
+            using GpuBuffer w = RandomBuffer(stride * slots, "slots");
+            using GpuBuffer x = gpu.CreateBuffer((ulong)pairs * (ulong)nIn * 4, GpuBufferKind.Device, "x");
+            using GpuBuffer y = gpu.CreateBuffer((ulong)pairs * (ulong)nOut * 4, GpuBufferKind.Device, "y");
+            using GpuBuffer quant = gpu.CreateBuffer(GpuKernels.QuantizedActivationBytes(pairs, nIn),
+                GpuBufferKind.Device, "gemm-q8");
+            GpuBufferRange? shared = kernels.QuantScratch;
+            kernels.QuantScratch = quant;
+            gpu.Upload(x, RandomFloats(pairs * nIn).AsSpan());
+            foreach ((int bm, int bn, int nb) in from b in new[] { 16, 32, 48, 64 } from c in new[] { 64, 128 } from d in new[] { 1, 2, 4 } select (b, c, d))
+            {
+                int tiles = pairs / bm;
+                var table = new uint[tiles * 3 + pairs];
+                for (int t = 0; t < tiles; t++)
+                {
+                    table[t * 3] = (uint)(t * bm * slots / pairs);
+                    table[t * 3 + 1] = (uint)(t * bm);
+                    table[t * 3 + 2] = (uint)bm;
+                }
+                for (int p = 0; p < pairs; p++)
+                {
+                    table[tiles * 3 + p] = (uint)(p * 5 % pairs);
+                }
+                using GpuBuffer tb = gpu.CreateBuffer((ulong)table.Length * 4, GpuBufferKind.Device, "table");
+                gpu.Upload(tb, table.AsSpan());
+                void Record()
+                {
+                    for (int i = 0; i < 4; i++)
+                    {
+                        kernels.GemmExpert(type, ExpertPages.Single(w, stride), 0, nIn, nOut, x, pairs, 1, tb,
+                            (ulong)tiles * 12, pairs, [new ExpertTileRun(bm, bn, nb, 0, tiles)], pairs, y);
+                    }
+                }
+                // The activations are quantized once for the region's GEMMs.
+                TimeRegion(Record, 1);
+                double ms = Enumerable.Range(0, 3).Min(_ => TimeRegion(Record, 5)) / 4;
+                Console.WriteLine($"| {type} | {nOut}x{nIn} | {bm}x{bn} b{nb} | {ms:F3} | " +
+                                  $"{2.0 * pairs * nIn * nOut / (ms * 1e9):F1} | {ms * 1e6 / pairs:F0} | {ms * 1e6 / tiles:F0} |");
+            }
+            kernels.QuantScratch = shared;
+            gpu.Flush();
+        }
+    }
+}
+
 void GemmTune()
 {
     bool quick = args.Contains("--quick");
@@ -854,11 +917,15 @@ void GemmTune()
     int[]? hp = Environment.GetEnvironmentVariable("BENCH_GEMM_PARAMS")?.Split(',').Select(int.Parse).ToArray();
     GemmTile BuiltIn(GgmlType type, int m, int nOut, int nIn) => hp is null
         ? GpuKernels.ChooseGemmTile(m, nOut, nIn, GpuKernels.RowGranularity(type), kernels.ComputeUnits,
-            kernels.GemmScratch?.Length ?? 0)
+            kernels.GemmScratch?.Length ?? 0, maxBm: Int8Rows(type))
         : GpuKernels.ChooseGemmTile(m, nOut, nIn, GpuKernels.RowGranularity(type), kernels.ComputeUnits,
-            kernels.GemmScratch?.Length ?? 0, hp[0], hp[1]);
+            kernels.GemmScratch?.Length ?? 0, hp[0], hp[1], Int8Rows(type));
+    int Int8Rows(GgmlType type) => kernels.Int8Gemm && GpuKernels.SupportsInt8Gemm(type) ? 64 : 128;
     GemmTile[] tiles =
-        [new(16, 64), new(32, 64), new(64, 64), new(16, 128), new(32, 128), new(64, 128), new(128, 128)];
+        [new(16, 64), new(32, 64), new(64, 64), new(16, 128), new(32, 128), new(64, 128), new(128, 128),
+            new(16, 64, 1, 4), new(32, 64, 1, 4), new(64, 64, 1, 4), new(16, 128, 1, 4), new(32, 128, 1, 4), new(64, 128, 1, 4)];
+    // BENCH_GEMM_NB: the built-in tile with other blocks per stage.
+    string? nbArg = Environment.GetEnvironmentVariable("BENCH_GEMM_NB");
     int[] splitKs = [2, 3, 4, 6, 8, 12, 16];
     Console.WriteLine();
     Console.WriteLine("| type | model | shape | M | old ms | built-in | ms | best | ms | built-in / best |");
@@ -909,6 +976,7 @@ void GemmTune()
                         return best / iters;
                     }
                     GemmTile builtIn = BuiltIn(type, m, nOut, nIn);
+                    builtIn = nbArg is null ? builtIn : builtIn with { Nb = int.Parse(nbArg) };
                     var old = new GemmTile(m <= 16 ? 16 : m <= 32 ? 32 : 64, m <= 32 ? 64 : 128);
                     double tOld = Measure(old);
                     double tBuiltIn = Measure(builtIn);
@@ -944,7 +1012,7 @@ void GemmTune()
                         }
                     }
                     kernels.GemmTileOverride = null;
-                    static string Fmt(GemmTile t) => $"{t.Bm}x{t.Bn}" + (t.SplitK > 1 ? $" k{t.SplitK}" : "");
+                    static string Fmt(GemmTile t) => $"{t.Bm}x{t.Bn}" + (t.SplitK > 1 ? $" k{t.SplitK}" : "") + (t.Nb != 2 ? $" b{t.Nb}" : "");
                     Console.WriteLine($"| {type} | {model} | {what} | {m} | {tOld:F3} | {Fmt(builtIn)} | {tBuiltIn:F3} | " +
                                       $"{Fmt(best.Tile)} | {best.Ms:F3} | {tBuiltIn / best.Ms:F2} |");
                 }

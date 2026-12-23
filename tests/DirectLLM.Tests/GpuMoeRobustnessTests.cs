@@ -532,10 +532,15 @@ public class GpuMoeRobustnessTests(GpuFixture fixture, ITestOutputHelper output)
         tiles.CopyTo(tableData, 0);
         order.CopyTo(tableData, (int)(orderOffset / 4));
         gpu.Upload(tb, tableData.AsSpan());
-        kr.GemmExpert(type, pages, 0, nIn, nOut, xb, pairs, 1, tb, orderOffset, order.Length, tiles: 4, bm: 16,
-            pairs, yb);
-        // The tiles give the same slots as the matvec table; pair 2 is in no tile.
-        Check("gemm", p => p != 2);
+        foreach ((int bm, int bn) in new[] { (16, 64), (32, 64), (48, 128), (64, 64), (64, 128) })
+        {
+            // Two runs of two tiles, as the mixed tile paths record them.
+            gpu.Upload(yb, new float[pairs * nOut].AsSpan());
+            kr.GemmExpert(type, pages, 0, nIn, nOut, xb, pairs, 1, tb, orderOffset, order.Length,
+                [new ExpertTileRun(bm, bn, 2, 0, 2), new ExpertTileRun(16, 64, 2, 2, 2)], pairs, yb);
+            // The tiles give the same slots as the matvec table; pair 2 is in no tile.
+            Check($"gemm {bm}x{bn}", p => p != 2);
+        }
     }
 
     /// <summary>Gate and up of different quant types (Q8_0 gate, Q4_K up, Q4_K down) in one slot: two gate/up
