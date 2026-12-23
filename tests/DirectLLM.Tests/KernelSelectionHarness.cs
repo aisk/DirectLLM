@@ -61,6 +61,10 @@ public abstract class KernelSelectionHarness : IDisposable
         public string Safe => safe;
         public IReadOnlyList<string> ShaderFiles => [];
         public double Margin => 1.05;
+        public Func<string, double>? MarginFn { get; init; }
+        public double MarginFor(string candidate) => MarginFn?.Invoke(candidate) ?? Margin;
+        public Func<CalibrationContext, string?> NothingToTimeFn { get; init; } = _ => null;
+        public string? NothingToTime(CalibrationContext context) => NothingToTimeFn(context);
         public double EstimatedSeconds => Estimate;
         public double SkipBelowRatio => SkipBelow;
         public string? Gate(DeviceCaps caps, string candidate) => GateFn(candidate);

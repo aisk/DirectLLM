@@ -384,6 +384,56 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Null(KernelStore.Read(Key, _dir));
     }
 
+    /// <summary>Each candidate has to beat the prior by its own margin; the fastest of those that do is chosen, also when
+    /// a faster one misses its margin.</summary>
+    [Fact]
+    public void ACandidateIsHeldToItsOwnMargin()
+    {
+        Fake Selector(string id, double c) => new(id, ["a", "b", "c"], prior: "a")
+        {
+            MarginFn = n => n == "b" ? 1.015 : 1.05,
+            TimeFn = n => n switch { "a" => 1.02e-3, "b" => 1e-3, _ => c },
+        };
+        Fake close = Selector("close", 0.98e-3), fast = Selector("fast", 0.9e-3), none = new("none", ["a", "b"], prior: "a")
+        {
+            MarginFn = _ => 1.015, TimeFn = n => n == "a" ? 1.01e-3 : 1e-3,
+        };
+        KernelFile f = Run(new KernelCalibration.Request(), close, fast, none);
+        Assert.Equal("b", f.Selector("close")!.Chosen);
+        Assert.Equal("c", f.Selector("fast")!.Chosen);
+        Assert.Equal("a", f.Selector("none")!.Chosen);
+        Assert.Contains("margin 1.015-1.05x", KernelCalibration.Table(f, [close]).First());
+    }
+
+    /// <summary>A selector whose candidates do not run on the choices made keeps its prior untimed, needs no further
+    /// work, and is timed when a choice changes that.</summary>
+    [Fact]
+    public void ASelectorWithNothingToTimeIsTimedWhenTheChoiceChanges()
+    {
+        bool bFast = false;
+        Fake Base(string version) => new("base", ["a", "b"], prior: "a")
+        {
+            VersionText = version, TimeFn = c => c == "b" && bFast ? 0.5e-3 : 1e-3,
+        };
+        Fake Dependent() => new("dep", ["a", "b"], prior: "a")
+        {
+            DependsOn = ["base"], TimeFn = c => c == "b" ? 0.5e-3 : 1e-3,
+            NothingToTimeFn = x => x.Chosen!("base") == "a" ? "base runs a" : null,
+        };
+        Fake dep = Dependent();
+        KernelFile f = Run(new KernelCalibration.Request(), Base("1"), dep);
+        SelectorRecord rec = f.Selector("dep")!;
+        Assert.Empty(dep.Timed);
+        Assert.Equal((SelectorState.Measured, "a", "base:a"), (rec.State, rec.Chosen, rec.Inputs));
+        Assert.Equal((CandidateStatus.Pending, "base runs a"), (rec.Candidate("b")!.Status, rec.Candidate("b")!.Reason));
+        Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [Base("1"), dep]));
+
+        bFast = true;
+        f = Run(new KernelCalibration.Request(), Base("2"), dep = Dependent());
+        Assert.NotEmpty(dep.Timed);
+        Assert.Equal(("b", "base:b"), (f.Selector("dep")!.Chosen, f.Selector("dep")!.Inputs));
+    }
+
     /// <summary>The calibration starts from the adapter row's choice where the device runs it, else the class prior.</summary>
     [Fact]
     public void AnAdapterRowIsTheCalibrationsPrior()

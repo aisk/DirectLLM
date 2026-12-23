@@ -313,6 +313,14 @@ internal static class KernelCalibration
         }
     }
 
+    /// <summary>"1.05", or "1.015-1.05" when the candidates' margins differ.</summary>
+    private static string MarginText(IKernelSelector s)
+    {
+        double low = s.Candidates.Min(c => s.MarginFor(c)), high = s.Candidates.Max(c => s.MarginFor(c));
+        return low == high ? string.Create(CultureInfo.InvariantCulture, $"{low:0.00#}")
+            : string.Create(CultureInfo.InvariantCulture, $"{low:0.00#}-{high:0.00#}");
+    }
+
     /// <summary>The candidate table of <c>dllm calibrate</c>: per selector its state and choice, then one row per
     /// candidate (status, time, speed relative to the prior, check error, reason).</summary>
     public static IEnumerable<string> Table(KernelFile file, IReadOnlyList<IKernelSelector>? selectors = null)
@@ -334,7 +342,7 @@ internal static class KernelCalibration
                 SelectorState.Checked => "checked, timing pending",
                 _ => "pending",
             };
-            yield return $"{s.Id}: {rec.Chosen ?? "-"} ({state}; prior {rec.Prior ?? "-"}, margin {s.Margin:0.00}x)";
+            yield return $"{s.Id}: {rec.Chosen ?? "-"} ({state}; prior {rec.Prior ?? "-"}, margin {MarginText(s)}x)";
             yield return $"  {"candidate",-10} {"status",-12} {"time",10} {"vs prior",9} {"check",9}  note";
             foreach (string c in s.Candidates)
             {
@@ -572,6 +580,18 @@ internal static class KernelCalibration
                 return false;
             }
             string prior = rec.Prior ?? s.Safe;
+            if (s.NothingToTime(context) is { } why)
+            {
+                Finish(rec, prior, []);
+                rec.Inputs = InputsOf(s, file); // timed when one of these choices changes
+                foreach (string c in s.Candidates.Where(c => rec.Get(c).Status == CandidateStatus.Pending))
+                {
+                    rec.Get(c).Reason = why;
+                }
+                log($"Kernel paths: {s.Id}: {rec.Chosen} (not timed: {why})");
+                KernelStore.Save(file, directory);
+                return false;
+            }
             List<string> runnable = s.Candidates.Where(c => rec.Get(c).Status is not
                 (CandidateStatus.Gated or CandidateStatus.Rejected or CandidateStatus.Blacklisted or
                  CandidateStatus.Measured)).ToList();
@@ -654,11 +674,8 @@ internal static class KernelCalibration
                 string pick = p;
                 if (times.TryGetValue(p, out double baseline))
                 {
-                    KeyValuePair<string, double> best = times.MinBy(x => x.Value);
-                    if (best.Key != p && baseline / best.Value >= s.Margin)
-                    {
-                        pick = best.Key;
-                    }
+                    pick = times.Where(x => x.Key != p && baseline / x.Value >= s.MarginFor(x.Key))
+                        .OrderBy(x => x.Value).Select(x => x.Key).FirstOrDefault(p);
                     foreach ((string c, double t) in times)
                     {
                         r.Get(c).Ratio = baseline / t;

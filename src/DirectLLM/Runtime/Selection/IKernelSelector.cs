@@ -123,7 +123,7 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
 /// a device runs and stores the winner; <see cref="KernelChoices.Resolve"/> turns that into the choice a load uses.
 ///
 /// A candidate is chosen on a device only after it reproduced the reference there, and a candidate other than the
-/// prior only when it is faster by <see cref="Margin"/>. A bad guess therefore costs nothing but calibration time.</summary>
+/// prior only when it is faster by its margin (<see cref="MarginFor"/>). A bad guess therefore costs nothing but calibration time.</summary>
 internal interface IKernelSelector
 {
     /// <summary>"wave-reduction": the name of the debug key <c>kernel=&lt;id&gt;:&lt;candidate&gt;</c> and of the cache entry.</summary>
@@ -149,6 +149,10 @@ internal interface IKernelSelector
     /// <summary>How much faster than the prior another candidate must be to be chosen (1.05 = 5%).</summary>
     double Margin { get; }
 
+    /// <summary><see cref="Margin"/> for one candidate: higher where the workload is known to favor it, lower only where
+    /// repeated calibrations agree well within it.</summary>
+    double MarginFor(string candidate) => Margin;
+
     /// <summary>Seconds one candidate's check and measurement take on a discrete card, with its share of making and
     /// uploading the workload the candidates share (the stage budget scales it by the device's measured slowness).</summary>
     double EstimatedSeconds { get; }
@@ -161,6 +165,11 @@ internal interface IKernelSelector
     /// <summary>The selectors (earlier in <see cref="KernelSelectors.All"/>) whose choice the measurement runs on
     /// (<see cref="CalibrationContext.Chosen"/>): when one of them chooses differently, this one is measured again.</summary>
     IReadOnlyList<string> DependsOn => [];
+
+    /// <summary>Why the candidates need no timing on the choices made so far (<see cref="CalibrationContext.Chosen"/> of
+    /// <see cref="DependsOn"/>: a path none of them runs on); null when they do. The prior then stands until one of
+    /// those choices changes.</summary>
+    string? NothingToTime(CalibrationContext context) => null;
 
     /// <summary>Why <paramref name="caps"/> cannot run <paramref name="candidate"/>, naming the feature; null when it can.</summary>
     string? Gate(DeviceCaps caps, string candidate);
