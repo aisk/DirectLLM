@@ -15,14 +15,22 @@ public abstract class DeviceFixture : IDisposable
     public int? AdapterIndex { get; }
 
     private readonly string _what;
+    private readonly string? _unavailable;
 
     protected DeviceFixture(string what, string? unavailable, int? adapterIndex)
     {
         _what = what;
+        _unavailable = unavailable;
         AdapterIndex = adapterIndex;
         if (unavailable is not null)
         {
             Error = unavailable;
+            return;
+        }
+        if (TestEnvironment.D3D12Debug)
+        {
+            // The layer must be on before the process's first device: the runtime removes the ones made before.
+            Error = "DLLM_D3D12_DEBUG=1 runs only the tests that open a device of their own";
             return;
         }
         try
@@ -40,6 +48,16 @@ public abstract class DeviceFixture : IDisposable
     {
         Skip.If(Device is null, $"no {_what}: {Error}");
         return Device!;
+    }
+
+    /// <summary>For tests that open a device of their own at <see cref="AdapterIndex"/>.</summary>
+    internal void RequireAdapter()
+    {
+        Skip.If(_unavailable is not null, $"no {_what}: {_unavailable}");
+        if (!TestEnvironment.D3D12Debug)
+        {
+            Require();
+        }
     }
 
     public virtual void Dispose() => Device?.Dispose();

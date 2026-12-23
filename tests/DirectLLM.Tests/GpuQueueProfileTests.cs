@@ -7,14 +7,34 @@ namespace DirectLLM.Tests;
 
 /// <summary>The stamps of <c>profile=queue</c> on a device of their own: idle gaps found, back-to-back work not
 /// called idle, what begin stamps mark on this adapter, the copy queue's lists, and no trace of it when off.</summary>
-public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelper output)
+public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelper output) : IDisposable
 {
     private const int Values = 1 << 20;
 
-    private GpuDevice Open(bool stamps = true)
+    private readonly List<string> _messages = [];
+
+    private GpuDevice Open(bool stamps = true, int capacity = 1024)
     {
-        fixture.Require();
-        return new GpuDevice(new GpuDeviceOptions { AdapterIndex = fixture.AdapterIndex ?? -1, QueueTimestamps = stamps });
+        fixture.RequireAdapter();
+        var gpu = new GpuDevice(new GpuDeviceOptions
+        {
+            AdapterIndex = fixture.AdapterIndex ?? -1, QueueTimestamps = stamps, TimestampCapacity = capacity,
+            DebugLayer = TestEnvironment.D3D12Debug, DebugMessages = _messages.Add,
+        });
+        Assert.True(gpu.DebugLayerActive || !TestEnvironment.D3D12Debug,
+            "the D3D12 debug layer is not installed (Windows optional feature Graphics Tools)");
+        return gpu;
+    }
+
+    /// <summary>Under DLLM_D3D12_DEBUG=1: prints what the debug layer said; an error fails the test.</summary>
+    public void Dispose()
+    {
+        foreach (string m in _messages)
+        {
+            output.WriteLine(m);
+        }
+        Assert.DoesNotContain(_messages, m => m.StartsWith("D3D12 Error", StringComparison.Ordinal) ||
+            m.StartsWith("D3D12 Corruption", StringComparison.Ordinal));
     }
 
     private QueueTimeline Report(GpuDevice gpu)
@@ -217,20 +237,19 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
     [SkippableFact]
     public void OffCreatesNothing()
     {
-        using GpuDevice gpu = Open(stamps: false);
-        Assert.Null(gpu.QueueProfiler);
-        var kernels = new GpuKernels(gpu);
-        using GpuBuffer a = gpu.CreateBuffer(4096, GpuBufferKind.Device, "a");
-        using GpuBuffer b = gpu.CreateBuffer(4096, GpuBufferKind.Device, "b");
-        kernels.SiluMul(a, b, 1024);
-        Assert.Empty(gpu.ExecuteAndWait());
+        using (GpuDevice gpu = Open(stamps: false))
+        {
+            Assert.Null(gpu.QueueProfiler);
+            var kernels = new GpuKernels(gpu);
+            using GpuBuffer a = gpu.CreateBuffer(4096, GpuBufferKind.Device, "a");
+            using GpuBuffer b = gpu.CreateBuffer(4096, GpuBufferKind.Device, "b");
+            kernels.SiluMul(a, b, 1024);
+            Assert.Empty(gpu.ExecuteAndWait());
+        }
         // The user's regions keep the whole range of a submission, with and without the stamps.
         foreach (bool stamps in new[] { false, true })
         {
-            using var small = new GpuDevice(new GpuDeviceOptions
-            {
-                AdapterIndex = fixture.AdapterIndex ?? -1, QueueTimestamps = stamps, TimestampCapacity = 2,
-            });
+            using GpuDevice small = Open(stamps, capacity: 2);
             using (small.Time("region"))
             {
             }

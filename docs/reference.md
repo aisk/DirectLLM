@@ -380,6 +380,7 @@ Tests only (most in `tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 | `DLLM_NETWORK_TESTS` | off | `1`: run the tests against the real Hugging Face Hub |
 | `DLLM_NO_GPU` | off | `1`: skip the GPU tests |
 | `DLLM_WARP_TESTS` | off | `1`: run the WARP tests (also with `DLLM_SLOW_TESTS=1`) |
+| `DLLM_D3D12_DEBUG` | off | `1`: run the tests that open a GPU device of their own (`QueueProfileGpuTests`) under the D3D12 debug layer, whose errors fail them; the other GPU tests skip. Needs the Windows optional feature Graphics Tools |
 | `DLLM_MODELS_DIR` | `d:\downloads` | directory of the GGUF test models |
 | `DLLM_MMPROJ_DIR` | `DLLM_MODELS_DIR\mmproj` | directory of the vision encoders (mmproj GGUFs) of the vision tests |
 | `DLLM_LLAMA_BIN` | (dev machine) | llama.cpp binaries for reference logits (else `llama.cpp\build\bin` next to the repository or a parent folder) |

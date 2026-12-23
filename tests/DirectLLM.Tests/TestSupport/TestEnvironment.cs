@@ -8,6 +8,7 @@ namespace DirectLLM.TestSupport;
 /// | DLLM_NETWORK_TESTS | flag (=1) | off | run the tests against the real Hugging Face Hub |
 /// | DLLM_NO_GPU | flag (=1) | off | skip the GPU tests |
 /// | DLLM_WARP_TESTS | flag (=1) | off | run the WARP tests (also with DLLM_SLOW_TESTS=1; <see cref="WarpGate"/>) |
+/// | DLLM_D3D12_DEBUG | flag (=1) | off | run the tests that open their own GPU device under the D3D12 debug layer, whose errors fail them; the other GPU tests skip |
 /// | DLLM_MODELS_DIR | path | d:\downloads | directory of the GGUF test models |
 /// | DLLM_MMPROJ_DIR | path | DLLM_MODELS_DIR\mmproj | directory of the vision encoders (mmproj GGUFs) |
 /// | DLLM_LLAMA_BIN | path | llama.cpp build/bin next to the repo | llama.cpp binaries for reference logits |
@@ -29,6 +30,9 @@ public static class TestEnvironment
 
     /// <summary>DLLM_NO_GPU=1.</summary>
     public static bool NoGpu { get; } = Get("DLLM_NO_GPU") == "1";
+
+    /// <summary>DLLM_D3D12_DEBUG=1.</summary>
+    public static bool D3D12Debug { get; } = Get("DLLM_D3D12_DEBUG") == "1";
 
     /// <summary>DLLM_MODELS_DIR (null = the default directory).</summary>
     public static string? ModelsDir { get; } = Get("DLLM_MODELS_DIR");
