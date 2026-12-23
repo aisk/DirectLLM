@@ -61,9 +61,10 @@ src/DirectLLM/                 the engine (classlib)
                                    GpuBackend + GpuScratch, WeightManifest (the manifest records); GPU blocks: Qwen3's
                                    dense GpuAttnBlock / GpuFfnBlock (GpuBlocks.cs), and bodies (IGpuBody:
                                    GpuDeltaNetBody + GpuDeltaNetStateLayer, GpuGatedAttention + GpuQsaIndexer /
-                                   GpuQsaKvLayer, GpuMoeBody, GpuSharedExpertBody) under wrappers (GpuPreNormBlock,
-                                   GpuHyperConnectionBlock + GpuHcMixer and IPendingResidual, GpuPle), assembled per
-                                   family in GpuQwen35Blocks and GpuQwen4Blocks; GpuOutputHead (+ IGpuHeadNorm),
+                                   GpuQsaKvLayer, GpuMoeBody (partials: ReadBack, Decode, Cache), GpuSharedExpertBody)
+                                   under wrappers (GpuPreNormBlock, GpuHyperConnectionBlock + GpuHcMixer and
+                                   IPendingResidual, GpuPle), assembled per family in GpuQwen35Blocks and GpuQwen4Blocks;
+                                   GpuOutputHead (+ IGpuHeadNorm),
                                    GpuMtpHead + GpuDraftProjection, MoE state (GpuMoeShared, GpuMoeOptions,
                                    GpuExpertCache, ExpertSlotLru, ExpertUploader, ExpertSlotLayout, MoeReadbackLayout,
                                    HotExpertPreload + HotExpertFile),
