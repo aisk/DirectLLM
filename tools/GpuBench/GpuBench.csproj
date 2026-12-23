@@ -8,6 +8,14 @@
     <None Include="Shaders\*.hlsl" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- DirectStorage for the disk-upload spike only (never for the engine, and nothing built from this project is
+       shipped). Microsoft's license allows use "to develop and test your applications"; NuGet fetches the package, no
+       binary is in the repository. Without the two DLLs beside the program the spike leaves its DirectStorage arms out. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Direct3D.DirectStorage" Version="1.4.0" IncludeAssets="none" PrivateAssets="all" GeneratePathProperty="true" />
+    <None Include="$(PkgMicrosoft_Direct3D_DirectStorage)\native\bin\x64\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
   </PropertyGroup>

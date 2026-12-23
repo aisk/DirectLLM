@@ -28,6 +28,8 @@ using DirectLLM.Gpu;
 //   [readback --only forms,read,tail,chain --models qwen3,qwen4 --debug-layer --quick --json PATH]
 // Expert copies straight from system memory, through a heap over it, on devices of its own (options: ExistingHeapBench.cs):
 //   [existing-heap --file MODEL.gguf --debug-layer --quick --only forms,memory --dry-run --json PATH]
+// Disk to VRAM: today's paths, unbuffered reads into staging, DirectStorage (options: DiskUploadBench.cs):
+//   [disk-upload --file MODEL.gguf --scratch DIR --debug-layer --quick --dry-run --self-test --json PATH]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
 if (args.Contains("predication"))
 {
@@ -47,6 +49,11 @@ if (args.Contains("readback"))
 if (args.Contains("existing-heap"))
 {
     Environment.ExitCode = ExistingHeapBench.Run(args);
+    return;
+}
+if (args.Contains("disk-upload"))
+{
+    Environment.ExitCode = DiskUploadBench.Run(args);
     return;
 }
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
