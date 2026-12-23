@@ -12,6 +12,9 @@
 #define GEMM_X_ROW(m0, r) ((m0) + (r))
 #define GEMM_Y_ROW(m0, r) ((m0) + (r))
 #endif
+#ifndef GEMM_Y_STRIDE
+#define GEMM_Y_STRIDE N
+#endif
 #ifndef GEMM_K_BEGIN
 #define GEMM_K_BEGIN(gid) 0u
 #define GEMM_K_END(gid) K
@@ -284,7 +287,7 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             if (n < N)
             {
                 float v = acc[i4][j4];
-                uint addr = GEMM_Y_BASE(gid) + (m * N + n) * 4u;
+                uint addr = GEMM_Y_BASE(gid) + (m * GEMM_Y_STRIDE + n) * 4u;
 #if ACC
                 v += asfloat(Y.Load(addr));
 #endif

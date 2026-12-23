@@ -3,7 +3,8 @@
 // fp32 accumulator (gemm_q8_body.hlsl). Same tiles, split-K and hooks as gemm.hlsl, which stays the fallback.
 //
 // Defines: WTYPE (8 Q8_0, 12 Q4_K, 13 Q5_K, 14 Q6_K, 20 IQ4_NL), BM (16-128), BN (64, 128), ACC, SPLITK as in
-// gemm.hlsl. Constants: M, N, K, KS, ds_off (byte offset of the block scales in XQ). Bindings: t0 = W,
+// gemm.hlsl. Constants: M, N, K, KS, ds_off (byte offset of the block scales in XQ), y_stride
+// (floats per row of Y, N for a whole matrix; W and Y bound at a column c compute the columns from c on). Bindings: t0 = W,
 // t1 = XQ, u0 = Y. Q8_0/Q6_K read up to 2 bytes past the last block: W needs tail padding.
 #include "common.hlsl"
 
@@ -33,7 +34,10 @@ cbuffer Constants : register(b0)
     uint K;
     uint KS;
     uint ds_off;
+    uint y_stride;
 };
+
+#define GEMM_Y_STRIDE y_stride
 
 ByteAddressBuffer W : register(t0);
 ByteAddressBuffer XQ : register(t1);
@@ -42,7 +46,7 @@ RWByteAddressBuffer Y : register(u0);
 #if SPLITK
 #define GEMM_K_BEGIN(gid) ((gid).z * KS)
 #define GEMM_K_END(gid) min(K, ((gid).z + 1u) * KS)
-#define GEMM_Y_BASE(gid) ((gid).z * M * N * 4u)
+#define GEMM_Y_BASE(gid) ((gid).z * M * y_stride * 4u)
 #endif
 
 #include "gemm_q8_body.hlsl"

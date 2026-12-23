@@ -304,6 +304,8 @@ internal sealed partial class GpuKernels
         }
         uint gx = (uint)((nOut + bn - 1) / bn);
         uint gy = (uint)((m + bm - 1) / bm);
+        // A last tile of at most 64 columns runs as a tile of 64: Qwen4's 256 + 4 hyper-connection rows.
+        int tail = int8 && bn == 128 && nOut > 128 && GemmNarrowTail && nOut % 128 is > 0 and <= 64 ? nOut % 128 : 0;
         KernelId id = int8 ? KernelId.GemmQ8 : KernelId.Gemm;
         GpuBufferRange input = int8 ? xq : x;
         if (splits == 1)
@@ -311,9 +313,14 @@ internal sealed partial class GpuKernels
             ComputeKernel kernel = Kernel(id, wtype, bm, bn, accumulate ? 1 : 0, int8 ? nb << 1 : 0);
             using (GpuDevice.TimingScope region = Region(int8 ? "gemm_q8" : "gemm", type))
             {
-                _gpu.Dispatch(kernel, gx, gy, 1, int8
-                    ? [(uint)m, (uint)nOut, (uint)nIn, (uint)nIn, dsOff]
-                    : [(uint)m, (uint)nOut, (uint)nIn, (uint)nIn], [w, input], [y]);
+                if (int8)
+                {
+                    DispatchInt8(kernel, 1, nIn, y);
+                }
+                else
+                {
+                    _gpu.Dispatch(kernel, gx, gy, 1, [(uint)m, (uint)nOut, (uint)nIn, (uint)nIn], [w, input], [y]);
+                }
             }
             if (int8)
             {
@@ -332,9 +339,15 @@ internal sealed partial class GpuKernels
         GpuBufferRange parts = scratch.Require(partBytes, "gemm split-K partials").Slice(0, partBytes);
         using (GpuDevice.TimingScope region = Region(int8 ? "gemm_q8" : "gemm", type))
         {
-            _gpu.Dispatch(Kernel(id, wtype, bm, bn, 0, int8 ? nb << 1 | 1 : 1), gx, gy, (uint)splits, int8
-                ? [(uint)m, (uint)nOut, (uint)nIn, (uint)ks, dsOff]
-                : [(uint)m, (uint)nOut, (uint)nIn, (uint)ks], [w, input], [parts]);
+            if (int8)
+            {
+                DispatchInt8(Kernel(id, wtype, bm, bn, 0, nb << 1 | 1), splits, ks, parts);
+            }
+            else
+            {
+                _gpu.Dispatch(Kernel(id, wtype, bm, bn, 0, 1), gx, gy, (uint)splits,
+                    [(uint)m, (uint)nOut, (uint)nIn, (uint)ks], [w, input], [parts]);
+            }
         }
         uint total = (uint)(((count + 3) / 4 + 255) / 256);
         uint rx = Math.Min(total, 65535u);
@@ -347,7 +360,30 @@ internal sealed partial class GpuKernels
         {
             KeepQuantized(y);
         }
+
+        void DispatchInt8(ComputeKernel kernel, int parts, int partLength, GpuBufferRange to)
+        {
+            if (tail == 0)
+            {
+                _gpu.Dispatch(kernel, gx, gy, (uint)parts,
+                    [(uint)m, (uint)nOut, (uint)nIn, (uint)partLength, dsOff, (uint)nOut], [w, input], [to]);
+                return;
+            }
+            int head = nOut - tail;
+            using GpuDevice.DisjointWriteScope scope = _gpu.DisjointWrites(to);
+            _gpu.Dispatch(kernel, gx - 1, gy, (uint)parts,
+                [(uint)m, (uint)head, (uint)nIn, (uint)partLength, dsOff, (uint)nOut], [w, input], [to]);
+            ComputeKernel narrow = Kernel(id, wtype, bm, 64, parts == 1 && accumulate ? 1 : 0, nb << 1 | (parts > 1 ? 1 : 0));
+            ulong rows = WeightBytes(type, nIn, head);
+            _gpu.Dispatch(narrow, 1, gy, (uint)parts,
+                [(uint)m, (uint)tail, (uint)nIn, (uint)partLength, dsOff, (uint)nOut],
+                [w.Slice(rows, w.Length - rows), input], [to.Slice((ulong)head * 4, to.Length - (ulong)head * 4)]);
+        }
     }
+
+    /// <summary>Tuning hook (GpuBench): false runs an int8 GEMM's last tile of at most 64 columns as a full
+    /// tile.</summary>
+    public bool GemmNarrowTail { get; set; } = true;
 
     /// <summary>The kernels <see cref="Gemm"/> compiles for (m, n_out, n_in) of <paramref name="type"/> with the
     /// built-in tile on <paramref name="computeUnits"/> units and <paramref name="scratchBytes"/> of split-K scratch,

@@ -920,6 +920,8 @@ void GemmTune()
             kernels.GemmScratch?.Length ?? 0, maxBm: Int8Rows(type))
         : GpuKernels.ChooseGemmTile(m, nOut, nIn, GpuKernels.RowGranularity(type), kernels.ComputeUnits,
             kernels.GemmScratch?.Length ?? 0, hp[0], hp[1], Int8Rows(type));
+    // BENCH_WIDE_TAIL=1: the last tile of at most 64 columns as a full tile.
+    kernels.GemmNarrowTail = Environment.GetEnvironmentVariable("BENCH_WIDE_TAIL") != "1";
     int Int8Rows(GgmlType type) => kernels.Int8Gemm && GpuKernels.SupportsInt8Gemm(type) ? 64 : 128;
     GemmTile[] tiles =
         [new(16, 64), new(32, 64), new(64, 64), new(16, 128), new(32, 128), new(64, 128), new(128, 128),
