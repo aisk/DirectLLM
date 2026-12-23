@@ -41,14 +41,18 @@ Diagnostic keys are outside the search: `hog-vram`, `expert-arena`, `expert-slot
 
 **Order and budget.** One key at a time against the default, cheapest metric first (chat, `-Runs 3`). Confirm each `faster` at 5 runs. Then run the confirmed winners together as one arm B: keys interact, and only the combination that is itself `faster` moves on. Budget: about 20 comparisons per model; stop earlier when the remaining rows do not apply.
 
-**GPU microbenchmarks** (no model file needed) explain a result and are wanted in every report from a GPU other than the RX 6800:
+**GPU microbenchmarks** (no model file needed, except by `gpu-upload`) explain a result and are wanted in every report from a GPU other than the RX 6800:
 
 ```
 dotnet run -c Release --project tools/GpuBench -- matvec gemm
 dotnet run -c Release --project tools/GpuBench -- dmlinfo dmlsweep --rows 64,128,256 --keys 1024,2048,4096,8192 --models 8B
 dotnet run -c Release --project tools/GpuBench -- dmllinear --ms 1,128,512 --models 8B
 dotnet run -c Release --project tools/GpuBench -- attntile --models 8B
+dotnet run -c Release --project tools/GpuBench -- gpu-upload --file <a MoE model.gguf> --json .tune/gpu-upload.json
+dotnet run -c Release --project tools/GpuBench -- predication --json .tune/predication.json
 ```
+
+The last two test paths the engine does not have, because they gained nothing on the RX 6800: expert pages the CPU writes straight into VRAM (discrete cards with resizable BAR; takes up to 12 GiB of VRAM, reads the model file only) and several MoE layers per submission. Each prints its verdict; one that passes its gate is a finding for the report, not a key to set. `predication` exits with 1 when a check fails, as its indirect count does on the RX 6800.
 
 Save the output verbatim to `.tune/gpubench.txt`. A section that fails (out of memory, unsupported operator) is data too: keep its error line. The "What the GpuBench numbers decide" section of `docs/decisions.md` says what these numbers decide.
 
