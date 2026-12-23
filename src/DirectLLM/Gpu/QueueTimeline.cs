@@ -141,7 +141,9 @@ internal sealed class QueueSubmission
 }
 
 /// <summary>Whether a timestamp at the start of a list marks the list's start. D3D12 only says it is taken when the
-/// preceding work is finished, which after an idle gap may as well be the end of the list before.</summary>
+/// preceding work is finished, which after an idle gap may as well be the end of the list before. Only stamps that come
+/// too early are found: a late one looks like a list that started late (on the RX 6800 they come about one dispatch late
+/// in lists of several), so <see cref="QueueTimeline.SchedulingMs"/> may hold busy time.</summary>
 internal enum BeginStamps
 {
     /// <summary>Too few idle gaps to tell.</summary>

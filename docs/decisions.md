@@ -50,6 +50,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Prefill estimate](#prefill-estimate)
 - [Expert copies on a copy queue, with route-ahead](#expert-copies-on-a-copy-queue-with-route-ahead)
 - [Expert GEMM tiles of mixed heights, one quantization per sub-batch](#expert-gemm-tiles-of-mixed-heights-one-quantization-per-sub-batch)
+- [GPU idle time in MoE prefill: short prompts wait for uploads](#gpu-idle-time-in-moe-prefill-short-prompts-wait-for-uploads)
 - [Hot-expert preload after a load](#hot-expert-preload-after-a-load)
 - [Frames in flight: 8](#frames-in-flight-8)
 - [CPU workers bound to their cores (CPU-only models)](#cpu-workers-bound-to-their-cores-cpu-only-models)
@@ -125,7 +126,7 @@ Current matvec rates are in [design.md](design.md#performance-measured).
 ## Timing: many iterations per timestamp region
 **Decision.** A GPU timestamp region is trusted only to within one dispatch. Benchmarks time many iterations per region; per-layer profiles treat region times as plus or minus one dispatch, or time several layers per region. Probes that read timestamps (`ResidencyProbe`) take the median of several rounds.
 
-**Evidence** (spike, RX 6800, timestamp frequency 100 MHz): regions are bracketed by global UAV barriers (`GpuDevice.Time`), yet a region can come out one dispatch short: a lone 0.42 ms M=64 GEMM read as 0.006 ms, while the wall-clock slope confirmed 0.42 ms per dispatch. A one-thread "fence" dispatch before the timestamp and resolving the queries in a separate submission did not fix it. With many iterations the error is at most 1/iterations. Other GPU work on the machine can also stretch a region.
+**Evidence** (spike, RX 6800, timestamp frequency 100 MHz): regions are bracketed by global UAV barriers (`GpuDevice.Time`), yet a region can come out one dispatch short: a lone 0.42 ms M=64 GEMM read as 0.006 ms, while the wall-clock slope confirmed 0.42 ms per dispatch. A one-thread "fence" dispatch before the timestamp and resolving the queries in a separate submission did not fix it. With many iterations the error is at most 1/iterations. Other GPU work on the machine can also stretch a region. Seen again on 2026-12-23 with F32 GEMMs of 0.143 ms: the stamp at the start of a command list came about one dispatch late ([measurements](#gpu-idle-time-in-moe-prefill-short-prompts-wait-for-uploads)), so the 1% in the note below holds for the matvecs the calibration times, not for every region.
 
 **What would change it.** A driver on which a single-dispatch region reads correctly; re-check with `GpuBench` sections that time one dispatch against the wall clock.
 
@@ -1033,6 +1034,30 @@ Exactness: `dllm dev parity` of 3070 positions against master's saved logits pri
 The 64-column last tile took the 260x8192 projection from 0.349 to 0.321 ms (three alternations); the up projection (8192x256) already runs its best tile.
 
 **What would change it.** The CPU side of a layer's first sub-batch getting out of the GPU's way ([roadmap](roadmap.md#performance)); a planner batch other than 1024, which changes the pairs per expert. The planner's prefill constants were not refitted: its estimate for this run (1310 tok/s) was already below the measurement.
+
+## GPU idle time in MoE prefill: short prompts wait for uploads
+**Decision (2026-12-23).** The next prefill work goes to the rate of the expert uploads, which holds back short prompts. Routing every sub-batch of a layer ahead is worth trying only for long prefills of Qwen4-35B-A3B and perhaps Qwen3.5-35B-A3B, not for Qwen3-30B-A3B. `profile=queue` ([reference](reference.md#reading-profilequeue)) stays as a debug mode for such questions.
+
+**Why.** The profile shows how long the compute queue had nothing submitted and what it waited for. Before a `moe experts` submission that is the CPU resolving the routing and copying experts. In a prompt of one or two batches this is about half of the wall time, and the upload memcpy alone takes 73% of the chat prompt's. Past 2K the later sub-batches fill most of the gap: ending all of the idle time before `moe experts` would speed up the prefill by at most 9% on Qwen4, 6% on Qwen3.5 and 1% on Qwen3. Routing ahead would end only part of it, since the first experts still have to be uploaded. These limits cover the idle time only, not faster passes from more pairs per expert.
+
+**Evidence** (RX 6800; ctxbench `--text docs --points 2K,16K --decode 64 --speculative off` and a chat prompt of 497 tokens, the first after a load, all with `profile=queue`; 3 runs each after a discarded warm-up, no report untrusted). Shares of the wall time; the idle columns run from the lowest lower bound to the highest upper bound of the runs:
+
+| Model | Prefill | tok/s | Busy | Idle before `moe experts` | Nothing submitted, all labels | Waiting for the copy queue | Uploaded | Memcpy |
+|---|---|---|---|---|---|---|---|---|
+| Qwen4-35B-A3B | chat, 497 tokens | 248-256 | 21% | 52-58% | 60-70% | 8% | 14.0 GB | 9.5-9.8 GB/s |
+| Qwen4-35B-A3B | 0 → 2K | 706-709 | 39% | 39-44% | 45-53% | 7% | 17.7 GB | 9.6-9.7 GB/s |
+| Qwen3.5-35B-A3B | 0 → 2K | 765-768 | 35% | 45-50% | 48-57% | 8% | 18.0 GB | 9.6-9.7 GB/s |
+| Qwen3-30B-A3B | 0 → 2K | 893-900 | 42% | 38-42% | 42-49% | 8% | 15.5 GB | 10.2-10.3 GB/s |
+| Qwen4-35B-A3B | 2K → 16K | 1551-1552 | 84% | 6.7-8.2% | 10-13% | 2.2% | 46.2 GB | 10.6-10.7 GB/s |
+| Qwen3.5-35B-A3B | 2K → 16K | 1383-1385 | 90% | 4.4-5.3% | 6.5-7.9% | 1.4% | 30.4 GB | 10.9 GB/s |
+| Qwen3-30B-A3B | 2K → 16K | 682-683 | 98% | 0.8-1.0% | 1.6-1.9% | 0.3% | 22.3 GB | 11.3 GB/s |
+
+- The copy queue moves 14 GB/s while it runs, so the memcpy into staging is the slower half of an upload.
+- The process takes 4.1 million page faults in Qwen4's prefill to 2K (3.8 million on Qwen3, 4.3 million on Qwen3.5), about one per 4 KiB uploaded, and 0.3-0.8 million from 2K to 16K, where the memcpy is also faster. That fits the first touch of the mapped file's pages; what the faults cost has not been measured.
+- Cost of the mode (Qwen4-35B-A3B, 3 runs each, alternated): prefill -0.5% to 2K and -0.1% to 16K, both noise; decode 3.4% slower at 2K and 3.6% at 16K, so its decode reports describe a slightly slower decode. With the mode off the build is within noise of the one before it (-0.1% to +0.6%).
+- End stamps are not early: a polled fence followed them within 0.022-0.073 ms, on the GPU and on WARP. Begin stamps are late. Lists of 2, 8 and 64 F32 GEMMs (0.143 ms each by the wall clock) read 0.154, 1.04 and 9.04 ms (medians of 8) against 0.285, 1.14 and 9.22 ms, about one dispatch short; a list of one read 0.154 ms, about right. "Busy" above is therefore slightly low. The missing time is mostly in `gpu.idle.sched`, 0.3-1.8% of these prefills; the two idle columns do not use begin stamps.
+
+**What would change it.** A memcpy at 12 GB/s or more ([roadmap](roadmap.md#performance)), which shortens the wait at its source; more VRAM or RAM bandwidth, which changes how much is uploaded and how fast; another GPU, whose begin stamps have to be checked again.
 
 ## Hot-expert preload after a load
 **Decision (2026-12-21).** A model whose experts go through a VRAM slot cache (Cache mode) keeps a list of the cache's experts, most recently used first (`hot-experts\<identity>.bin` under the cache folder), written at unload, before a rebuild and 5 minutes after the first forward pass since the last write. After a load the listed experts are uploaded into free slots while the engine has been idle for 0.5 s, never evicting anything a request used, as a background job beside the memory governor's idle check. On by default (`--hot-experts`, `EngineOptions.PreloadHotExperts`, the app's switch); the measurement commands leave it off. Resident experts, the prefill-only cache of `experts=cpu` and plans with the host expert arena keep no list. The design is in [design.md](design.md#moe-expert-cache) ("Hot-expert preload").
