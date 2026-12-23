@@ -9,7 +9,8 @@ namespace DirectLLM.Tests;
 /// that sleeps instead of polling.
 ///
 /// Most tests drive single passes (<see cref="EngineBackground.RunPassAsync"/>) from the test thread, so nothing
-/// depends on thread scheduling (their outside work completes inline, never on a pool thread). The loop tests wait on
+/// depends on thread scheduling; those with outside work that is not over at once run <see cref="OnPlainThread"/>, where
+/// completing it also completes the pass, never on a pool thread. The loop tests wait on
 /// the thread pool (the loop's own continuations); their limits are long because a parallel test run can starve pool
 /// threads for seconds (<see cref="WorkerThreads"/>), and their "nothing happened" checks only get stronger under that
 /// load.</summary>
@@ -130,6 +131,11 @@ public class EngineBackgroundTests
         }
     }
 
+    /// <summary>Runs a test body on a thread without a synchronization context. On xunit's threads, which have one, the
+    /// runtime completes no awaiting method inline (not even after ConfigureAwait(false)): it queues the rest to the
+    /// thread pool, which a loaded test run can starve for longer than any limit.</summary>
+    private static void OnPlainThread(Action body) => WorkerThreads.Run(body, hang: 2 * Limit);
+
     [Fact]
     public void DueJobsRunOneStepPerPassInPriorityOrderAndBackgroundLeasesDoNotDelayEachOther()
     {
@@ -213,10 +219,10 @@ public class EngineBackgroundTests
     }
 
     [Fact]
-    public void OutsideWorkRunsAfterTheGateIsReleasedAndRemoveWaitsForIt()
+    public void OutsideWorkRunsAfterTheGateIsReleasedAndRemoveWaitsForIt() => OnPlainThread(() =>
     {
         var (b, gate, _, _) = Create();
-        // Continuations run inline: SetResult finishes the pass on the test thread, not on a pool thread.
+        // Continuations run inline: SetResult finishes the pass on this thread (OnPlainThread), not on a pool thread.
         var copies = new TaskCompletionSource();
         bool? heldOutside = null;
         BackgroundJob job = new("preload", EngineBackground.Priorities.Preload, TimeSpan.Zero,
@@ -239,12 +245,12 @@ public class EngineBackgroundTests
         copies.SetResult();
         Assert.True(remover.Join(Limit));
         Assert.True(removed);
-        WorkerThreads.Wait(pass, "the pass");
+        Assert.True(pass.IsCompletedSuccessfully, "the pass did not finish with its outside work");
         swap.Dispose();
         Assert.Empty(b.Jobs);
         Assert.Null(Pass(b).Ran);
         Assert.Equal(1, job.Steps);
-    }
+    });
 
     [Fact]
     public void AJobRemovedUnderTheGateNeverRunsAgainAndAStepMayRemoveItself()
@@ -446,7 +452,7 @@ public class EngineBackgroundTests
     }
 
     [Fact]
-    public void AJobEndsOnceHoweverItLeavesTheScheduler()
+    public void AJobEndsOnceHoweverItLeavesTheScheduler() => OnPlainThread(() =>
     {
         var (b, gate, _, _) = Create();
         var ended = new List<string>();
@@ -472,7 +478,7 @@ public class EngineBackgroundTests
         Assert.Equal("outside throws", ended[^1]);
 
         // It is removed under the gate, while its outside work runs: it ends when that work is over.
-        // Continuations run inline: SetResult finishes the pass on the test thread, not on a pool thread.
+        // Continuations run inline: SetResult finishes the pass on this thread (OnPlainThread), not on a pool thread.
         var copies = new TaskCompletionSource();
         BackgroundJob removed = Make("removed", _ => BackgroundStep.Again(TimeSpan.Zero, _ => copies.Task));
         b.Add(removed);
@@ -481,7 +487,7 @@ public class EngineBackgroundTests
         Assert.False(b.Remove(removed, TimeSpan.FromMilliseconds(50))); // timed out: not ended yet
         Assert.False(removed.HasEnded);
         copies.SetResult();
-        WorkerThreads.Wait(pass, "the pass");
+        Assert.True(pass.IsCompletedSuccessfully, "the pass did not finish with its outside work");
         Assert.True(removed.HasEnded);
 
         // The scheduler stops.
@@ -489,7 +495,7 @@ public class EngineBackgroundTests
         Assert.True(b.Stop(Limit));
         Assert.Equal(["done", "throws", "outside throws", "removed", "stopped"], ended);
         Assert.False(gate.IsHeld);
-    }
+    });
 
     [Fact]
     public void AThrowingLogSinkDoesNotStopTheLoopNorAFailureOfTheLoopItself()
