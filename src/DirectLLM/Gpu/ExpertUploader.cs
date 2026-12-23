@@ -22,6 +22,10 @@ internal sealed unsafe class ExpertUploader : IDisposable
     private int _next;
     private int _sinceSubmit;
 
+    // The parallel memcpy of a call: its pieces and the cached job that copies them (no allocations per call).
+    private readonly ExpertPieces _pieces = new();
+    private readonly Action<int, int> _copyPieces;
+
     // Background uploads (decode cache warming): a memcpy into a staging buffer on a worker thread; the caller
     // records the GPU copy once it is done (TryTakeCompleted).
     private readonly GpuBuffer[] _async;
@@ -32,6 +36,7 @@ internal sealed unsafe class ExpertUploader : IDisposable
     {
         _b = backend;
         _pool = pool;
+        _copyPieces = _pieces.CopyRange;
         _uploadsPerSubmit = Math.Max(1, uploadsPerSubmit);
         _ring = new GpuBuffer[Math.Max(2, ringSize)];
         _batch = new GpuBuffer[Math.Min(4, _ring.Length / 2)];
@@ -238,10 +243,12 @@ internal sealed unsafe class ExpertUploader : IDisposable
             }
         }
         GpuDevice device = _b.Device;
-        const long piece = 256 << 10;
-        var dst = new nint[count];
-        var src = new (nint Gate, nint Up, nint Down, long G, long U, long Total)[count];
-        var firstPiece = new int[count + 1];
+        int pieces = 0;
+        for (int i = 0; i < count; i++)
+        {
+            pieces += ExpertPieces.Of(weights[i].Bytes);
+        }
+        _pieces.Clear(count, pieces);
         bool direct = true;
         for (int i = 0; i < count; i++)
         {
@@ -260,10 +267,7 @@ internal sealed unsafe class ExpertUploader : IDisposable
                 _sinceSubmit = 0;
             }
             device.WaitForWrite(target, "expert upload");
-            ExpertWeights w = weights[i];
-            dst[i] = (nint)(target.MappedPointer + destinations[i].Offset);
-            src[i] = ((nint)w.Gate.Data, (nint)w.Up.Data, (nint)w.Down.Data, w.Gate.ByteSize, w.Up.ByteSize, w.Bytes);
-            firstPiece[i + 1] = firstPiece[i] + (int)((w.Bytes + piece - 1) / piece);
+            _pieces.Add(target.MappedPointer + destinations[i].Offset, weights[i]);
         }
         for (int i = 0; i < count && !direct; i++)
         {
@@ -289,56 +293,12 @@ internal sealed unsafe class ExpertUploader : IDisposable
             }
             _batch[i] = staging;
             _batchRing[i] = ring;
-            ExpertWeights w = weights[i];
-            dst[i] = (nint)staging.MappedPointer;
-            src[i] = ((nint)w.Gate.Data, (nint)w.Up.Data, (nint)w.Down.Data, w.Gate.ByteSize, w.Up.ByteSize, w.Bytes);
-            firstPiece[i + 1] = firstPiece[i] + (int)((w.Bytes + piece - 1) / piece);
+            _pieces.Add(staging.MappedPointer, weights[i]);
         }
         long tc = CpuProfiler.Start();
-        _pool.For(firstPiece[count], (s, e) =>
-        {
-            int x = 0;
-            for (int i = s; i < e; i++)
-            {
-                while (i >= firstPiece[x + 1])
-                {
-                    x++;
-                }
-                (nint gp, nint up, nint dp, long g, long u, long total) = src[x];
-                byte* to = (byte*)dst[x];
-                long o0 = (long)(i - firstPiece[x]) * piece, o1 = Math.Min(total, o0 + piece);
-                while (o0 < o1)
-                {
-                    byte* from;
-                    long off, len;
-                    if (o0 < g)
-                    {
-                        from = (byte*)gp; off = o0; len = g;
-                    }
-                    else if (o0 < g + u)
-                    {
-                        from = (byte*)up; off = o0 - g; len = u;
-                    }
-                    else
-                    {
-                        from = (byte*)dp; off = o0 - g - u; len = total - g - u;
-                    }
-                    long n = Math.Min(o1 - o0, len - off);
-                    Buffer.MemoryCopy(from + off, to + o0, n, n);
-                    o0 += n;
-                }
-            }
-        });
+        _pool.For(_pieces.Count, _copyPieces);
         CpuProfiler.Stop("moe.upload-memcpy", tc);
-        if (device.QueueProfiler is { } profiler)
-        {
-            long copied = 0;
-            for (int i = 0; i < count; i++)
-            {
-                copied += src[i].Total;
-            }
-            profiler.Uploaded(count, copied);
-        }
+        device.QueueProfiler?.Uploaded(count, _pieces.Bytes);
         if (direct)
         {
             return;
