@@ -87,6 +87,10 @@ internal sealed unsafe partial class GpuDevice
         foreach (GpuBuffer buffer in _touched)
         {
             buffer.LastUseFence = value;
+            if (buffer.WriteEpoch == _epoch)
+            {
+                buffer.LastWriteFence = value;
+            }
         }
         foreach (ComputeKernel kernel in _touchedKernels)
         {

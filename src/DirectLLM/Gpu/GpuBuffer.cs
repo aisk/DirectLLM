@@ -114,6 +114,10 @@ internal sealed unsafe class GpuBuffer : IDisposable
     /// <summary>Fence value of the last submission that used this buffer (0 = never).</summary>
     public ulong LastUseFence { get; internal set; }
 
+    /// <summary>Fence value of the last submission that wrote the buffer on the compute queue (0 = never): a copy-queue
+    /// copy into the buffer runs after it (<see cref="GpuDevice.QueueCopy"/>).</summary>
+    internal ulong LastWriteFence { get; set; }
+
     /// <summary>Copy-queue fence of the last <see cref="GpuDevice.QueueCopy"/> that read or wrote the buffer (0:
     /// none); a release waits for it too.</summary>
     internal ulong LastCopyFence { get; set; }
@@ -131,6 +135,9 @@ internal sealed unsafe class GpuBuffer : IDisposable
     internal ResourceStates BaseState { get; }
 
     internal ulong Epoch;
+
+    /// <summary>The device epoch of the last list that recorded a write of the buffer.</summary>
+    internal ulong WriteEpoch;
     internal ResourceStates State;
 
     /// <summary>Byte ranges written through a UAV (or by DirectML) in the open

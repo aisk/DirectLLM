@@ -359,6 +359,7 @@ internal sealed unsafe partial class GpuDevice
         if (state is ResourceStates.UnorderedAccess or ResourceStates.CopyDest)
         {
             OrderWriteAfterCopies(buffer);
+            buffer.WriteEpoch = _epoch;
         }
         if (buffer.State == state)
         {

@@ -50,14 +50,17 @@ internal sealed unsafe partial class GpuDevice
         public ulong Bytes;
     }
 
-    /// <summary>Records a copy on the copy queue (created on first use). It runs after the compute-queue work that
-    /// <see cref="CopyAfter"/> named and concurrently with the rest: the caller orders it by that call against earlier
-    /// readers of <paramref name="destination"/> and earlier writers of any range of its buffer. Every later
-    /// <see cref="Submit"/> of the compute queue waits for it (it submits the open copy list first), so work recorded after
-    /// this call reads the copied bytes. Buffers are always in simultaneous access in D3D12: the compute queue may read
-    /// other ranges of the destination meanwhile, but not write them (<see cref="OrderWriteAfterCopies"/>). Both
-    /// buffers remember the copy (<see cref="GpuBuffer.LastCopyFence"/>), so releasing either waits for it. Returns the
-    /// copy-queue fence value that marks its completion (<see cref="CopyComplete"/>).
+    /// <summary>Records a copy on the copy queue (created on first use). It runs after the submitted compute work that
+    /// wrote <paramref name="destination"/>'s buffer, whatever range (<see cref="GpuBuffer.LastWriteFence"/>: D3D12 allows
+    /// one writing queue per buffer), and after the work that <see cref="CopyAfter"/> named: by that call the caller
+    /// orders it against earlier readers of <paramref name="destination"/>. It runs concurrently with the rest. Every
+    /// later <see cref="Submit"/> of the compute queue waits for it (it submits the open copy list first), so work recorded
+    /// after this call reads the copied bytes. That holds for the whole open list: writes of the buffer recorded there
+    /// already run after the copy too, so the caller submits them first when they touch the same range. Buffers are
+    /// always in simultaneous access in D3D12: the compute queue may read other ranges of the destination meanwhile, but
+    /// not write them (<see cref="OrderWriteAfterCopies"/>). Both buffers remember the copy
+    /// (<see cref="GpuBuffer.LastCopyFence"/>), so releasing either waits for it. Returns the copy-queue fence value that
+    /// marks its completion (<see cref="CopyComplete"/>).
     ///
     /// <paramref name="detached"/>: no compute submission waits for the copy (decode's background uploads, which
     /// the compute queue must not wait for in line). It runs after every compute-queue command recorded so far: its
@@ -104,6 +107,9 @@ internal sealed unsafe partial class GpuDevice
         else
         {
             c.Joined = true;
+            // Detached copies run after every compute submission so far anyway. No cycle: submitted compute work waits
+            // for submitted copies only.
+            c.AfterCompute = Math.Max(c.AfterCompute, destination.Buffer.LastWriteFence);
         }
         ulong value = c.LastSubmitted + 1;
         destination.Buffer.LastCopyFence = value;
@@ -147,10 +153,14 @@ internal sealed unsafe partial class GpuDevice
             c.Stamps?.Close(c.List, c.OpenStamp);
             c.List.Close();
             ulong waited = 0;
-            if (c.AfterCompute > c.ComputeWaited && c.AfterCompute > CompletedFenceValue())
+            if (c.AfterCompute > c.ComputeWaited)
             {
-                c.Queue.Wait(_fence, c.AfterCompute).CheckError();
-                c.ComputeWaited = waited = c.AfterCompute;
+                if (c.AfterCompute > CompletedFenceValue())
+                {
+                    c.Queue.Wait(_fence, c.AfterCompute).CheckError();
+                    waited = c.AfterCompute;
+                }
+                c.ComputeWaited = c.AfterCompute;
             }
             ExecuteCopies(c, value, waited);
             c.Queue.Signal(c.Fence, value).CheckError();
@@ -451,6 +461,35 @@ internal sealed unsafe partial class GpuDevice
                 throw new DeviceRemovedException(
                     $"copy queue: copies (fence {fence}) did not finish within {_waitTimeout}; the device is unusable");
             }
+        }
+    }
+
+    /// <summary>For tests: holds the copy or the compute queue, so nothing submitted to it from now on starts, until the
+    /// result is disposed.</summary>
+    internal IDisposable HoldQueue(bool copies)
+    {
+        ID3D12CommandQueue queue = copies ? (_copy ??= CreateCopyQueue()).Queue : _queue;
+        return new QueueHold(queue, _device.CreateFence());
+    }
+
+    private sealed class QueueHold : IDisposable
+    {
+        private readonly ID3D12CommandQueue _queue;
+        private readonly ID3D12Fence _fence;
+
+        public QueueHold(ID3D12CommandQueue queue, ID3D12Fence fence)
+        {
+            (_queue, _fence) = (queue, fence);
+            queue.Wait(fence, 1).CheckError();
+        }
+
+        public void Dispose()
+        {
+            _fence.Signal(1);
+            // The fence must outlive the queue's wait.
+            _queue.Signal(_fence, 2).CheckError();
+            SpinWait.SpinUntil(() => _fence.CompletedValue >= 2);
+            _fence.Dispose();
         }
     }
 

@@ -117,6 +117,10 @@ internal sealed unsafe partial class GpuDevice
             done += chunk;
         }
         destination.LastUseFence = Math.Max(destination.LastUseFence, fence);
+        if (data.Length > 0)
+        {
+            destination.LastWriteFence = fence;
+        }
         return fence;
     }
 

@@ -210,44 +210,117 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
         }
     }
 
-    /// <summary>While a detached copy fills one slot of a buffer, compute work may read another slot, but a write of
-    /// one, recorded or through an upload, waits for the copy: D3D12 allows one writing queue per buffer (the debug layer
-    /// reports a second).</summary>
+    /// <summary>While a detached copy into one slot of a buffer has not run, compute work may read another slot, but a
+    /// write of one, recorded or through an upload, waits for the copy: D3D12 allows one writing queue per buffer (the
+    /// debug layer reports a second).</summary>
     [SkippableTheory]
     [InlineData(false)]
     [InlineData(true)]
     public void AComputeWriteWaitsForACopyIntoAnotherSlot(bool upload)
     {
-        using GpuDevice gpu = Open();
-        const ulong slot = 128UL << 20;
-        const int values = 1024;
-        float[] data = Enumerable.Range(0, values).Select(i => i * 0.5f).ToArray();
-        using GpuBuffer staging = gpu.CreateBuffer(slot, GpuBufferKind.HostVisible, "staging");
-        using GpuBuffer source = gpu.CreateBuffer(values * 4, GpuBufferKind.HostVisible, "source");
-        using GpuBuffer page = gpu.CreateBuffer(slot + values * 4, GpuBufferKind.Device, "page");
-        using GpuBuffer seen = gpu.CreateBuffer(values * 4, GpuBufferKind.Device, "seen");
-        gpu.Upload<float>(source, data);
-        GpuBufferRange other = page.Slice(slot, values * 4);
-        gpu.QueueProfiler!.BeginWindow();
-        ulong copy = gpu.QueueCopy(page.Slice(0, slot), staging, detached: true);
-        gpu.SubmitCopies();
-        gpu.Copy(seen, other);
-        gpu.Submit("reader");
-        ulong write;
-        if (upload)
+        using GpuDevice gpu = Open(stamps: false);
+        using var s = new Slots(gpu);
+        ulong copy, write;
+        using (gpu.HoldQueue(copies: true))
         {
-            write = gpu.Upload<float>(page, data, slot);
-        }
-        else
-        {
-            gpu.Copy(other, source);
-            write = gpu.Submit("writer");
+            copy = gpu.QueueCopy(s.First, s.Source, detached: true);
+            gpu.SubmitCopies();
+            gpu.Copy(s.Seen, s.Second);
+            gpu.Wait(gpu.Submit("reader")); // does not wait for the copy
+            if (upload)
+            {
+                write = gpu.Upload<float>(s.Page, Slots.Data, Slots.Bytes);
+            }
+            else
+            {
+                gpu.Copy(s.Second, s.Source);
+                write = gpu.Submit("writer");
+            }
+            Assert.Throws<TimeoutException>(() => gpu.Wait(write, Held));
         }
         gpu.Wait(write);
-        Assert.True(gpu.CopyComplete(copy), "the compute queue wrote the buffer beside the copy queue");
-        QueueTimeline t = Report(gpu);
-        Assert.Equal(0, t.Labels["reader"].Waits);
-        Assert.Equal(data, gpu.Readback<float>(page, values, slot));
+        Assert.True(gpu.CopyComplete(copy));
+        s.CheckPage();
+    }
+
+    /// <summary>A joined copy into one slot of a buffer waits by itself for submitted compute work that writes another,
+    /// recorded or through an upload, and for nothing once that has completed.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACopyWaitsForAComputeWriteOfAnotherSlot(bool upload)
+    {
+        using GpuDevice gpu = Open(stamps: false);
+        using var s = new Slots(gpu);
+        ulong copy;
+        using (gpu.HoldQueue(copies: false))
+        {
+            if (upload)
+            {
+                gpu.Upload<float>(s.Page, Slots.Data, Slots.Bytes);
+            }
+            else
+            {
+                gpu.Copy(s.Second, s.Source);
+                gpu.Submit("writer");
+            }
+            copy = gpu.QueueCopy(s.First, s.Source);
+            gpu.SubmitCopies();
+            Assert.False(SpinWait.SpinUntil(() => gpu.CopyComplete(copy), Held), "the copy ran beside the write");
+        }
+        gpu.WaitCopy(copy);
+        gpu.Wait(gpu.LastSubmittedFence);
+        s.CheckPage();
+        using (gpu.HoldQueue(copies: false))
+        {
+            gpu.Copy(s.Seen, s.Second);
+            gpu.Submit("reader"); // a reader is the caller's to order
+            copy = gpu.QueueCopy(s.First, s.Source);
+            gpu.SubmitCopies();
+            gpu.WaitCopy(copy);
+        }
+    }
+
+    /// <summary>How long a submission that must wait for a held queue is watched; one that does not wait is done long
+    /// before.</summary>
+    private static readonly TimeSpan Held = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>A buffer of two slots, and the bytes for them.</summary>
+    private sealed class Slots : IDisposable
+    {
+        private const int Values = 1024;
+        public const ulong Bytes = Values * 4;
+        public static readonly float[] Data = Enumerable.Range(0, Values).Select(i => i * 0.5f).ToArray();
+
+        private readonly GpuDevice _gpu;
+
+        public Slots(GpuDevice gpu)
+        {
+            _gpu = gpu;
+            Source = gpu.CreateBuffer(Bytes, GpuBufferKind.HostVisible, "source");
+            Page = gpu.CreateBuffer(2 * Bytes, GpuBufferKind.Device, "page");
+            Seen = gpu.CreateBuffer(Bytes, GpuBufferKind.Device, "seen");
+            gpu.Upload<float>(Source, Data);
+        }
+
+        public GpuBuffer Source { get; }
+        public GpuBuffer Page { get; }
+        public GpuBuffer Seen { get; }
+        public GpuBufferRange First => Page.Slice(0, Bytes);
+        public GpuBufferRange Second => Page.Slice(Bytes, Bytes);
+
+        public void CheckPage()
+        {
+            Assert.Equal(Data, _gpu.Readback<float>(Page, Values));
+            Assert.Equal(Data, _gpu.Readback<float>(Page, Values, Bytes));
+        }
+
+        public void Dispose()
+        {
+            Source.Dispose();
+            Page.Dispose();
+            Seen.Dispose();
+        }
     }
 
     [SkippableFact]
