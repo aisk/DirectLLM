@@ -384,6 +384,17 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Null(KernelStore.Read(Key, _dir));
     }
 
+    /// <summary>The calibration starts from the adapter row's choice where the device runs it, else the class prior.</summary>
+    [Fact]
+    public void AnAdapterRowIsTheCalibrationsPrior()
+    {
+        AdapterRow[] rows = [new("RX 6800") { Kernels = new Dictionary<string, string> { ["s"] = "c", ["t"] = "gone" } }];
+        Assert.Equal("c", KernelSelectors.PriorOf(new Fake("s", ["a", "b", "c"]), Rx6800, rows));
+        Assert.Equal("b", KernelSelectors.PriorOf(new Fake("s", ["a", "b", "c"]) { GateFn = c => c == "c" ? "no" : null }, Rx6800, rows));
+        Assert.Equal("b", KernelSelectors.PriorOf(new Fake("t", ["a", "b"]), Rx6800, rows));
+        Assert.Equal("b", KernelSelectors.PriorOf(new Fake("s", ["a", "b", "c"]), Rx6800 with { AdapterName = "AMD Radeon RX 6800M" }, rows));
+    }
+
     [Fact]
     public void AdapterRowsCarryKernelChoices()
     {

@@ -23,6 +23,14 @@ internal static class KernelSelectors
     public static IKernelSelector? Find(string id, IReadOnlyList<IKernelSelector>? selectors = null) =>
         (selectors ?? All).FirstOrDefault(s => s.Id == id);
 
+    /// <summary>The candidate a calibration starts from and keeps unless another beats it by its margin: the adapter's
+    /// <see cref="AdapterDefaults"/> row where it names one the device runs, else the class prior. A gain that a report
+    /// measured on whole prompts can be too small for the margin of a short workload, which would undo the row.</summary>
+    internal static string PriorOf(IKernelSelector selector, DeviceCaps caps, IReadOnlyList<AdapterRow>? rows = null) =>
+        AdapterDefaults.KernelFor(selector.Id, caps.AdapterName, string.Create(
+            System.Globalization.CultureInfo.InvariantCulture, $"{caps.VendorId:x4}:{caps.DeviceId:x4}"), rows) is { } row &&
+        selector.Candidates.Contains(row) && selector.Gate(caps, row) is null ? row : selector.Prior(caps);
+
     /// <summary>Parses the value of <c>kernel=</c>: <c>&lt;selector&gt;:&lt;candidate&gt;</c> (the candidate must be
     /// one of the selector's, whether this device runs it is checked at load), or with a selector pattern ending in
     /// <c>*</c> (<c>gemm-*:fp32</c>: every selector whose id starts with <c>gemm-</c>, each of which must have the

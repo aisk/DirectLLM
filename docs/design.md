@@ -346,7 +346,7 @@ Its source stamp hashes its id, version, candidates and the expanded sources of 
   1. the debug key `kernel=<selector>:<candidate>` (a candidate the device cannot run is an error naming the feature);
   2. `kernel=default`;
   3. the cached measurement when its stamp is current;
-  4. the adapter's `AdapterDefaults` row (`AdapterRow.Kernels`, from a hardware report);
+  4. the adapter's `AdapterDefaults` row (`AdapterRow.Kernels`, from a hardware report), which is also the prior a calibration starts from (`KernelSelectors.PriorOf`);
   5. the class prior;
   6. the default;
   7. the safe candidate.

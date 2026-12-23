@@ -401,7 +401,7 @@ internal static class KernelCalibration
                 {
                     (r.Crashes, r.Failures) = (o.Crashes, fresh ? 0 : o.Failures);
                     if (old.Stamp == stamp && o is { Status: CandidateStatus.Measured, Ratio: double ratio } &&
-                        ratio < s.SkipBelowRatio && c != s.Safe && c != (old.Prior ?? s.Prior(caps)))
+                        ratio < s.SkipBelowRatio && c != s.Safe && c != (old.Prior ?? KernelSelectors.PriorOf(s, caps)))
                     {
                         // Far slower than the prior last time, with the same kernels: its time stands.
                         (r.Status, r.Seconds, r.Ratio, r.Error, r.MeasuredUtc) =
@@ -529,7 +529,7 @@ internal static class KernelCalibration
             {
                 return;
             }
-            string prior = s.Prior(caps);
+            string prior = KernelSelectors.PriorOf(s, caps);
             bool ok = s.Gate(caps, prior) is null && !rec.Excludes(prior) && Check(s, prior);
             if (!ok && rec.Get(prior).Status is not (CandidateStatus.Rejected or CandidateStatus.Blacklisted or
                     CandidateStatus.Gated))

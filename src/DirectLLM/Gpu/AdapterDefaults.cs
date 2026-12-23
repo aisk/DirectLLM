@@ -27,7 +27,8 @@ internal sealed record AdapterRow(string Match)
     public bool? CopyQueue { get; init; }
 
     /// <summary>Kernel-path choices by selector id (<see cref="Runtime.Selection.IKernelSelector"/>): what a hardware
-    /// report measured, used until this machine's calibration measures the selector itself.</summary>
+    /// report measured, used until this machine's calibration measures the selector itself, and the prior that
+    /// calibration starts from (<see cref="Runtime.Selection.KernelSelectors.PriorOf"/>).</summary>
     public IReadOnlyDictionary<string, string>? Kernels { get; init; }
 
     internal const string PciPrefix = "pci:";
