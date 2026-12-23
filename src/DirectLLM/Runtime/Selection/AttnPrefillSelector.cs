@@ -45,6 +45,9 @@ internal sealed class AttnPrefillSelector : IKernelSelector
     /// passes.</summary>
     public double EstimatedSeconds => 0.8;
 
+    /// <summary>One per shape of <see cref="AttnTileShapeSelector"/>'s workload.</summary>
+    public int TimedLoops => AttnTileShapeSelector.WorkShapes.Length;
+
     public IReadOnlyList<string> DependsOn { get; } = [AttnTileShapeSelector.SelectorId, AttnWaveSelector.SelectorId];
 
     /// <summary>DirectML more than 2x slower than the own kernels is not timed again for the same kernels, so

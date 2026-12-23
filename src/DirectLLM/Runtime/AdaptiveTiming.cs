@@ -14,7 +14,7 @@ namespace DirectLLM.Runtime;
 /// <item>Otherwise a full pass runs. If it took more than <see cref="SlowSeconds"/>, it runs once more and the faster
 /// of the two is the result.</item>
 /// <item>Otherwise passes run and are discarded until the device has worked for <see cref="SettleSeconds"/> since the
-/// last run that could compile: a GPU that idled through a compile can have clocked down, and its first passes read low.</item>
+/// last run that could compile (not for CPU work, <c>settle</c> false): a GPU that idled through a compile can have clocked down, and its first passes read low.</item>
 /// <item>Then full passes repeat until <see cref="SliceSeconds"/> of wall clock is used and at least
 /// <see cref="MinSamples"/> were taken, capped by the caller's sample count; the result is their median or minimum.
 /// The slice starts here: started before the full pass above, a compile in it used the slice up, and a cold
@@ -24,6 +24,15 @@ namespace DirectLLM.Runtime;
 /// few milliseconds, so the slice never cuts them short).</summary>
 internal static class AdaptiveTiming
 {
+    /// <summary>The version of how the loops sample, part of every kernel selector's stamp
+    /// (<see cref="Selection.KernelSelectors.Stamp"/>): raise it when a change can move a comparison, so the selectors
+    /// measure again and keep their blacklists. 2: samples start after the compiles, once the device has settled.</summary>
+    public const int Version = 2;
+
+    /// <summary>Wall clock the settling of one loop takes on a discrete card, for the kernel calibration's budget:
+    /// <see cref="SettleSeconds"/> of work, the pass that runs over it and the gaps between submissions.</summary>
+    public const double SettleEstimateSeconds = 0.03;
+
     /// <summary>Measured work that brings the device to its working clocks before the first sample. Short: an RX 6800
     /// runs about 6% slower again once loaded for some 0.2 s.</summary>
     public const double SettleSeconds = 0.02;
@@ -50,10 +59,11 @@ internal static class AdaptiveTiming
     /// <summary>Seconds of one full pass over <paramref name="units"/> units of work. <paramref name="time"/>(first,
     /// count) runs units [first, first + count) and returns their seconds; <paramref name="firstUnitShare"/> is unit
     /// 0's share of a pass's work (1 for a single unit), which scales a slow unit 0 to a pass. The first full pass
-    /// only warms up (pipelines, caches) and is the result only when it is slow. <paramref name="clock"/>: the wall
+    /// only warms up (pipelines, caches) and is the result only when it is slow. <paramref name="settle"/>: false for work
+    /// on the CPU alone, which has no idle clocks to leave after its warm-up. <paramref name="clock"/>: the wall
     /// clock of the slice (null: the system's). Returns NaN when no run gave a positive time.</summary>
     public static double SecondsPerPass(Func<int, int, double> time, int units, double firstUnitShare, int maxSamples,
-        Statistic statistic, TimeProvider? clock = null)
+        Statistic statistic, TimeProvider? clock = null, bool settle = true)
     {
         double first = time(0, 1);
         if (first > SlowSeconds)
@@ -68,7 +78,7 @@ internal static class AdaptiveTiming
                 return Faster(pass, time(0, units));
             }
         }
-        return Sample(() => time(0, units), 0, maxSamples, statistic, clock ?? TimeProvider.System);
+        return Sample(() => time(0, units), settle ? 0 : SettleSeconds, maxSamples, statistic, clock ?? TimeProvider.System);
     }
 
     /// <summary>Seconds of one repetition of a homogeneous workload: one repetition to warm up (discarded: it holds
@@ -78,7 +88,7 @@ internal static class AdaptiveTiming
     /// <see cref="SecondsPerPass"/> does. <paramref name="time"/>(count) runs count repetitions and returns their
     /// seconds.</summary>
     public static double SecondsPerRep(Func<int, double> time, int maxReps, int maxSamples, Statistic statistic,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, bool settle = true)
     {
         double cold = time(1);
         double one = time(1);
@@ -87,7 +97,7 @@ internal static class AdaptiveTiming
             return Faster(cold, one);
         }
         int reps = one > 0 ? (int)Math.Clamp(SliceSeconds / MinSamples / one, 1, maxReps) : maxReps;
-        return Sample(() => time(reps), one > 0 ? one : 0, maxSamples, statistic, clock ?? TimeProvider.System) / reps;
+        return Sample(() => time(reps), !settle ? SettleSeconds : one > 0 ? one : 0, maxSamples, statistic, clock ?? TimeProvider.System) / reps;
     }
 
     /// <summary>The statistic of up to <paramref name="maxSamples"/> passes, taken once the device has worked for

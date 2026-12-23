@@ -39,6 +39,9 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.2;
 
+    /// <summary>One per shape.</summary>
+    public int TimedLoops => WorkShapes.Length;
+
     public static AttnTileShape ToShape(string candidate) => candidate switch
     {
         Fp32 => AttnTileShape.Fp32,
@@ -61,7 +64,7 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
     /// <summary>The (heads, KV heads, head dim) of the check and the workload.</summary>
     private static readonly (int Heads, int Kv, int Hd)[] CheckShapes = [(8, 2, 128), (8, 4, 64)];
 
-    private static readonly (int Heads, int Kv, int Hd)[] WorkShapes = [(32, 8, 128), (16, 4, 256)];
+    internal static readonly (int Heads, int Kv, int Hd)[] WorkShapes = [(32, 8, 128), (16, 4, 256)];
 
     public IEnumerable<KernelSpec> Kernels(DeviceCaps caps, string candidate)
     {

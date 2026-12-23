@@ -74,22 +74,25 @@ internal static class KernelSelectors
     /// <summary>The source stamp of <paramref name="selector"/>: a hash of its id, version, candidates and the
     /// expanded sources of its shader files (<paramref name="source"/> gives a file's text as compiled; null: the
     /// embedded shaders), and of its prior on <paramref name="caps"/> (null: left out): a comparison is against the
-    /// prior, so its result does not hold for another one. A change to any of them measures the selector again;
+    /// prior, so its result does not hold for another one. <paramref name="timing"/> is the version of the loops that time
+    /// it. A change to any of them measures the selector again;
     /// nothing else does.</summary>
     public static string Stamp(IKernelSelector selector, Func<string, string>? source = null, DeviceCaps? caps = null,
-        IReadOnlyList<AdapterRow>? rows = null) =>
-        Hash(selector, source, caps is null ? null : StampedPrior(selector, caps, rows));
+        IReadOnlyList<AdapterRow>? rows = null, int timing = AdaptiveTiming.Version) =>
+        Hash(selector, source, caps is null ? null : StampedPrior(selector, caps, rows), timing);
 
     /// <summary>The prior as the stamp has it: an adapter row's candidate even where the device cannot run it, so a
     /// device opened with DirectML and one without (<see cref="PriorOf"/> differs) give one stamp.</summary>
     private static string StampedPrior(IKernelSelector selector, DeviceCaps caps, IReadOnlyList<AdapterRow>? rows = null) =>
         RowOf(selector, caps, rows) ?? selector.Prior(caps);
 
-    private static string Hash(IKernelSelector selector, Func<string, string>? source, string? prior)
+    private static string Hash(IKernelSelector selector, Func<string, string>? source, string? prior,
+        int timing = AdaptiveTiming.Version)
     {
         var b = new StringBuilder();
         b.Append(selector.Id).Append('|').Append(selector.Version).Append('|')
-            .AppendJoin(',', selector.Candidates).Append('|').Append(prior).Append('\n');
+            .AppendJoin(',', selector.Candidates).Append('|').Append(prior)
+            .Append('|').Append(timing).Append('\n');
         if (selector.ShaderFiles.Count > 0)
         {
             source ??= EmbeddedSource;

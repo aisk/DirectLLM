@@ -98,6 +98,25 @@ public class AdaptiveTimingTests
     }
 
     [Fact]
+    public void CpuWorkDoesNotSettle()
+    {
+        var clock = new ManualClock();
+        int runs = 0;
+        double Work()
+        {
+            runs++;
+            clock.Advance(1e-3);
+            return 1e-3;
+        }
+        AdaptiveTiming.SecondsPerPass((_, _) => Work(), units: 1, firstUnitShare: 1, maxSamples: 3,
+            AdaptiveTiming.Statistic.Best, clock, settle: false);
+        Assert.Equal(1 + 3, runs);
+        runs = 0;
+        AdaptiveTiming.SecondsPerRep(_ => Work(), maxReps: 1, maxSamples: 3, AdaptiveTiming.Statistic.Best, clock, settle: false);
+        Assert.Equal(2 + 3, runs);
+    }
+
+    [Fact]
     public void ARunWithoutATimeEndsWithNaN()
     {
         var clock = new ManualClock();

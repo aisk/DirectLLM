@@ -70,6 +70,39 @@ public class KernelStoreTests : KernelSelectionHarness
         Assert.Equal(0, again.Selector("s")!.Candidate("c")!.Crashes);
     }
 
+    /// <summary>A new version of the timed loops measures again but runs no blacklisted candidate: a safe one keeps the
+    /// GPU unusable.</summary>
+    [Fact]
+    public void ANewTimingVersionMeasuresAgainAndKeepsTheBlacklist()
+    {
+        static string Old(IKernelSelector s) => KernelSelectors.Stamp(s, timing: AdaptiveTiming.Version - 1);
+        var s = new Fake("s", ["a", "b", "c"]);
+        var bad = new Fake("bad", ["a", "b"]);
+        KernelCalibration.Run(new CalibrationContext(null), Rx6800, Key, new KernelCalibration.Request(), _dir, _ => { }, Old, [s, bad]);
+        for (int i = 0; i < KernelCalibration.MaxCrashes; i++)
+        {
+            Crash("s", "c");
+            KernelStore.Load(Key, _dir);
+        }
+        var again = new Fake("s", ["a", "b", "c"]) { TimeFn = c => c == "c" ? 1e-6 : 1e-3 };
+        Assert.True(KernelCalibration.NeedsWork(KernelStore.Read(Key, _dir), CalibrationMode.Auto, StampOf, [again]));
+        KernelFile f = Run(new KernelCalibration.Request(), again);
+        Assert.Equal(["a", "b"], again.Checked);
+        Assert.DoesNotContain("c", again.Timed);
+        Assert.Contains("b", again.Timed);
+        Assert.Equal(CandidateStatus.Blacklisted, f.Selector("s")!.Candidate("c")!.Status);
+
+        for (int i = 0; i < KernelCalibration.MaxCrashes; i++)
+        {
+            Crash("bad", "a");
+            KernelStore.Load(Key, _dir);
+        }
+        var badAgain = new Fake("bad", ["a", "b"]);
+        f = Run(new KernelCalibration.Request(), badAgain);
+        Assert.Contains("does not run", f.Unusable);
+        Assert.Empty(badAgain.Checked);
+    }
+
     [Fact]
     public void TheCrashGuardLeavesALiveProcesssMarkerAlone()
     {

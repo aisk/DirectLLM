@@ -307,7 +307,7 @@ internal static unsafe partial class CostCalibration
             var weight = new WeightRef("calibration", GgmlType.Q4_K, cols, rows, w);
             // A warm-up pass (pages in), then the best of up to 4 (~8 ms each on the dev machine).
             double seconds = AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.CpuSeconds(() => mm.Run(weight, x, 1, y)),
-                1, 1, 4, AdaptiveTiming.Statistic.Best);
+                1, 1, 4, AdaptiveTiming.Statistic.Best, settle: false);
             return rowBytes * rows / seconds;
         }
         finally
@@ -350,7 +350,8 @@ internal static unsafe partial class CostCalibration
                 {
                     mm.Run(weights[i], x, tokens, y);
                 }
-            }), weights.Count, 2.0 * shapes[0].NIn * shapes[0].NOut * tokens / flops, 3, AdaptiveTiming.Statistic.Best);
+            }), weights.Count, 2.0 * shapes[0].NIn * shapes[0].NOut * tokens / flops, 3, AdaptiveTiming.Statistic.Best,
+                settle: false);
             return flops / seconds;
         }
         finally
@@ -388,7 +389,7 @@ internal static unsafe partial class CostCalibration
             double flops = 2.0 * 3 * nEmbd * nff * tokens * k;
             // One unit: a warm-up call, then the best of up to 3 (4.8 GFLOP each).
             double seconds = AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.CpuSeconds(() =>
-                compute.Run(x, plan, pairWeights, weights, y)), 1, 1, 3, AdaptiveTiming.Statistic.Best);
+                compute.Run(x, plan, pairWeights, weights, y)), 1, 1, 3, AdaptiveTiming.Statistic.Best, settle: false);
             return flops / seconds;
         }
         finally
@@ -474,7 +475,7 @@ internal static unsafe partial class CostCalibration
                     mm.Run(wGu, x, 1, h);
                     mm.Run(wDown, h, 1, y);
                 }
-            }), 200, 3, AdaptiveTiming.Statistic.Best); // mostly overhead: the 2.7 MB stay in L3 across repetitions
+            }), 200, 3, AdaptiveTiming.Statistic.Best, settle: false); // mostly overhead: the 2.7 MB stay in L3 across repetitions
         }
         finally
         {
