@@ -13,13 +13,21 @@ namespace DirectLLM.Runtime;
 /// the result: a cold first run alone (a shader cache miss, a driver compiling on first use) is never stored.</item>
 /// <item>Otherwise a full pass runs. If it took more than <see cref="SlowSeconds"/>, it runs once more and the faster
 /// of the two is the result.</item>
-/// <item>Otherwise full passes repeat until <see cref="SliceSeconds"/> of wall clock is used and at least
-/// <see cref="MinSamples"/> were taken, capped by the caller's sample count; the result is their median or minimum.</item>
+/// <item>Otherwise passes run and are discarded until the device has worked for <see cref="SettleSeconds"/> since the
+/// last run that could compile: a GPU that idled through a compile can have clocked down, and its first passes read low.</item>
+/// <item>Then full passes repeat until <see cref="SliceSeconds"/> of wall clock is used and at least
+/// <see cref="MinSamples"/> were taken, capped by the caller's sample count; the result is their median or minimum.
+/// The slice starts here: started before the full pass above, a compile in it used the slice up, and a cold
+/// calibration took its first 3 passes, low ones (225-320 GB/s of an RX 6800's 405 in 9 of 12 runs).</item>
 /// </list>
 /// A fast device thus takes the caller's full sample count (the RX 6800's passes are well under a millisecond to a
 /// few milliseconds, so the slice never cuts them short).</summary>
 internal static class AdaptiveTiming
 {
+    /// <summary>Measured work that brings the device to its working clocks before the first sample. Short: an RX 6800
+    /// runs about 6% slower again once loaded for some 0.2 s.</summary>
+    public const double SettleSeconds = 0.02;
+
     /// <summary>Wall clock a measurement's repeated passes may use before it stops at <see cref="MinSamples"/>.</summary>
     public const double SliceSeconds = 0.05;
 
@@ -41,19 +49,17 @@ internal static class AdaptiveTiming
 
     /// <summary>Seconds of one full pass over <paramref name="units"/> units of work. <paramref name="time"/>(first,
     /// count) runs units [first, first + count) and returns their seconds; <paramref name="firstUnitShare"/> is unit
-    /// 0's share of a pass's work (1 for a single unit), which scales a slow unit 0 to a pass.
-    /// <paramref name="warmUp"/>: the first full pass only warms up (the other units' pipelines, caches) and is not a
-    /// sample unless it is slow. Returns NaN when no run gave a positive time.</summary>
+    /// 0's share of a pass's work (1 for a single unit), which scales a slow unit 0 to a pass. The first full pass
+    /// only warms up (pipelines, caches) and is the result only when it is slow. <paramref name="clock"/>: the wall
+    /// clock of the slice (null: the system's). Returns NaN when no run gave a positive time.</summary>
     public static double SecondsPerPass(Func<int, int, double> time, int units, double firstUnitShare, int maxSamples,
-        Statistic statistic, bool warmUp = true)
+        Statistic statistic, TimeProvider? clock = null)
     {
         double first = time(0, 1);
         if (first > SlowSeconds)
         {
             return Faster(first, time(0, 1)) / firstUnitShare;
         }
-        var samples = new List<double>();
-        long start = Stopwatch.GetTimestamp();
         if (units > 1)
         {
             double pass = time(0, units);
@@ -61,21 +67,48 @@ internal static class AdaptiveTiming
             {
                 return Faster(pass, time(0, units));
             }
-            if (!warmUp)
-            {
-                Add(samples, pass);
-            }
         }
-        else if (!warmUp)
+        return Sample(() => time(0, units), 0, maxSamples, statistic, clock ?? TimeProvider.System);
+    }
+
+    /// <summary>Seconds of one repetition of a homogeneous workload: one repetition to warm up (discarded: it holds
+    /// the first use's shader compiles and pipeline creation), a second one that sizes the passes (and is the result
+    /// when it is slow), then passes of as many repetitions as fit a slice in <see cref="MinSamples"/> passes, at most
+    /// <paramref name="maxReps"/> (the fixed count a fast device runs), sampled as
+    /// <see cref="SecondsPerPass"/> does. <paramref name="time"/>(count) runs count repetitions and returns their
+    /// seconds.</summary>
+    public static double SecondsPerRep(Func<int, double> time, int maxReps, int maxSamples, Statistic statistic,
+        TimeProvider? clock = null)
+    {
+        double cold = time(1);
+        double one = time(1);
+        if (one > SlowSeconds)
         {
-            Add(samples, first);
+            return Faster(cold, one);
         }
+        int reps = one > 0 ? (int)Math.Clamp(SliceSeconds / MinSamples / one, 1, maxReps) : maxReps;
+        return Sample(() => time(reps), one > 0 ? one : 0, maxSamples, statistic, clock ?? TimeProvider.System) / reps;
+    }
+
+    /// <summary>The statistic of up to <paramref name="maxSamples"/> passes, taken once the device has worked for
+    /// <see cref="SettleSeconds"/>, <paramref name="worked"/> of them already. The settling counts measured seconds,
+    /// not wall clock (gaps between submissions let a GPU idle), and gives up after a slice of wall clock.</summary>
+    private static double Sample(Func<double> pass, double worked, int maxSamples, Statistic statistic, TimeProvider clock)
+    {
+        long start = clock.GetTimestamp();
+        while (worked < SettleSeconds && clock.GetElapsedTime(start).TotalSeconds < SliceSeconds)
+        {
+            double t = pass();
+            worked += t > 0 ? t : 0;
+        }
+        var samples = new List<double>();
+        start = clock.GetTimestamp();
         int runs = 0;
         // Bounded even if every run fails to give a time (no sample is added then).
         while (samples.Count < maxSamples && runs++ < 4 * maxSamples &&
-               (samples.Count < MinSamples || Stopwatch.GetElapsedTime(start).TotalSeconds < SliceSeconds))
+               (samples.Count < MinSamples || clock.GetElapsedTime(start).TotalSeconds < SliceSeconds))
         {
-            double t = time(0, units);
+            double t = pass();
             Add(samples, t);
             if (t > SlowSeconds)
             {
@@ -88,23 +121,6 @@ internal static class AdaptiveTiming
         }
         samples.Sort();
         return statistic == Statistic.Best ? samples[0] : samples[(samples.Count - 1) / 2];
-    }
-
-    /// <summary>Seconds of one repetition of a homogeneous workload: one repetition to warm up (discarded: it holds
-    /// the first use's shader compiles and pipeline creation), a second one that sizes the passes (and is the result
-    /// when it is slow), then passes of as many repetitions as fit a slice in <see cref="MinSamples"/> passes, at most
-    /// <paramref name="maxReps"/> (the fixed count a fast device runs). <paramref name="time"/>(count) runs count
-    /// repetitions and returns their seconds.</summary>
-    public static double SecondsPerRep(Func<int, double> time, int maxReps, int maxSamples, Statistic statistic)
-    {
-        double cold = time(1);
-        double one = time(1);
-        if (one > SlowSeconds)
-        {
-            return Faster(cold, one);
-        }
-        int reps = one > 0 ? (int)Math.Clamp(SliceSeconds / MinSamples / one, 1, maxReps) : maxReps;
-        return SecondsPerPass((_, _) => time(reps), 1, 1, maxSamples, statistic, warmUp: false) / reps;
     }
 
     /// <summary>GPU seconds of the work <paramref name="record"/> records, run in a submission of its own: the

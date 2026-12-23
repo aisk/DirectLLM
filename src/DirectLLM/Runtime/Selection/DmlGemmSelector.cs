@@ -396,25 +396,18 @@ internal sealed class DmlGemmSelector : IKernelSelector
         }
     }
 
-    /// <summary>Seconds of 8 one-row matvecs over each workload matrix (planar or Q8_0), the fastest of 3.</summary>
-    private double DecodeSeconds(GpuDevice d, GpuKernels k, GpuBuffer[] w, bool planar, GpuBuffer x, GpuBuffer y)
-    {
-        double best = double.MaxValue;
-        for (int rep = 0; rep < 3; rep++)
+    /// <summary>Seconds of 8 one-row matvecs over each workload matrix (planar or Q8_0), the fastest of 3 passes.</summary>
+    private double DecodeSeconds(GpuDevice d, GpuKernels k, GpuBuffer[] w, bool planar, GpuBuffer x, GpuBuffer y) =>
+        AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.GpuSeconds(d, $"calibration {Id} decode", () =>
         {
-            best = Math.Min(best, AdaptiveTiming.GpuSeconds(d, $"calibration {Id} decode", () =>
+            for (int pass = 0; pass < 8; pass++)
             {
-                for (int pass = 0; pass < 8; pass++)
+                for (int s = 0; s < Shapes.Length; s++)
                 {
-                    for (int s = 0; s < Shapes.Length; s++)
-                    {
-                        Run(k, GgmlType.Q4_0, planar, w[s], Shapes[s].NIn, Shapes[s].NOut, x, 1, y, false);
-                    }
+                    Run(k, GgmlType.Q4_0, planar, w[s], Shapes[s].NIn, Shapes[s].NOut, x, 1, y, false);
                 }
-            }));
-        }
-        return best;
-    }
+            }
+        }), 1, 1, 3, AdaptiveTiming.Statistic.Best);
 
     // ------------------------------------------------------------------ data
 

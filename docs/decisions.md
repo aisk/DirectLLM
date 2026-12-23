@@ -65,6 +65,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Weights in buffers of 64 MiB, the largest first](#weights-in-buffers-of-64-mib-the-largest-first)
 - [The library picks an adapter by index only](#the-library-picks-an-adapter-by-index-only)
 - [KV cache in tiled buffers](#kv-cache-in-tiled-buffers)
+- [Calibration samples start after the compiles](#calibration-samples-start-after-the-compiles)
 
 # GPU and DirectML
 
@@ -1434,3 +1435,12 @@ The layer rebuild had these cases to recover; with nothing demoted after the loa
 - No demotion before or after in the rest of the sweep: Qwen3-30B-A3B at `hog-vram=4G` to 13G (the last cache page created with 2.9-3.2 GiB free); Qwen3-30B-A3B, Qwen3.5-35B-A3B and Qwen4-35B-A3B beside another process holding 4.4 GiB; Qwen3.5-9B at `hog-vram=4900M` and `-c 131072` to 126K (the plan's 9.66 of 9.68 GiB: the last 256 MiB KV buffer was placed with 954 MiB free); `dllm serve` with Qwen4-35B-A3B after a 122K-token request, the three lent pages grown back with 4.8, 3.8 and 2.8 GiB free; the MTP head's 432 MiB expert buffer created with 3.2-3.6 GiB free at `hog-vram=0` to 3G (from 4G the plan has no GPU MTP head).
 
 **What would change it.** A demotion measured in an expert-cache page at its creation or regrowth: pages backed by 64 MiB heaps the same way (the kernels bind 16 pages as root descriptors, so a page stays one resource), with a probe that reads every heap. A driver where tiled buffers read slower: `TiledBuffers` off there.
+
+## Calibration samples start after the compiles
+**Decision (2026-12-24).** `AdaptiveTiming` starts its 50 ms slice after the warm-up pass, and discards passes until the device has worked for 20 ms (`SettleSeconds`, measured seconds, at most a slice of wall clock) before the first sample. The cost model and every kernel selector share the loop, so both schemas went up (`calibration v3`, `gpu calibration v2`) and every machine measures again.
+
+**Why.** The slice started before the warm-up pass, the one that compiles the pipelines of every unit but the first. With an empty shader cache the compiles used it up, and the loop stopped at its minimum of 3 samples, taken right after the GPU had idled. On the RX 6800 9 of 12 cold calibrations stored a matvec rate of 225-320 GB/s, the other 3 401-404, and all 18 warm ones 405-408; the GEMM and copy rates did not move. The low rate changes plans: under 300 GB/s decode submits fewer layers at a time, and Qwen3-30B-A3B on 12-15.2 GiB takes an 8K context instead of 16K. That the first passes read low because the GPU clocks down is inferred from the numbers, not measured.
+
+**The selectors.** Those with several units (`wave-reduction`, `weight-buffers`, `attn-wave`'s decode, the int8 and DirectML GEMM classes) had the same flaw; those with one unit started the slice after their compile, but sampled at once. The planar decode check of the DirectML GEMM classes had a loop of its own, the fastest of 3 from the first run, and now uses the shared one.
+
+**What would change it.** Cold calibrations that still store a lower rate than warm ones: the shader compiles of `KernelCalibration.PrecompileAsync` overlap the matvec, and could start after it.

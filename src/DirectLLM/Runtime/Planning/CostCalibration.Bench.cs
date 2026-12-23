@@ -587,7 +587,7 @@ internal static unsafe partial class CostCalibration
                     {
                         device.Copy(target.Slice((ulong)i * piece, piece), staging[i].Slice(0, piece));
                     }
-                }), ring, 1.0 / ring, 5, AdaptiveTiming.Statistic.Median, warmUp: false);
+                }), ring, 1.0 / ring, 5, AdaptiveTiming.Statistic.Median);
             copyBandwidth = (double)piece * ring / copySeconds;
             return 2.0 * piece / perRep;
         }

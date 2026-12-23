@@ -10,8 +10,10 @@ namespace DirectLLM.Runtime.Selection;
 /// files (<see cref="CachePaths.Calibration"/>).</summary>
 internal static class KernelStore
 {
-    /// <summary>The file layout's version: a file of another schema is ignored (and replaced at the next calibration).</summary>
-    public const string Schema = "gpu calibration v1";
+    /// <summary>The version of the file's layout and of the timing every selector shares (<see cref="AdaptiveTiming"/>):
+    /// a file of another schema is ignored (and replaced at the next calibration). v2: samples start after the
+    /// compiles, on a GPU at its working clocks.</summary>
+    public const string Schema = "gpu calibration v2";
 
     public const string FilePrefix = "gpu-";
 
