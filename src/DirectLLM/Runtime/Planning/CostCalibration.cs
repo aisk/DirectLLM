@@ -31,8 +31,9 @@ internal static unsafe partial class CostCalibration
     /// <summary>The version of what <see cref="Measure"/> measures and stores. Raise it when a measurement's
     /// workload, statistic or stored meaning changes, so every machine measures again on its next run.
     /// v2: adaptive timed loops, slow rates stored as measured (<see cref="CostModel.Unmeasured"/>).
-    /// v3: samples start after the compiles, on a GPU at its working clocks (<see cref="AdaptiveTiming"/>).</summary>
-    public const string Schema = "calibration v3";
+    /// v3: samples start after the compiles, on a GPU at its working clocks (<see cref="AdaptiveTiming"/>).
+    /// v4: the CPU experts' prefill rate (<see cref="CostModel.CpuExpertFlops"/>).</summary>
+    public const string Schema = "calibration v4";
 
     /// <summary>The key of a machine configuration: adapter + driver + DirectML version, then
     /// <see cref="CpuKeyFor"/>. A new driver, DirectML or engine build changes the kernels' speed, so each is a new

@@ -23,6 +23,12 @@ internal sealed record CostModel
     /// 0 = not measured (<see cref="DefaultCpuPrefillFlops"/>).</summary>
     public double CpuPrefillFlops { get; init; }
 
+    /// <summary>Throughput of the routed experts a prefill batch computes on the CPU (FLOP/s, Q4_K experts of
+    /// 2048 x 768, 16 rows each, read from RAM, the configured threads): <see cref="Cpu.CpuExpertCompute"/> runs other
+    /// kernels than the matmul of <see cref="CpuPrefillFlops"/>. 0 = not measured. The estimates do not use it yet:
+    /// they price CPU experts at <see cref="CpuPrefillFlops"/> until the prefill constants are fitted again.</summary>
+    public double CpuExpertFlops { get; init; }
+
     /// <summary>GPU GEMM throughput of a prefill batch (FLOP/s, Q4_K weights, 256 tokens); 0 = not measured
     /// (<see cref="DefaultGpuGemmFlops"/>).</summary>
     public double GpuGemmFlops { get; init; }
@@ -193,6 +199,7 @@ internal sealed record CostModel
         (DispatchSeconds > 0 ? $", kernel {DispatchSeconds * 1e6:F1} us" : "") +
         (CpuCallSeconds > 0 ? $", CPU call {CpuCallSeconds * 1e6:F0} us" : "") +
         (CpuPrefillFlops > 0 ? $", CPU prefill {CpuPrefillFlops / 1e9:F0} GFLOP/s" : "") +
+        (CpuExpertFlops > 0 ? $", CPU experts {CpuExpertFlops / 1e9:F0} GFLOP/s" : "") +
         (GpuGemmFlops > 0 ? $", GPU GEMM {GpuGemmFlops / 1e12:F1} TFLOP/s" : "") +
         $", SSD {SsdSequentialBandwidth / 1e6:F0}/{SsdRandomBandwidth / 1e6:F0} MB/s seq/random" +
         (SsdVolume.Length > 0 ? $" ({(SsdVolumeName.Length > 0 ? SsdVolumeName : SsdVolume).TrimEnd('\\')})" : " (default)") +

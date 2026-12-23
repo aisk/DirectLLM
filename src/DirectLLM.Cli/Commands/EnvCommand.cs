@@ -540,6 +540,7 @@ internal static partial class EnvCommand
                 ["CopyBandwidth"] = model.CopyBandwidth,
                 ["GpuGemmFlops"] = model.GpuGemmFlops,
                 ["CpuPrefillFlops"] = model.CpuPrefillFlops,
+                ["CpuExpertFlops"] = model.CpuExpertFlops,
                 ["SyncSeconds"] = model.SyncSeconds,
                 ["DispatchSeconds"] = model.DispatchSeconds,
                 ["SubmitSeconds"] = model.SubmitSeconds,
@@ -704,7 +705,7 @@ internal static partial class EnvCommand
         yield return cal is null
             ? "| Calibration | none yet: run `dllm calibrate -m <model>` and collect again |"
             : $"| Calibration | VRAM {Rate((double?)cal["VramBandwidth"])}, CPU {Rate((double?)cal["CpuBandwidth"])}, upload {Rate((double?)cal["UploadBandwidth"])}, " +
-              $"GEMM {Tflops((double?)cal["GpuGemmFlops"], 1)} TFLOPS, CPU prefill {Tflops((double?)cal["CpuPrefillFlops"], 2)} TFLOPS |";
+              $"GEMM {Tflops((double?)cal["GpuGemmFlops"], 1)} TFLOPS, CPU prefill {Tflops((double?)cal["CpuPrefillFlops"], 2)} TFLOPS, CPU experts {Tflops((double?)cal["CpuExpertFlops"], 2)} TFLOPS |";
     }
 
     private static IEnumerable<string> Warnings(JsonObject env)

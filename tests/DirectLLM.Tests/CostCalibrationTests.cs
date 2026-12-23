@@ -76,6 +76,8 @@ public class CostCalibrationTests(ITestOutputHelper output)
         CostModel m = CostCalibration.Measure(null, 2);
         Assert.True(m.Calibrated);
         Assert.InRange(m.CpuBandwidth, 1e9, 1e12);
+        Assert.InRange(m.CpuExpertFlops, 1e8, 1e14);
+        output.WriteLine(m.ToString());
         Assert.Equal(m, CostCalibration.TryLoad(null, 2));
     }
 

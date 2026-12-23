@@ -56,8 +56,9 @@ internal static unsafe partial class CostCalibration
         double cpu = Take(nameof(CostModel.CpuBandwidth), MeasureCpuBandwidth(threads), d.CpuBandwidth);
         double cpuCall = Take(nameof(CostModel.CpuCallSeconds), MeasureCpuCall(threads), 0);
         double cpuFlops = Take(nameof(CostModel.CpuPrefillFlops), MeasureCpuPrefill(threads), 0);
+        double expertFlops = Take(nameof(CostModel.CpuExpertFlops), MeasureCpuExperts(threads), 0);
         log?.Invoke($"CPU dot bandwidth ({threads} threads): {cpu / 1e9:F1} GB/s, expert call overhead {cpuCall * 1e6:F0} us, " +
-                    $"prefill matmul {cpuFlops / 1e9:F0} GFLOP/s");
+                    $"prefill matmul {cpuFlops / 1e9:F0} GFLOP/s, prefill experts {expertFlops / 1e9:F0} GFLOP/s");
         // Without a device the GPU fields keep their defaults and are not listed: no plan without a GPU reads them.
         double vram = d.VramBandwidth, upload = d.UploadBandwidth, sync = d.SyncSeconds, dispatch = 0, submit = 0,
             copy = d.CopyBandwidth, gemm = 0, timestampError = double.NaN;
@@ -125,6 +126,7 @@ internal static unsafe partial class CostCalibration
             CpuBandwidth = cpu,
             CpuCallSeconds = cpuCall,
             CpuPrefillFlops = cpuFlops,
+            CpuExpertFlops = expertFlops,
             GpuGemmFlops = gemm,
             TimestampError = double.IsFinite(timestampError) ? timestampError : null,
             VramBandwidth = vram,
@@ -359,6 +361,87 @@ internal static unsafe partial class CostCalibration
             }
             NativeMemory.AlignedFree(x);
             NativeMemory.AlignedFree(y);
+        }
+    }
+
+    /// <summary>FLOP/s of a prefill batch's routed experts on the CPU, through <see cref="CpuExpertCompute"/> as a MoE
+    /// layer calls it: 64 tokens of 8 experts each over 32 experts of 2048 x 768 in Q4_K, 16 rows an expert (85 MB,
+    /// more than the last-level cache of most CPUs, so the weights come from RAM as in a prefill).</summary>
+    private static double MeasureCpuExperts(int threads)
+    {
+        const int tokens = 64, k = 8, experts = 32, nEmbd = 2048, nff = 768;
+        var rng = new Random(8);
+        var weights = new SyntheticExperts(experts, nEmbd, nff, rng);
+        float* x = (float*)NativeMemory.AlignedAlloc((nuint)tokens * nEmbd * 4, 64);
+        float* y = (float*)NativeMemory.AlignedAlloc((nuint)tokens * nEmbd * 4, 64);
+        try
+        {
+            for (int i = 0; i < tokens * nEmbd; i++)
+            {
+                x[i] = (float)(rng.NextDouble() * 2 - 1);
+            }
+            var plan = new MoePlan();
+            plan.Build(Enumerable.Range(0, tokens * k).Select(p => p % experts).ToArray(), tokens, k, experts);
+            float[] pairWeights = Enumerable.Repeat(1f / k, tokens * k).ToArray();
+            using var backend = new CpuBackend(ExpertConfig(experts, k, nEmbd, nff), threads);
+            var compute = new CpuExpertCompute(backend);
+            double flops = 2.0 * 3 * nEmbd * nff * tokens * k;
+            // One unit: a warm-up call, then the best of up to 3 (4.8 GFLOP each).
+            double seconds = AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.CpuSeconds(() =>
+                compute.Run(x, plan, pairWeights, weights, y)), 1, 1, 3, AdaptiveTiming.Statistic.Best);
+            return flops / seconds;
+        }
+        finally
+        {
+            weights.Free();
+            NativeMemory.AlignedFree(x);
+            NativeMemory.AlignedFree(y);
+        }
+    }
+
+    /// <summary>The settings <see cref="CpuExpertCompute"/> reads (the expert's shape); the rest is not used.</summary>
+    private static ModelConfig ExpertConfig(int experts, int k, int nEmbd, int nff) => new()
+    {
+        Architecture = "calibration",
+        Name = "calibration",
+        LayerCount = 1,
+        ContextLength = 1,
+        EmbeddingLength = nEmbd,
+        FeedForwardLength = nff,
+        HeadCount = 1,
+        HeadCountKv = 1,
+        HeadDim = nEmbd,
+        ValueDim = nEmbd,
+        RmsEps = 1e-6f,
+        RopeFreqBase = 1e4f,
+        RopeDims = nEmbd,
+        VocabSize = 1,
+        ExpertCount = experts,
+        ExpertUsedCount = k,
+        ExpertFeedForwardLength = nff,
+    };
+
+    /// <summary>One layer of Q4_K experts with random weights.</summary>
+    private sealed class SyntheticExperts(int experts, int nEmbd, int nff, Random rng) : IExpertWeightProvider
+    {
+        private readonly byte* _gateUp = Q4KWeights(experts * 2 * nff, nEmbd, rng);
+        private readonly byte* _down = Q4KWeights(experts * nEmbd, nff, rng);
+        private readonly long _inBytes = GgmlTypeInfo.RowSize(GgmlType.Q4_K, nEmbd) * nff;
+        private readonly long _downBytes = GgmlTypeInfo.RowSize(GgmlType.Q4_K, nff) * nEmbd;
+
+        public int Layer => 0;
+
+        public int ExpertCount => experts;
+
+        public ExpertWeights Get(int expert) => new(
+            new WeightRef("calibration gate", GgmlType.Q4_K, nEmbd, nff, _gateUp + 2 * expert * _inBytes),
+            new WeightRef("calibration up", GgmlType.Q4_K, nEmbd, nff, _gateUp + (2 * expert + 1) * _inBytes),
+            new WeightRef("calibration down", GgmlType.Q4_K, nff, nEmbd, _down + expert * _downBytes));
+
+        public void Free()
+        {
+            NativeMemory.AlignedFree(_gateUp);
+            NativeMemory.AlignedFree(_down);
         }
     }
 
