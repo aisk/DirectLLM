@@ -71,17 +71,25 @@ internal static class AdapterDefaults
 
     private static AdapterRow Cu(string model, int units) => new(model) { ComputeUnits = units };
 
+    private static readonly IReadOnlyDictionary<string, string> Rdna2Kernels =
+        new Dictionary<string, string> { ["int8-gemm-tiles"] = "split16-long" };
+
+    /// <summary>A desktop RDNA 2 card: the engine's own card is one of them. The kernels were measured on the RX 6800
+    /// (docs/decisions.md, "Expert GEMM tiles of mixed heights"); a calibration starts from them and can choose others.
+    /// RDNA 3 and 4 and the integrated RDNA 2 parts were not measured and have no such value.</summary>
+    private static AdapterRow Rdna2(string model, int units) => Cu(model, units) with { Kernels = Rdna2Kernels };
+
     /// <summary>The rows. Compute units come from public specifications; tuned values come with a hardware report
-    /// under docs/hardware/ that measured them.</summary>
+    /// under docs/hardware/ that measured them, or from the RX 6800's own measurements in docs/decisions.md.</summary>
     public static IReadOnlyList<AdapterRow> Rows { get; } =
     [
         // AMD RDNA 2-4: compute units.
         Cu("RX 9070 XT", 64), Cu("RX 9070", 56), Cu("RX 9060 XT", 32),
         Cu("RX 7900 XTX", 96), Cu("RX 7900 XT", 84), Cu("RX 7900 GRE", 80), Cu("RX 7800 XT", 60), Cu("RX 7700 XT", 54),
         Cu("RX 7600 XT", 32), Cu("RX 7600", 32),
-        Cu("RX 6950 XT", 80), Cu("RX 6900 XT", 80), Cu("RX 6800 XT", 72), Cu("RX 6800", 60), Cu("RX 6750 XT", 40),
-        Cu("RX 6700 XT", 40), Cu("RX 6700", 36), Cu("RX 6650 XT", 32), Cu("RX 6600 XT", 32), Cu("RX 6600", 28),
-        Cu("RX 6500 XT", 16), Cu("RX 6400", 12),
+        Rdna2("RX 6950 XT", 80), Rdna2("RX 6900 XT", 80), Rdna2("RX 6800 XT", 72), Rdna2("RX 6800", 60),
+        Rdna2("RX 6750 XT", 40), Rdna2("RX 6700 XT", 40), Rdna2("RX 6700", 36), Rdna2("RX 6650 XT", 32),
+        Rdna2("RX 6600 XT", 32), Rdna2("RX 6600", 28), Rdna2("RX 6500 XT", 16), Rdna2("RX 6400", 12),
         Cu("RX 5700 XT", 40), Cu("RX 5700", 36), Cu("RX 5600 XT", 36), Cu("RX 5500 XT", 22),
         // AMD integrated RDNA 2-3.5 ("AMD Radeon 780M Graphics"); the unnamed "AMD Radeon Graphics" parts use the lanes.
         Cu("Radeon 890M", 16), Cu("Radeon 880M", 12), Cu("Radeon 780M", 12), Cu("Radeon 760M", 8), Cu("Radeon 740M", 4),

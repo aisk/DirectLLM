@@ -122,7 +122,14 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Equal([0, 1, 2, 3], Int8GemmTilesSelector.Timed(Paths(null, "int8")));
         Assert.Equal([1, 2, 3], Int8GemmTilesSelector.Timed(Paths("fp32", "int8")));
         Assert.Equal([0], Int8GemmTilesSelector.Timed(Paths("int8", "fp32")));
-        Assert.Equal([0, 1, 2, 3], Int8GemmTilesSelector.Timed(Paths("fp32", "fp32")));
+        Assert.Empty(Int8GemmTilesSelector.Timed(Paths("fp32", "fp32")));
+        string? Nothing(string? q4k, string? q8) => new Int8GemmTilesSelector().NothingToTime(new CalibrationContext(null)
+        {
+            Chosen = id => id == "gemm-q4k" ? q4k : q8,
+        });
+        Assert.NotNull(Nothing("fp32", "fp32"));
+        Assert.Null(Nothing("fp32", "int8"));
+        Assert.Null(Nothing(null, null));
     }
 
     [Fact]
@@ -176,14 +183,15 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Equal(4, KernelChoices.None.Paths.GdnLanes);
     }
 
-    /// <summary>The tiles fitted on the RX 6800 stay the default everywhere; the other two are timed on NVIDIA and Intel Xe
-    /// only and can be forced wherever int8 dot products compile. Each takes another tile on the check's shape.</summary>
+    /// <summary>split16 is the default everywhere and the class prior; the RX 6000 rows start from split16-long. That one is
+    /// timed on AMD, NVIDIA and Intel Xe, split8 (other last bits) not on AMD, and both can be forced wherever int8 dot
+    /// products compile. Each takes another tile on the check's shape.</summary>
     [Fact]
     public void Int8GemmTilesAreTimedOnlyWhereTheyMayWin()
     {
         var s = new Int8GemmTilesSelector();
-        DeviceCaps nvidia = Rx6800 with { VendorId = DeviceCaps.Nvidia, WaveLaneCountMin = 32, WaveLaneCountMax = 32 };
-        DeviceCaps arc = Rx6800 with { VendorId = DeviceCaps.Intel, WaveLaneCountMin = 8, WaveLaneCountMax = 32 };
+        DeviceCaps nvidia = Rx6800 with { AdapterName = "NVIDIA GeForce RTX 4090", VendorId = DeviceCaps.Nvidia, WaveLaneCountMin = 32, WaveLaneCountMax = 32 };
+        DeviceCaps arc = Rx6800 with { AdapterName = "Intel(R) Arc(TM) A770 Graphics", VendorId = DeviceCaps.Intel, WaveLaneCountMin = 8, WaveLaneCountMax = 32 };
         DeviceCaps old = nvidia with { ShaderModel = Vortice.Direct3D12.ShaderModel.Model6_0 };
         foreach (DeviceCaps caps in new[] { Rx6800, nvidia, arc, old })
         {
@@ -191,9 +199,22 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
             Assert.Equal("split16", s.Prior(caps));
             Assert.Null(s.Gate(caps, "split16"));
         }
+        DeviceCaps gcn = Rx6800 with { AdapterName = "AMD Radeon VII", WaveLaneCountMin = 64 };
+        DeviceCaps rdna3 = Rx6800 with { AdapterName = "AMD Radeon RX 7900 XT" };
+        DeviceCaps warp = Rx6800 with { VendorId = DeviceCaps.Microsoft, Software = true, WaveLaneCountMin = 4, WaveLaneCountMax = 4 };
+        Assert.All(new[] { Rx6800, rdna3, gcn }, caps => Assert.Null(s.Gate(caps, "split16-long")));
+        Assert.All(new[] { Rx6800, rdna3, gcn, warp }, caps => Assert.NotNull(s.Gate(caps, "split8")));
+        Assert.NotNull(s.Gate(warp, "split16-long"));
+        Assert.Equal("split16-long", KernelSelectors.PriorOf(s, Rx6800));
+        Assert.Equal("split16", KernelSelectors.PriorOf(s, Rx6800 with { ShaderModel = ShaderModel.Model6_2 }));
+        Assert.All(new[] { rdna3, gcn, warp, nvidia, arc }, caps => Assert.Equal("split16", KernelSelectors.PriorOf(s, caps)));
+        // Nothing measured: the row on the RX 6800, split16 for kernel=default.
+        KernelPaths Resolved(DebugOptions debug) => KernelChoices.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3",
+            debug, null, k => KernelSelectors.Stamp(k)).Paths;
+        Assert.Equal(Int8GemmTilePath.Split16LongStages, Resolved(new DebugOptions()).Int8GemmTiles);
+        Assert.Equal(Int8GemmTilePath.Split16, Resolved(DebugKeys.Apply(["kernel=default"])).Int8GemmTiles);
         foreach (string c in new[] { "split16-long", "split8" })
         {
-            Assert.NotNull(s.Gate(Rx6800, c));
             Assert.Null(s.ForceGate(Rx6800, c));
             Assert.Null(s.Gate(nvidia, c));
             Assert.Null(s.Gate(arc, c));
@@ -204,6 +225,10 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
         Assert.Equal(new GemmTile(64, 128, 3), Tile(Int8GemmTilePath.Split16, 65, 330, 3072, 1));
         Assert.Equal(new GemmTile(64, 128, 3, 4), Tile(Int8GemmTilePath.Split16LongStages, 65, 330, 3072, 1));
         Assert.Equal(new GemmTile(64, 128, 2), Tile(Int8GemmTilePath.Split8, 65, 330, 3072, 1));
+        // At the workload's rows both candidates differ from split16 on its larger shapes; at 512 rows the second has none.
+        Assert.Equal(4, Tile(Int8GemmTilePath.Split16LongStages, 1024, 4096, 4096, 60).Nb);
+        Assert.Equal(4, Int8GemmTiles.Choose(Int8GemmTilePath.Split16LongStages, GgmlType.Q8_0, 1024, 2048, 4096, 60, 32UL << 20).Nb);
+        Assert.Equal(2, Int8GemmTiles.Choose(Int8GemmTilePath.Split16LongStages, GgmlType.Q8_0, 512, 2048, 4096, 60, 32UL << 20).Nb);
         // Qwen4's 260 x 8192 projection has short parts, where the long stages lose.
         Assert.Equal(2, Tile(Int8GemmTilePath.Split16LongStages, 1024, 260, 8192, 60).Nb);
         // The fp32 pattern does not address this selector.

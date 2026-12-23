@@ -290,7 +290,7 @@ Its source stamp hashes its id, version, candidates and the expanded sources of 
 | `dml-gemm`, `dml-gemm-q4` | prefill GEMMs through DirectML | own (default, prior, safe), dml, dml-nometa |
 | `matvec-shape` | rows a thread and threads per row of the dense quantized matvecs | rows4 (default, prior, safe), rows2, lanes32, lanes16-rows2 |
 | `matvec-wave` | the wave size of the dense matvecs | driver (default, prior, safe), wave8, wave16, wave32, wave64 |
-| `int8-gemm-tiles` | split-K and blocks per stage of the dense int8 GEMMs | split16 (default, prior, safe), split16-long, split8 (NVIDIA, Intel Xe) |
+| `int8-gemm-tiles` | split-K and blocks per stage of the dense int8 GEMMs | split16 (default, safe, prior but for the RX 6000 series), split16-long (their prior), split8 |
 
 - **`wave-reduction`** (tree, wave32, wave64 for hc_pre, lora and attn_group, [Wave sizes](#device-and-submission)). Default and prior `WaveReductions.Prior`: wave32 on AMD RDNA and NVIDIA, wave64 on AMD GCN, tree elsewhere. A pinned kernel the driver rejects fails the candidate's check.
 - **`gemm-q4k`, `gemm-q6k`, `gemm-q8`** (`Int8GemmSelector`, one per weight class: Q4_K and Q5_K; Q6_K; Q8_0, IQ4_NL and the Q4_0 experts): int8 or fp32 prefill GEMMs. Shader model 6.4 only says that `dot4add_i8packed` compiles, not that the hardware runs it natively (Pascal, Intel Gen9-11 and WARP emulate it), so the choice is timed.
@@ -298,10 +298,11 @@ Its source stamp hashes its id, version, candidates and the expanded sources of 
   - Default and prior int8 where SM 6.4 compiles; fp32 is the safe candidate. The expert GEMMs follow their class.
   - `kernel=gemm-*:fp32` forces fp32 on every class (a `kernel=` selector pattern ending in `*` forces every selector it matches).
 - **`int8-gemm-tiles`** (`Int8GemmTilesSelector`, `Int8GemmTilePath`): how the dense int8 GEMMs split K and how much of it a groupshared stage holds.
-  - `split16` (default, prior and safe): up to 16 groups per compute unit, 2 blocks of 32 per stage.
-  - `split16-long`: 4 blocks per stage where a 64x128 tile walks at least 1024 elements of K, the same bits. `split8`: up to 8 groups per compute unit, other last bits.
-  - Both are timed on NVIDIA and Intel Xe only, where a barrier spans more waves and a core holds fewer groups than on RDNA2; elsewhere `Gate` skips them, so they cost no calibration time, and `kernel=` forces them ([decisions.md](decisions.md#expert-gemm-tiles-of-mixed-heights-one-quantization-per-sub-batch)).
-  - The check is a product with the tiles of a one-unit GPU, where the three differ, against fp64; the workload is four GEMMs of 8B and MoE shapes at 512 rows, without those of a class that chose fp32.
+  - `split16` (default and safe, the prior of every class): up to 16 groups per compute unit, 2 blocks of 32 per stage.
+  - `split16-long`: 4 blocks per stage where a 64x128 tile walks at least 1024 elements of K, the same bits, and the prior of the RX 6000 series through their `AdapterDefaults` rows. `split8`: up to 8 groups per compute unit, other last bits.
+  - `split16-long` is timed on AMD, NVIDIA and Intel Xe, `split8` on NVIDIA and Intel Xe, where a core holds fewer groups than on RDNA2; elsewhere `Gate` skips them and `kernel=` forces them. `split8` is no device's prior, because it changes the last bits, but a calibration can choose it ([decisions.md](decisions.md#expert-gemm-tiles-of-mixed-heights-one-quantization-per-sub-batch)).
+  - The check is a product with the tiles of a one-unit GPU, where the three differ, against fp64; the workload is four GEMMs of 8B and MoE shapes at 1024 rows (a super-batch), without those of a class that chose fp32; with both classes on fp32 there is nothing to time and the prior stands.
+  - `gemm-q4k`, `gemm-q8` and `dml-gemm-q4` run earlier and time their int8 GEMMs with `split16` whatever this selector chooses. That understates int8 by the 1-3% of the better tiles, far less than the distance between int8 and fp32 on the RX 6800 (1.7-1.8x), and a dependency in both directions would never settle.
 - **`expert-tiles`** (`ExpertTilesSelector`, `ExpertTilePath`): how a prefill pass cuts its routed pairs into the tiles of `gemm_q8_expert.hlsl` / `gemm_expert.hlsl`. All candidates give the same bits (`ExpertTilePathsAreBitExact`).
   - `mixed` (default and prior): full tiles of 64 rows and one tile of 16, 32, 48 or 64 rows for the rest of each expert, a dispatch per height. Up to 32 rows are 64 columns wide with 4 blocks of K per stage, from 48 rows 128 columns (Q6_K: 2 blocks per stage).
   - `mixed-small`: the same heights, 64 columns and 2 blocks per stage, for GPUs with fewer registers or less groupshared memory per core.

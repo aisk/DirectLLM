@@ -23,7 +23,7 @@ internal enum Int8GemmTilePath
 internal static class Int8GemmTiles
 {
     /// <summary>Shortest part of K that <see cref="Int8GemmTilePath.Split16LongStages"/> gives four blocks per stage: on the
-    /// RX 6800 parts of 1024 gain 2-3%, parts of 256-416 lose up to 9% (GpuBench gemmtune).</summary>
+    /// RX 6800 parts of 1024 gain 2-3% (1-2% of a dense model's prefill), parts of 256-416 lose up to 9% (GpuBench gemmtune).</summary>
     public const int LongPart = 1024;
 
     /// <summary><see cref="GpuKernels.ChooseGemmTile"/> for an int8 GEMM of <paramref name="type"/> on

@@ -5,23 +5,24 @@ using static DirectLLM.Runtime.Selection.CheckData;
 
 namespace DirectLLM.Runtime.Selection;
 
-/// <summary>Split-K parts and blocks per stage of the dense int8 GEMMs (<see cref="Int8GemmTilePath"/>): <c>split16</c>,
-/// fitted on the RX 6800 (default, prior and safe), and two for other GPUs:
+/// <summary>Split-K parts and blocks per stage of the dense int8 GEMMs (<see cref="Int8GemmTilePath"/>): <c>split16</c>
+/// (default, prior and safe) and two others:
 /// <list type="bullet">
-/// <item><c>split16-long</c>: half the group barriers on long parts of K. A barrier waits for all waves of the 256
-/// threads: 4 at RDNA's wave64, 8 on NVIDIA, 8 to 32 on Intel. It needs up to 31 KB of groupshared memory per
-/// group.</item>
+/// <item><c>split16-long</c>: half the group barriers on long parts of K, the same bits. The prior of the RX 6000 series
+/// (<see cref="AdapterDefaults"/>: 1-2% more prefill on dense models on the RX 6800). A barrier waits for all waves of
+/// the 256 threads: 4 at RDNA's wave64, 8 on NVIDIA, 8 to 32 on Intel. It needs up to 31 KB of groupshared memory
+/// per group. Timed on AMD, NVIDIA and Intel Xe.</item>
 /// <item><c>split8</c>: half the partial sums to write and reduce. A core that holds fewer groups of 256 threads at once
 /// than RDNA2's is busy with 8 of them, and a GPU with little memory bandwidth per core pays more for the
-/// partials.</item>
+/// partials. Timed on NVIDIA and Intel Xe; no device has it as the prior, because it changes the last bits.</item>
 /// </list>
-/// They are timed only on NVIDIA and Intel Xe; any device with shader model 6.4 can force them. The id does not start with
-/// <c>gemm-</c>: <c>kernel=gemm-*:fp32</c> addresses the selectors that have an fp32 candidate. No effect on a weight
-/// class that runs fp32 GEMMs.
+/// Any device with shader model 6.4 can force them. The id does not start with <c>gemm-</c>:
+/// <c>kernel=gemm-*:fp32</c> addresses the selectors that have an fp32 candidate. No effect on a weight class that runs
+/// fp32 GEMMs; <c>gemm-*</c> and <c>dml-gemm-q4</c> are timed before this choice, on <c>split16</c>.
 ///
 /// Check: 65 x 3072 -> 330 on grid activations against the fp64 product, with the tiles of a one-unit GPU, where each
 /// candidate takes another one. Not against <c>split16</c>: <c>split8</c> adds the parts in another order. Workload: four
-/// GEMMs of 8B and MoE shapes at 512 rows.</summary>
+/// GEMMs of 8B and MoE shapes at 1024 rows (<see cref="Rows"/>).</summary>
 internal sealed class Int8GemmTilesSelector : IKernelSelector
 {
     public const string SelectorId = "int8-gemm-tiles";
@@ -33,7 +34,11 @@ internal sealed class Int8GemmTilesSelector : IKernelSelector
     /// <summary>Q4_K has a min per block, Q6_K two scales (the most groupshared memory).</summary>
     private static readonly GgmlType[] CheckTypes = [GgmlType.Q4_K, GgmlType.Q6_K];
 
-    private const int Rows = 512, MaxIn = 8192, MaxOut = 4096;
+    /// <summary>A prefill super-batch. Fewer rows split K further: at 512 only 4096 x 4096 keeps parts long enough for
+    /// <c>split16-long</c> on 60 or more compute units, at 1024 also 4096 x 2048.</summary>
+    private const int Rows = 1024;
+
+    private const int MaxIn = 8192, MaxOut = 4096;
 
     private static readonly (GgmlType Type, int NIn, int NOut)[] Workload =
         [(GgmlType.Q4_K, 4096, 4096), (GgmlType.Q8_0, 4096, 2048), (GgmlType.Q8_0, 4096, 1024), (GgmlType.Q8_0, 8192, 256)];
@@ -56,9 +61,12 @@ internal sealed class Int8GemmTilesSelector : IKernelSelector
 
     public IReadOnlyList<string> ShaderFiles { get; } = ["gemm_q8.hlsl", "quant_q8_1.hlsl", "gemm_reduce.hlsl"];
 
+    /// <summary>Not less between <c>split16</c> and <c>split16-long</c>, though they give the same bits: the RX 6800
+    /// runs about 6% slower once it has been loaded for some 0.2 s, so the order of the candidates moves their ratio by up
+    /// to 4%.</summary>
     public double Margin => 1.05;
 
-    public double EstimatedSeconds => 0.1;
+    public double EstimatedSeconds => 0.2;
 
     /// <summary>A class on fp32 GEMMs has no int8 tiles: its GEMMs are left out of the workload.</summary>
     public IReadOnlyList<string> DependsOn { get; } = [.. Classes.Select(c => c.Id)];
@@ -72,10 +80,14 @@ internal sealed class Int8GemmTilesSelector : IKernelSelector
     };
 
     public string? Gate(DeviceCaps caps, string candidate) =>
-        ForceGate(caps, candidate) ??
-        (candidate == Split16 || caps.Class is GpuClass.Nvidia or GpuClass.IntelXe
-            ? null
-            : $"no reason to expect a gain on {caps.Class}");
+        ForceGate(caps, candidate) ?? (candidate, caps.Class) switch
+        {
+            (Split16, _) or (_, GpuClass.Nvidia or GpuClass.IntelXe) => null,
+            (Split16Long, GpuClass.AmdRdna or GpuClass.AmdGcn) => null,
+            (Split8, GpuClass.AmdRdna or GpuClass.AmdGcn) =>
+                "not timed on AMD: it changes the last bits, for -0.2% to +2.5% of the prefill on the RX 6800",
+            _ => $"not timed on {caps.Class}: never measured there",
+        };
 
     public string? ForceGate(DeviceCaps caps, string candidate) =>
         candidate != Split16 && caps.ShaderModel < ShaderModel.Model6_4
@@ -139,14 +151,14 @@ internal sealed class Int8GemmTilesSelector : IKernelSelector
     internal static KernelPaths MeasuredPaths(KernelPaths paths, DeviceCaps caps, Func<string, string?>? chosen) =>
         Classes.Aggregate(paths, (p, c) => c.ApplyChosen(p, caps, chosen));
 
-    /// <summary>The GEMMs of the workload that run int8 on <paramref name="paths"/>; all of them when none does (the
-    /// candidates then run the same kernels, and the prior stays).</summary>
-    internal static int[] Timed(KernelPaths paths)
-    {
-        int[] all = [.. Enumerable.Range(0, Workload.Length)];
-        int[] int8 = [.. all.Where(i => (paths.Int8Classes & GpuKernels.ClassOf(Workload[i].Type)) != 0)];
-        return int8.Length > 0 ? int8 : all;
-    }
+    /// <summary>The GEMMs of the workload that run int8 on <paramref name="paths"/>.</summary>
+    internal static int[] Timed(KernelPaths paths) => [.. Enumerable.Range(0, Workload.Length)
+        .Where(i => (paths.Int8Classes & GpuKernels.ClassOf(Workload[i].Type)) != 0)];
+
+    /// <summary>With every class of the workload on fp32 the candidates run the same kernels.</summary>
+    public string? NothingToTime(CalibrationContext context) =>
+        Classes.All(c => context.Chosen?.Invoke(c.Id) == Int8GemmSelector.Fp32)
+            ? "the weight classes of the workload run fp32 GEMMs" : null;
 
     public double Measure(CalibrationContext context, string candidate)
     {
@@ -166,8 +178,8 @@ internal sealed class Int8GemmTilesSelector : IKernelSelector
             KernelPaths paths = MeasuredPaths(context.PathsFor(this, candidate), d.Caps, context.Chosen);
             int[] timed = Timed(paths);
             var k = new GpuKernels(d, paths) { GemmScratch = scratch, QuantScratch = quant };
-            // About 32 GFLOP a repetition; as many repetitions per sample as fit the slice, so the edges of a timestamp
-            // region and the spread of single passes do not decide.
+            // About 64 GFLOP a repetition; as many repetitions per sample as fit the slice, so the spread of single passes
+            // does not decide, nor the part of a dispatch a timestamp region can miss (docs/decisions.md, "Timing").
             return AdaptiveTiming.SecondsPerRep(reps => AdaptiveTiming.GpuSeconds(d, $"calibration {SelectorId}", () =>
             {
                 for (int r = 0; r < reps; r++)

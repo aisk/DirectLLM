@@ -90,6 +90,14 @@ public class AdapterDefaultsTests
     [Theory]
     [InlineData("AMD Radeon RX 6800", "1002:73bf:0e3a1002:c3", "attn-prefill", null)]
     [InlineData("NVIDIA GeForce RTX 4090", "10de:2684:00000000:a1", "gemm-q4k", null)]
+    [InlineData("AMD Radeon RX 6800", "1002:73bf:0e3a1002:c3", "int8-gemm-tiles", "split16-long")]
+    [InlineData("AMD Radeon RX 6950 XT", "1002:73a5:00000000:c0", "int8-gemm-tiles", "split16-long")]
+    [InlineData("AMD Radeon RX 6400", "1002:743f:00000000:c7", "int8-gemm-tiles", "split16-long")]
+    [InlineData("AMD Radeon RX 7900 XT", "1002:744c:00000000:cc", "int8-gemm-tiles", null)]
+    [InlineData("AMD Radeon RX 9070 XT", "1002:7550:00000000:c0", "int8-gemm-tiles", null)]
+    [InlineData("AMD Radeon RX 5700 XT", "1002:731f:00000000:c1", "int8-gemm-tiles", null)]
+    [InlineData("AMD Radeon(TM) 680M", "1002:1681:00000000:0a", "int8-gemm-tiles", null)]
+    [InlineData("NVIDIA GeForce RTX 4090", "10de:2684:00000000:a1", "int8-gemm-tiles", null)]
     public void ClassesGetTheirKernels(string name, string id, string selector, string? candidate) =>
         Assert.Equal(candidate, AdapterDefaults.KernelFor(selector, name, id));
 
