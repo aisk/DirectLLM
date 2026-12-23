@@ -1,6 +1,7 @@
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Selection;
 using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
@@ -21,12 +22,14 @@ public abstract class RouteTraceChecks(DeviceFixture fixture, ITestOutputHelper 
     /// its GEMMs run in passes that reuse slots.</param>
     /// <param name="verifyUpload">Verify batches upload their misses (resolved on the host, not mapped).</param>
     /// <param name="admit">Background uploads go through the engine's admission.</param>
+    /// <param name="readback">How mapped decode reads the routing back (selector decode-readback).</param>
     [SkippableTheory]
-    [InlineData(200, false, false, true)]
-    [InlineData(200, false, true, false)]
-    [InlineData(96, true, false, false)]
-    [InlineData(96, true, true, true)]
-    public void SimulatorReproducesTheEnginesDecisions(int slots, bool perLayer, bool verifyUpload, bool admit)
+    [InlineData(200, false, false, true, "direct")]
+    [InlineData(200, false, true, false, "copies")]
+    [InlineData(96, true, false, false, "copies")]
+    [InlineData(96, true, true, true, "direct")]
+    public void SimulatorReproducesTheEnginesDecisions(int slots, bool perLayer, bool verifyUpload, bool admit,
+        string readback)
     {
         fixture.Require();
         using var dir = new TempDir();
@@ -47,6 +50,7 @@ public abstract class RouteTraceChecks(DeviceFixture fixture, ITestOutputHelper 
                 ExpertMode = ExpertMode.Cache, MaxExpertSlots = slots, ExpertPerLayer = perLayer,
                 VerifyMissPolicy = verifyUpload ? ExpertMissPolicy.Upload : ExpertMissPolicy.Cpu,
                 DecodeAdmitHalfLife = admit ? ExpertAdmission.DefaultHalfLife : 0,
+                Kernels = [new KernelForce(DecodeReadbackSelector.SelectorId, readback)],
                 // Its page drops depend on the free VRAM.
                 MemoryGovernor = false,
             },

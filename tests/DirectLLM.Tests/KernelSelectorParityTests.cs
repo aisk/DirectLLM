@@ -10,7 +10,7 @@ namespace DirectLLM.Tests;
 /// passes its known-answer check, a full calibration rejects nothing and picks a runnable candidate, and a load with
 /// each candidate forced (<c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>) gives the logits of <c>kernel=default</c>
 /// on a synthetic model that runs the selector's kernels (the grouped-attention shape, tiled for attn-tile-shape,
-/// every quant type, or Qwen3.5's DeltaNet). Run on the hardware GPU (the RX 6800: the driver's wave
+/// every quant type, Qwen3.5's DeltaNet, or a MoE model with an expert cache). Run on the hardware GPU (the RX 6800: the driver's wave
 /// choice, pinned 32 and pinned 64 are the wave-reduction candidates) and on WARP (4 lanes, UMA: only tree).</summary>
 public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
@@ -108,8 +108,12 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
             Int8GemmTilesSelector.SelectorId or Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or MatVecShapeSelector.SelectorId or
                 MatVecWaveSelector.SelectorId or DmlGemmSelector.DenseId or DmlGemmSelector.Q4Id =>
                 SyntheticModels.Qwen3QuantMix,
+            DecodeReadbackSelector.SelectorId => SyntheticModels.Qwen3Moe,
             _ => SyntheticModels.Qwen3Grouped,
         };
+        // Its decode runs over an expert cache; without background uploads, whose landing decides which experts the CPU
+        // (whose rounding differs) computes.
+        bool readback = selector == DecodeReadbackSelector.SelectorId;
         // DirectML's GEMMs and attention run in fp16 (the fp16-level error decisions.md allows, 2e-3 per product).
         double bound = candidate is DmlGemmSelector.Dml or DmlGemmSelector.DmlNoMeta or AttnPrefillSelector.Dml ? 5e-3 : 1e-4;
         // DirectML attention needs batches of 128 rows at small key counts, and a threshold the 280-token prompt reaches.
@@ -127,6 +131,9 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
                 {
                     PrefillBatch = attention ? 128 : 64, DmlAttentionMinKeys = attention ? 64 : null,
                     Kernels = fp32Gemms ? [.. KernelSelectors.Parse("gemm-*:fp32"), .. debug.Kernels] : debug.Kernels,
+                    ExpertMode = readback ? ExpertMode.Cache : debug.ExpertMode,
+                    MaxExpertSlots = readback ? 200 : debug.MaxExpertSlots,
+                    DecodeUploads = readback ? 0 : debug.DecodeUploads,
                     TiledAttention = selector == AttnTileShapeSelector.SelectorId ? TiledAttentionMode.On : debug.TiledAttention,
                 },
             });
