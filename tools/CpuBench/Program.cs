@@ -258,11 +258,6 @@ internal static unsafe class Bench
             }
         }
         times.Sort();
-        if (CpuProfiler.Enabled)
-        {
-            Console.WriteLine(CpuProfiler.Report());
-            CpuProfiler.Reset();
-        }
         double t = times[times.Count / 2];
         Console.WriteLine($"moe   threads {threads,2}: {t * 1000 / c.LayerCount:F3} ms/layer, {bytesPerToken / t / 1e9:F1} GB/s " +
             $"(best {times[0] * 1000 / c.LayerCount:F3} ms/layer), {bytesPerToken / 1e6 / c.LayerCount:F1} MB/layer");
