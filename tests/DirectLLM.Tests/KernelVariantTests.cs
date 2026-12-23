@@ -221,6 +221,18 @@ public class KernelVariantTests
         Assert.Equal("32", extra.Defines!["PIN"]);
     }
 
+    /// <summary>A selector whose measurement uses another's choice runs after it.</summary>
+    [Fact]
+    public void SelectorsRunAfterTheOnesTheyDependOn()
+    {
+        List<string> order = KernelSelectors.All.Select(s => s.Id).ToList();
+        foreach (IKernelSelector s in KernelSelectors.All)
+        {
+            Assert.All(s.DependsOn, id => Assert.InRange(order.IndexOf(id), 0, order.IndexOf(s.Id) - 1));
+        }
+        Assert.Equal(["matvec-shape", "matvec-wave"], order.TakeLast(2));
+    }
+
     [Fact]
     public void EveryDeviceStartsOnTheChoicesOfBefore()
     {

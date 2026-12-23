@@ -44,6 +44,8 @@ internal sealed class AttnWaveSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.15;
 
+    public IReadOnlyList<string> DependsOn { get; } = [WaveReductionSelector.SelectorId, AttnTileShapeSelector.SelectorId];
+
     private static int? Wave(string candidate) =>
         candidate == Shared ? null : MatVecWaveSelector.ToLanes(SelectorId, candidate);
 

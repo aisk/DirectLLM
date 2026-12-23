@@ -78,7 +78,7 @@ internal static class KernelCalibration
 
     /// <summary>Whether a run with <paramref name="mode"/> has something to do for <paramref name="cached"/>: a
     /// missing file, a selector missing or of another source stamp, a crash-guard marker, or (unless quick) a
-    /// selector not timed yet.</summary>
+    /// selector not timed yet or timed on a choice that changed since (<see cref="IKernelSelector.DependsOn"/>).</summary>
     public static bool NeedsWork(KernelFile? cached, CalibrationMode mode, Func<IKernelSelector, string> stamp,
         IReadOnlyList<IKernelSelector>? selectors = null)
     {
@@ -102,13 +102,23 @@ internal static class KernelCalibration
         foreach (IKernelSelector s in selectors)
         {
             SelectorState state = cached.Selector(s.Id)!.State;
-            if (state == SelectorState.Pending || (mode != CalibrationMode.Quick && state != SelectorState.Measured))
+            if (state == SelectorState.Pending || (mode != CalibrationMode.Quick &&
+                    (state != SelectorState.Measured || InputsChanged(s, cached))))
             {
                 return true;
             }
         }
         return false;
     }
+
+    /// <summary>The choices in <paramref name="file"/> that <paramref name="s"/> is timed on, as
+    /// <see cref="SelectorRecord.Inputs"/> stores them; null when it depends on no other selector.</summary>
+    private static string? InputsOf(IKernelSelector s, KernelFile file) => s.DependsOn.Count == 0 ? null
+        : string.Join(", ", s.DependsOn.Select(id => $"{id}:{file.Selector(id)?.Chosen ?? "-"}"));
+
+    /// <summary>Whether <paramref name="s"/> was timed on choices other than the file's current ones.</summary>
+    private static bool InputsChanged(IKernelSelector s, KernelFile file) =>
+        file.Selector(s.Id) is { State: SelectorState.Measured, Inputs: { } used } && used != InputsOf(s, file);
 
     /// <summary>Runs the stages <paramref name="request"/> asks for on <paramref name="context"/>'s device, continuing
     /// the file of <paramref name="key"/> in <paramref name="directory"/>, and saves it. <paramref name="caps"/>: the
@@ -231,11 +241,13 @@ internal static class KernelCalibration
 
     /// <summary>The kernels a run compiles ahead (<see cref="ShaderCompiler.Precompile"/>): every runnable candidate
     /// (not gated, rejected or blacklisted in <paramref name="file"/>) of the selectors with work left, those whose
-    /// record in <paramref name="file"/> is missing, of another stamp or not measured yet.</summary>
+    /// record in <paramref name="file"/> is missing, of another stamp, not measured yet or timed on choices that
+    /// changed since.</summary>
     internal static IEnumerable<KernelSpec> KernelsToCompile(DeviceCaps caps, IEnumerable<IKernelSelector> selectors,
         KernelFile? file, Func<IKernelSelector, string> stamp) =>
         selectors
-            .Where(s => file?.Selector(s.Id) is not { State: SelectorState.Measured } rec || rec.Stamp != stamp(s))
+            .Where(s => file?.Selector(s.Id) is not { State: SelectorState.Measured } rec || rec.Stamp != stamp(s) ||
+                InputsChanged(s, file))
             .SelectMany(s => s.Candidates
                 .Where(c => s.Gate(caps, c) is null && file?.Selector(s.Id)?.Excludes(c) != true)
                 .SelectMany(c => s.Kernels(caps, c)));
@@ -531,11 +543,30 @@ internal static class KernelCalibration
             KernelStore.Save(file, directory);
         }
 
+        /// <summary>Back to stage 1's result for a selector timed on choices that changed since: the prior, checked,
+        /// with the other candidates to check and time again on the new ones.</summary>
+        private void Restart(IKernelSelector s, SelectorRecord rec)
+        {
+            log($"Kernel paths: {s.Id}: timed on {rec.Inputs}, now {InputsOf(s, file)}; measuring it again");
+            string prior = rec.Prior is { } p && !rec.Excludes(p) ? p : s.Safe;
+            foreach (CandidateRecord r in rec.Candidates.Where(r => r.Status is CandidateStatus.Chosen or
+                         CandidateStatus.Measured or CandidateStatus.Checked))
+            {
+                r.Status = r.Name == prior || r.Name == s.Safe ? CandidateStatus.Checked : CandidateStatus.Pending;
+                (r.Seconds, r.Ratio, r.Reason) = (null, null, null);
+            }
+            (rec.Prior, rec.Chosen, rec.State, rec.Inputs) = (prior, prior, SelectorState.Checked, null);
+        }
+
         /// <summary>Stage 2 for one selector: check and time the other candidates when the estimate fits what is left
         /// of the budget, or when <paramref name="first"/> (nothing ran yet in this load). Returns whether it ran.</summary>
         public bool Compare(IKernelSelector s, Request request, Stopwatch clock, bool first)
         {
             SelectorRecord rec = Rec(s);
+            if (InputsChanged(s, file))
+            {
+                Restart(s, rec);
+            }
             if (rec.State != SelectorState.Checked)
             {
                 return false;
@@ -647,6 +678,9 @@ internal static class KernelCalibration
                     only.Status = CandidateStatus.Chosen;
                 }
                 (r.Chosen, r.State, r.MeasuredUtc) = (pick, SelectorState.Measured, DateTime.UtcNow);
+                // With one usable candidate there is no comparison to repeat.
+                r.Inputs = r.Candidates.Count(c => c.Status is CandidateStatus.Chosen or CandidateStatus.Measured or
+                    CandidateStatus.Checked) > 1 ? InputsOf(s, file) : null;
             }
         }
     }

@@ -217,6 +217,52 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Equal(KernelSelectors.Stamp(hlsl, _ => "x"), KernelSelectors.Stamp(hlsl, _ => "y")); // no shader files
     }
 
+    /// <summary>A selector timed on another's choice is measured again when that choice changes, and only then.</summary>
+    [Fact]
+    public void AChangedChoiceMeasuresTheSelectorsThatDependOnItAgain()
+    {
+        bool bFast = false;
+        Fake Base(string version) => new("base", ["a", "b"], prior: "a")
+        {
+            VersionText = version, TimeFn = c => c == "b" && bFast ? 0.5e-3 : 1e-3,
+        };
+        Fake Dependent() => new("dep", ["a", "b", "c"], prior: "a")
+        {
+            DependsOn = ["base"], TimeFn = c => c == (bFast ? "c" : "b") ? 0.5e-3 : 1e-3,
+            KernelsFn = c => [new KernelSpec(c)],
+        };
+        KernelFile f = Run(new KernelCalibration.Request(), Base("1"), Dependent());
+        Assert.Equal(("b", "base:a"), (f.Selector("dep")!.Chosen, f.Selector("dep")!.Inputs));
+        Assert.Null(f.Selector("base")!.Inputs);
+
+        // New kernels, the same choice: the dependent result stands.
+        Fake dep = Dependent();
+        f = Run(new KernelCalibration.Request(), Base("2"), dep);
+        Assert.Empty(dep.Timed);
+
+        // Another choice, measured alone: the next load measures the dependent one.
+        bFast = true;
+        IKernelSelector[] both = [Base("3"), Dependent()];
+        f = Run(new KernelCalibration.Request { Selector = "base" }, both);
+        Assert.Equal(("b", "b"), (f.Selector("base")!.Chosen, f.Selector("dep")!.Chosen));
+        Assert.True(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, both));
+        Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Quick, StampOf, both));
+        Assert.Equal(["a", "b", "c"], KernelCalibration.KernelsToCompile(Rx6800, both, f, StampOf).Select(k => k.File));
+        dep = Dependent();
+        f = Run(new KernelCalibration.Request { BudgetSeconds = 0 }, Base("3"), dep); // no time: the checked prior
+        Assert.Equal((SelectorState.Checked, "a"), (f.Selector("dep")!.State, f.Selector("dep")!.Chosen));
+        Assert.Empty(dep.Timed);
+        f = Run(new KernelCalibration.Request(), Base("3"), dep);
+        Assert.Equal(["b", "c"], dep.Checked); // the safe prior's check stands
+        Assert.Equal(("c", "base:b"), (f.Selector("dep")!.Chosen, f.Selector("dep")!.Inputs));
+        Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [Base("3"), dep]));
+
+        // A file from before the choices were stored stays current.
+        f.Selector("dep")!.Inputs = null;
+        f.Selector("base")!.Chosen = "a";
+        Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, StampOf, [Base("3"), dep]));
+    }
+
     /// <summary>A candidate whose measurement gives no time (its kernels are another candidate's, or the driver
     /// rejected one) stays checked, and the selector is done.</summary>
     [Fact]

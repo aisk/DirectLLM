@@ -45,6 +45,8 @@ internal sealed class AttnPrefillSelector : IKernelSelector
     /// passes.</summary>
     public double EstimatedSeconds => 0.8;
 
+    public IReadOnlyList<string> DependsOn { get; } = [AttnTileShapeSelector.SelectorId, AttnWaveSelector.SelectorId];
+
     /// <summary>DirectML more than 2x slower than the own kernels is not timed again for the same kernels, so
     /// <c>dllm calibrate</c> skips its graph compiles there. The RX 6800 times it at 0.69x (4.4 ms against 3.0 ms),
     /// above the cut, so a fresh calibration times it there again.</summary>

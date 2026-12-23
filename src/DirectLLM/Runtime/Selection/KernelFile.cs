@@ -145,6 +145,11 @@ internal sealed class SelectorRecord
     /// <summary>The candidate the timings are relative to.</summary>
     public string? Prior { get; set; }
 
+    /// <summary>The choices of <see cref="IKernelSelector.DependsOn"/> the candidates were timed on
+    /// ("wave-reduction:wave32, ..."). Null when nothing was compared, the selector depends on no other, or the file is
+    /// from before this was stored: the result then stands whatever the others choose.</summary>
+    public string? Inputs { get; set; }
+
     public DateTime? MeasuredUtc { get; set; }
 
     public List<CandidateRecord> Candidates { get; set; } = [];

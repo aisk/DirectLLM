@@ -36,6 +36,8 @@ internal sealed class MatVecWaveSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.06;
 
+    public IReadOnlyList<string> DependsOn { get; } = [MatVecShapeSelector.SelectorId];
+
     /// <summary>The lanes of a <c>wave8</c> .. <c>wave64</c> candidate.</summary>
     public static int ToLanes(string selector, string candidate) =>
         WavePins.Sizes.FirstOrDefault(w => candidate == $"wave{w}") is > 0 and var lanes ? lanes

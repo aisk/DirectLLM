@@ -158,6 +158,10 @@ internal interface IKernelSelector
     /// kernels: its earlier time stands. 0 (the default) times every candidate every time.</summary>
     double SkipBelowRatio => 0;
 
+    /// <summary>The selectors (earlier in <see cref="KernelSelectors.All"/>) whose choice the measurement runs on
+    /// (<see cref="CalibrationContext.Chosen"/>): when one of them chooses differently, this one is measured again.</summary>
+    IReadOnlyList<string> DependsOn => [];
+
     /// <summary>Why <paramref name="caps"/> cannot run <paramref name="candidate"/>, naming the feature; null when it can.</summary>
     string? Gate(DeviceCaps caps, string candidate);
 

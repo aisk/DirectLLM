@@ -78,6 +78,9 @@ internal sealed class DmlGemmSelector : IKernelSelector
     /// slow driver, before the timed passes.</summary>
     public double EstimatedSeconds => 1.5;
 
+    /// <summary>The own Q4_0 baseline runs the int8 GEMMs where <c>gemm-q8</c> chose them.</summary>
+    public IReadOnlyList<string> DependsOn => _q4 ? [Int8GemmSelector.Block32Id] : [];
+
     /// <summary>The factor on a DirectML candidate's time when the planar matvec decodes slower than the Q8_0 one
     /// (dml-gemm-q4).</summary>
     public const double DecodeRegressionPenalty = 1000;

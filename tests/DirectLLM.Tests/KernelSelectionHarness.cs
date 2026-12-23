@@ -48,6 +48,7 @@ public abstract class KernelSelectionHarness : IDisposable
         public string VersionText { get; init; } = "1";
         public double Estimate { get; init; } = 0.01;
         public double SkipBelow { get; init; }
+        public IReadOnlyList<string> DependsOn { get; init; } = [];
         public List<string> Checked { get; } = [];
         public List<string> Timed { get; } = [];
         public Action<CalibrationContext>? OnMeasure { get; init; }

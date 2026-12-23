@@ -11,8 +11,9 @@ internal sealed record KernelForce(string Selector, string Candidate);
 /// <summary>The selectors, in the order the calibration runs them (expected value first), and their source stamps.</summary>
 internal static class KernelSelectors
 {
-    /// <summary>Every selector. One whose measurement uses another's choice comes after it. The matvec selectors come
-    /// last: they must not take the first load's budget from the established ones.</summary>
+    /// <summary>Every selector. One whose measurement uses another's choice comes after it
+    /// (<see cref="IKernelSelector.DependsOn"/>). The matvec selectors come last: they must not take the first load's
+    /// budget from the established ones.</summary>
     public static IReadOnlyList<IKernelSelector> All { get; } =
         [new WaveReductionSelector(), Int8GemmSelector.KQuant, Int8GemmSelector.Q6K, Int8GemmSelector.Block32,
             new ExpertTilesSelector(), new WeightBufferSelector(), new GdnLanesSelector(), new AttnTileShapeSelector(),
