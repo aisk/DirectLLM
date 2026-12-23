@@ -178,6 +178,9 @@ internal sealed class QueueLabel
     /// which needs no timestamp.</summary>
     public double SeenIdleMs;
 
+    /// <summary>An upper bound of the same (<see cref="QueueTimeline.StarvedMostMs"/>).</summary>
+    public double StarvedMostMs;
+
     /// <summary>For each of these lists whose fence was seen completed before the next submission: from its end stamp
     /// to that moment. It holds both the CPU's delay in looking and whatever the stamp is early, so the smallest
     /// ones limit an error every list has.</summary>
@@ -271,8 +274,27 @@ internal sealed class QueueTimeline
     /// <summary>All the time not known to be busy; the whole window when the stamps are not trusted.</summary>
     public double MostIdleMs => Distrust.Count > 0 ? WallMs : IdleMs + BusyOrHeldMs + UnattributedMs;
 
-    public IdleVerdict Verdict => FenceIdleMs >= DecisionShare * WallMs ? IdleVerdict.Above
-        : MostIdleMs < DecisionShare * WallMs ? IdleVerdict.Below : IdleVerdict.Undecided;
+    public IdleVerdict Verdict => Against(FenceIdleMs, MostIdleMs);
+
+    /// <summary>How far a converted end stamp may be off through the clocks: the largest change of rate between two
+    /// samples, and what a clock that stops in every interval would hide in one.</summary>
+    public double ClockErrorMs => Drift.MaxChangeMs + Math.Abs(Drift.OffsetMs) / Math.Max(1, Drift.Samples - 1);
+
+    /// <summary>An upper bound of the time the queue had nothing submitted: for each submission, from the end stamp
+    /// before it (less <see cref="ClockErrorMs"/>, and no later than its fence was seen completed) to the return of
+    /// its ExecuteCommandLists. An end stamp is taken once the list's work is finished or, wrongly, before, so it does
+    /// not hide starved time; begin stamps play no part, and a missing end stamp counts as the moment of its list's
+    /// submit. The whole window when the stamps are not trusted.</summary>
+    public double StarvedMostMs => Distrust.Count > 0 ? WallMs : Math.Min(WallMs, Labels.Values.Sum(l => l.StarvedMostMs));
+
+    public IdleVerdict StarvedVerdict => Against(FenceIdleMs, StarvedMostMs);
+
+    /// <summary><see cref="StarvedVerdict"/> for the time before one label's submissions.</summary>
+    public IdleVerdict VerdictOf(QueueLabel label) =>
+        Against(label.SeenIdleMs, Distrust.Count > 0 ? WallMs : Math.Min(WallMs, label.StarvedMostMs));
+
+    private IdleVerdict Against(double least, double most) => least >= DecisionShare * WallMs ? IdleVerdict.Above
+        : most < DecisionShare * WallMs ? IdleVerdict.Below : IdleVerdict.Undecided;
 
     public double UnattributedMs => Unattributed.Values.Sum();
 
@@ -328,6 +350,11 @@ internal sealed class QueueTimeline
             }
         }
 
+        t.Drift = clock.Drift(from, to);
+        double lastEnd = from, lastBefore = from;
+        double StarvedUpTo(double until) =>
+            Math.Max(0, Math.Min(until, to) - Math.Max(from, Math.Max(lastEnd - t.ClockErrorMs / ms, lastBefore))) * ms;
+
         bool useBegin = t.Evidence.Verdict == BeginStamps.MarkStart;
         double cursor = from;
         double Take(double until)
@@ -364,6 +391,16 @@ internal sealed class QueueTimeline
                 {
                     label.SeenIdleMs += Math.Max(0, s.Before - Math.Max(seen, from)) * ms;
                 }
+            }
+            double starved = StarvedUpTo(s.After);
+            if (starved > 0)
+            {
+                (label ?? t.LabelOf(s.Label)).StarvedMostMs += starved;
+            }
+            lastBefore = Math.Max(lastBefore, s.Before);
+            if (end[i] is { } ended)
+            {
+                lastEnd = Math.Max(lastEnd, s.SeenComplete > 0 ? Math.Min(ended, s.SeenComplete) : ended);
             }
             if (!endLost && i > 0 && !s.Drained)
             {
@@ -431,12 +468,15 @@ internal sealed class QueueTimeline
                 t.LabelOf(WindowEnd).IdleMs += tail;
             }
         }
+        if (StarvedUpTo(to) is > 0 and var rest)
+        {
+            t.LabelOf(WindowEnd).StarvedMostMs += rest;
+        }
         if (n == 0 || submissions[n - 1] is { SeenComplete: > 0 } final && final.SeenComplete < to)
         {
             t.LabelOf(WindowEnd).SeenIdleMs += (to - Math.Max(from, n == 0 ? from : submissions[n - 1].SeenComplete)) * ms;
         }
         t.WallMs = (to - from) * ms;
-        t.Drift = clock.Drift(from, to);
         t.Judge(clock);
         return t;
     }
@@ -540,7 +580,7 @@ internal sealed class QueueTimeline
                 if (l.IdleMs > 0 || l.Count > 0)
                 {
                     Line("gpu.idle." + name, l.IdleMs, string.Create(CultureInfo.InvariantCulture,
-                        $"fences alone {l.SeenIdleMs:F1} ms{(counts.Length > 0 ? "; " : "")}{counts}"));
+                        $"nothing submitted for {l.SeenIdleMs:F1} to {l.StarvedMostMs:F1} ms, {VerdictText(VerdictOf(l))}{(counts.Length > 0 ? "; " : "")}{counts}"));
                 }
             }
             else if (l.Count > 0 || l.SeenIdleMs > 0)
@@ -561,14 +601,18 @@ internal sealed class QueueTimeline
             Line("idle in all, estimate", IdleMs, "by the end stamps: too high if they are early");
             Line("idle in all, at most", MostIdleMs);
         }
-        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  against {DecisionShare * 100:F0}% of the window: ") + Verdict switch
-        {
-            IdleVerdict.Above => "idle for more",
-            IdleVerdict.Below => "idle for less",
-            _ => "UNDECIDED, the threshold lies between the bounds",
-        });
+        sb.AppendLine($"  idle in all: {VerdictText(Verdict)}");
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+            $"  nothing submitted: {FenceIdleMs:F1} to {StarvedMostMs:F1} ms ({FenceIdleMs / Math.Max(WallMs, 1e-9) * 100:F1}% to {StarvedMostMs / Math.Max(WallMs, 1e-9) * 100:F1}%), {VerdictText(StarvedVerdict)}"));
         DescribeQuality(sb);
     }
+
+    private static string VerdictText(IdleVerdict verdict) => verdict switch
+    {
+        IdleVerdict.Above => "over 5% of the window",
+        IdleVerdict.Below => "under 5% of the window",
+        _ => "UNDECIDED against 5% of the window",
+    };
 
     private void DescribeQuality(StringBuilder sb)
     {
@@ -587,7 +631,7 @@ internal sealed class QueueTimeline
         {
             double[] sorted = [.. l.EndToSeenMs.Order()];
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"    end stamp to fence seen, {name}: {sorted.Sum():F1} ms over {sorted.Length} lists, smallest {sorted[0]:F3}, median {sorted[sorted.Length / 2]:F3} ms (the stamps are early by no more than this)"));
+                $"    end stamp to fence seen, {name}: {sorted.Sum():F1} ms over {sorted.Length} lists, smallest {sorted[0]:F3}, median {sorted[sorted.Length / 2]:F3} ms (a stamp error every list has is at most the smallest, all errors together at most the sum)"));
         }
         if (WaitEndsDropped)
         {

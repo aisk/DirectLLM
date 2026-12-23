@@ -269,6 +269,54 @@ public class QueueTimelineTests
     }
 
     [Fact]
+    public void TheStarvedTimeIsBoundedWithoutBeginStamps()
+    {
+        // No begin stamps: idle time as a whole stays open, the time with nothing submitted does not. The call that
+        // submits b (110 to 111) counts in the upper bound, and so does its overlap with a copy wait.
+        QueueSubmission[] subs = [Sub(1, "a", 100, null, 108, seen: 109), Sub(2, "moe experts", 110, null, 150, after: 111, wait: 7, seen: 160),
+            Sub(3, "a", 150, null, 200, drained: false)];
+        QueueTimeline t = Run(subs, 100, 200, prior: default(BeginEvidence), waitEnd: _ => Cpu(130));
+        Assert.Empty(t.Distrust);
+        QueueLabel experts = t.Labels["moe experts"];
+        Near(1, experts.SeenIdleMs);
+        Near(3, experts.StarvedMostMs);
+        Assert.Equal(IdleVerdict.Below, t.VerdictOf(experts));
+        Near(3, t.StarvedMostMs);
+        Assert.Equal(IdleVerdict.Below, t.StarvedVerdict);
+        Assert.Equal(IdleVerdict.Undecided, t.Verdict);
+    }
+
+    [Fact]
+    public void TheStarvedBoundHoldsWhereStampsAreMissingEarlyOrOffTheClock()
+    {
+        // The end of b is not known: c may have starved from b's submit on.
+        QueueTimeline missing = Run([Sub(1, "a", 0, 0, 500), Sub(2, "b", 510, 510, null), Sub(3, "c", 530, 530, 535),
+            Sub(4, "d", 533, 535, 1000)], 0, 1000);
+        Assert.Empty(missing.Distrust);
+        Near(10, missing.Labels["b"].StarvedMostMs);
+        Near(20, missing.Labels["c"].StarvedMostMs);
+
+        // An end stamp that the open fence contradicts leaves its gap in the bound.
+        QueueTimeline early = Run([Sub(1, "a", 0, 0, 497, seen: 505), Sub(2, "b", 500, 505, 1000, drained: false)], 0, 1000);
+        Assert.Empty(early.Distrust);
+        Near(0, early.Labels["b"].IdleMs);
+        Near(3, early.Labels["b"].StarvedMostMs);
+
+        // The clock jumps by 0.15 ms between two samples: every end may be that much late.
+        QueueTimeline jump = Run([Sub(1, "a", 0, 0, 500), Sub(2, "b", 510, 510, 1000)], 0, 1000, clock: GoodClock(t => t < 700 ? t : t + 0.15));
+        Assert.Empty(jump.Distrust);
+        Assert.InRange(jump.ClockErrorMs, 0.149, 0.152);
+        Near(10 + jump.ClockErrorMs, jump.Labels["b"].StarvedMostMs);
+        Assert.True(jump.StarvedMostMs >= jump.StarvedMs);
+
+        // Not trusted: no upper bound.
+        QueueTimeline broken = Run([Sub(1, "a", 100, 80, 85), Sub(2, "b", 101, 101, 200)], 100, 200);
+        Assert.NotEmpty(broken.Distrust);
+        Assert.Equal(IdleVerdict.Undecided, broken.StarvedVerdict);
+        Assert.Equal(IdleVerdict.Undecided, broken.VerdictOf(broken.Labels["b"]));
+    }
+
+    [Fact]
     public void StampsThatContradictTheCpuAreNotTrusted()
     {
         // The first list ends 5 ms before its submit; the second 10 ms after its fence was seen completed.
