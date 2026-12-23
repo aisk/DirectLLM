@@ -214,6 +214,12 @@ internal static partial class ModelBuilder
         private MemoryGovernor? _governor;
         private GpuExpertCacheMemory? _cacheMemory;
 
+        // (selector, reason): records that the selector's choice failed in this load (CreateBackends sets it).
+        private Action<string, string>? _rejectKernel;
+
+        // decode-readback=direct was asked for by key.
+        private bool _directForced;
+
         public GpuDevice Device => device;
 
         private GpuBackend Gpu => _gpu ?? throw new InvalidOperationException("the GPU backend is not built yet");
@@ -271,24 +277,28 @@ internal static partial class ModelBuilder
                 log($"warning: single-dispatch timestamp regions read {placement.CostModel.TimestampError * 100:F0}% off on " +
                     "this driver (calibration); per-kernel times are unreliable, compare sections over many steps");
             }
+            _directForced = kernels.Choices.Any(c => c is { Selector: Selection.DecodeReadbackSelector.SelectorId,
+                Candidate: Selection.DecodeReadbackSelector.Direct, Source: Selection.ChoiceSource.Forced });
+            string? directory = options.CalibrationDirectory;
+            // A measured choice that fails in a load is rejected for this adapter, so the next load does not take it; a
+            // forced one is the user's to change.
+            _rejectKernel = (id, reason) =>
+            {
+                if (kernels.Choices.FirstOrDefault(c => c.Selector == id) is { } choice &&
+                    choice.Source != Selection.ChoiceSource.Forced)
+                {
+                    Selection.KernelStore.RecordLoadFailure(Selection.KernelStore.KeyFor(device), directory, id,
+                        choice.Candidate, reason);
+                }
+            };
             if (paths.UsesDmlGemm)
             {
                 // Before the uploads: Q4_0 matrices are stored planar where DirectML runs their GEMMs.
                 var dml = new DmlGemm(device, log);
-                string? directory = options.CalibrationDirectory;
-                dml.Failed = (format, reason) =>
-                {
-                    // A measured choice that fails in a load is rejected for this adapter, so the next load takes
-                    // the own path (and stores Q4_0 as Q8_0 again); a forced one is the user's to change.
-                    string id = format == DmlWeightFormat.Uint4Block32
-                        ? Selection.DmlGemmSelector.Q4Id : Selection.DmlGemmSelector.DenseId;
-                    if (kernels.Choices.FirstOrDefault(c => c.Selector == id) is { } choice &&
-                        choice.Source != Selection.ChoiceSource.Forced)
-                    {
-                        Selection.KernelStore.RecordLoadFailure(Selection.KernelStore.KeyFor(device), directory, id,
-                            choice.Candidate, reason);
-                    }
-                };
+                // The next load takes the own path, and stores Q4_0 as Q8_0 again.
+                Action<string, string> reject = _rejectKernel;
+                dml.Failed = (format, reason) => reject(format == DmlWeightFormat.Uint4Block32
+                    ? Selection.DmlGemmSelector.Q4Id : Selection.DmlGemmSelector.DenseId, reason);
                 _gpu.Kernels.DmlGemm = dml;
             }
             _gpu.Kernels.Log = log;
@@ -390,6 +400,31 @@ internal static partial class ModelBuilder
                         (ulong)placement.ExpertPageSlots * placement.ExpertSlotBytes + placement.ExpertSlotBytes - 1)
                     : new GpuMoeOptions().MaxPageBytes,
             }, placement.GpuLayers, _store, _store?.RouterInput ?? _arch.CreateRouterInput(file, config));
+            if (_moe.Direct is not null)
+            {
+                log("GPU: decode's shader writes the routing for the CPU into system memory (decode-readback direct)");
+                _moe.DirectStopped = reason =>
+                {
+                    log($"warning: decode-readback direct failed, so decode copies the routing back from here on: {reason}; " +
+                        "the batch was read again, its output is right");
+                    _rejectKernel?.Invoke(Selection.DecodeReadbackSelector.SelectorId, reason);
+                };
+            }
+            else if (_moe.DirectRefused is { } refused)
+            {
+                log($"GPU: decode-readback direct does not work here, so decode copies the routing back: {refused.Reason}");
+                if (refused.Adapter)
+                {
+                    _rejectKernel?.Invoke(Selection.DecodeReadbackSelector.SelectorId, refused.Reason);
+                }
+            }
+            else if (_directForced && !_moe.Options.MapsDecode)
+            {
+                log("GPU: decode-readback=direct has no effect here: only decode over an expert cache that leaves its " +
+                    $"misses to the CPU maps the routing on the GPU (experts: {placement.ExpertMode}, decode-miss=" +
+                    $"{(po.DecodeMissPolicy == ExpertMissPolicy.Cpu ? "cpu" : "upload")}, decode-bound=" +
+                    $"{(po.DecodeBound == DecodeBound.Off ? "off" : "on")})");
+            }
         }
 
         /// <summary>Creates the weight arena's buffers for the planner's request list (<see cref="GpuArena.Reserve"/>:

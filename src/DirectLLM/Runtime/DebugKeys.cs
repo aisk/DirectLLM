@@ -51,6 +51,8 @@ internal static class DebugKeys
             { Apply = (t, v) => Admit(t, v) },
         new("decode-uploads-stop", "N", "0", "no background upload starts after the first N decode steps after a prompt (0: no stop), to measure what the uploads cost decode against the same steps with them")
             { Apply = (t, v) => t with { DecodeUploadsStop = Int(v, 0) } },
+        new("decode-readback", "auto / copies / direct", "auto", "how a Cache-mode decode layer's routing reaches the CPU: copies into a readback buffer, or written by the slot map's shader into system memory (direct; a load whose driver refuses the buffer or whose check fails says so and copies, and so does a session one of whose readbacks does not arrive); auto: the calibration's choice; short for kernel=decode-readback:...")
+            { Apply = (t, v) => ForceOrClear(t, Selection.DecodeReadbackSelector.SelectorId, Auto(v) ? null : v) },
         new("route-trace", "off / path", "off", "write every MoE layer's routing (ids, decode weights, phase, the expert cache's hit / CPU / upload decisions and its uploads) to this file, for dllm dev expert-sim (format: RouteTrace in src/DirectLLM/Model/RouteTrace.cs); resident-expert decode, whose routing never leaves the GPU, and decode-bound runs are not recorded")
             { Apply = (t, v) => t with { RouteTrace = v == "off" ? null : v }, KeepCase = true },
         new("prefill-miss", "cpu / upload", "upload", "expert cache misses in prefill")
@@ -253,6 +255,15 @@ internal static class DebugKeys
         }
         return t with { DecodeAdmitHalfLife = h, DecodeAdmitPromptWeight = w };
     }
+
+    /// <summary><paramref name="selector"/> forced to <paramref name="candidate"/>, or left to its measured choice (null).
+    /// A candidate it does not have is a <see cref="FormatException"/>, which <see cref="Apply"/> reports as an
+    /// <see cref="ArgumentException"/> with the key.</summary>
+    private static DebugOptions ForceOrClear(DebugOptions t, string selector, string? candidate) => t with
+    {
+        Kernels = [.. t.Kernels.Where(k => k.Selector != selector),
+            .. candidate is null ? [] : Selection.KernelSelectors.Parse($"{selector}:{candidate}")],
+    };
 
     private static ExpertMissPolicy Miss(string v) => Choice(v, ("cpu", ExpertMissPolicy.Cpu), ("upload", ExpertMissPolicy.Upload));
 
