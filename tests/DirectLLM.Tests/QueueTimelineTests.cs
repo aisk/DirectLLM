@@ -26,13 +26,14 @@ public class QueueTimelineTests
     }
 
     private static QueueSubmission Sub(ulong fence, string label, double before, double? begin, double? end,
-        double after = -1, ulong wait = 0, double seen = 0) => new()
+        double after = -1, ulong wait = 0, double seen = 0, bool drained = true) => new()
         {
             Label = label,
             Fence = fence,
             Before = Cpu(before),
             After = Cpu(after < 0 ? before : after),
             WaitFence = wait,
+            Drained = drained,
             BeginTicks = begin is { } b ? Ticks(b) : 0,
             EndTicks = end is { } e ? Ticks(e) : 0,
             SeenComplete = Cpu(seen),
@@ -175,13 +176,17 @@ public class QueueTimelineTests
     [Fact]
     public void TheClockInterpolatesAConstantRateError()
     {
-        // The GPU clock runs 0.05% fast: a disagreement of 5 us per 10 ms, 0.5 ms a second, which interpolation removes.
-        QueueClock clock = GoodClock(t => t * 1.0005);
-        Assert.Equal(Cpu(505), clock.ToCpu(Ticks(505 * 1.0005))!.Value, 1.0);
+        // The GPU clock runs 0.15% fast, 1.5 ms a second: interpolation removes it, so it does not count as a change.
+        QueueClock clock = GoodClock(t => t * 1.0015);
+        Assert.Equal(Cpu(505), clock.ToCpu(Ticks(505 * 1.0015))!.Value, 1.0);
         ClockDrift drift = clock.Drift(Cpu(0), Cpu(1000));
         Assert.Equal(101, drift.Samples);
-        Near(0.005, drift.MaxMs);
-        Near(0.5, drift.SumMs);
+        Near(1.5, drift.OffsetMs);
+        Near(0, drift.ChangeMs);
+        Near(0, drift.MaxChangeMs);
+        QueueTimeline t = Run([Sub(1, "a", 0, 0, 500 * 1.0015), Sub(2, "b", 600, 600 * 1.0015, 1000 * 1.0015)], 0, 1000, clock: clock);
+        Assert.Empty(t.Distrust);
+        Near(100, t.Labels["b"].IdleMs);
         Assert.Null(clock.ToCpu(0));
         // Outside the samples: at the nominal rate.
         Assert.Equal(Cpu(1002), GoodClock().ToCpu(Ticks(1002))!.Value, 1.0);
@@ -195,13 +200,72 @@ public class QueueTimelineTests
         // The GPU clock stands still for 8 ms from 200 on.
         QueueClock clock = GoodClock(t => t <= 200 ? t : Math.Max(200, t - 8));
         QueueTimeline t = Run([Sub(1, "a", 100, 100, 150), Sub(2, "b", 300, 292, 392)], 100, 400, clock: clock);
-        Near(8, t.Drift.MaxMs);
-        Assert.Contains(t.Distrust, r => r.Contains("drifted"));
+        Assert.InRange(t.Drift.MaxChangeMs, 7, 8);
+        Assert.Contains(t.Distrust, r => r.Contains("rate changed"));
         var sb = new StringBuilder();
         t.Describe(sb);
         Assert.Contains("NOT TRUSTED", sb.ToString());
         Assert.DoesNotContain("gpu.busy", sb.ToString());
         Assert.DoesNotContain("gpu.idle.", sb.ToString());
+    }
+
+    [Fact]
+    public void AClockThatStopsInEveryIntervalIsNotTrusted()
+    {
+        // 0.05 ms lost in every 10 ms: a constant rate as far as the samples show, but no oscillator is off by 0.5%.
+        QueueTimeline t = Run([Sub(1, "a", 0, 0, 995)], 0, 1000, clock: GoodClock(t => t * 0.995));
+        Near(0, t.Drift.ChangeMs);
+        Assert.Contains(t.Distrust, r => r.Contains("nominal frequency"));
+    }
+
+    /// <summary>The queue is idle for 3% of the window, but every end stamp is 1 ms early: the estimate doubles, the
+    /// bound by the fences does not, and the 5% between them stays undecided.</summary>
+    [Fact]
+    public void EarlyEndStampsRaiseTheEstimateButNotTheBound()
+    {
+        QueueSubmission[] subs = [.. Enumerable.Range(0, 10).Select(i =>
+            Sub((ulong)i + 1, "route", 100 + 33 * i, 100 + 33 * i, 131 + 33 * i, seen: 132 + 33 * i))];
+        QueueTimeline t = Run(subs, 100, 430);
+        Assert.Empty(t.Distrust); // nothing contradicts the CPU
+        Near(20, t.IdleMs);
+        Near(10, t.FenceIdleMs);
+        Assert.Equal(IdleVerdict.Undecided, t.Verdict);
+        Assert.Equal(9, t.Labels["route"].EndToSeenMs.Count);
+        Near(1, t.Labels["route"].EndToSeenMs.Min());
+        var sb = new StringBuilder();
+        t.Describe(sb);
+        string text = sb.ToString();
+        Assert.Contains("UNDECIDED", text);
+        Assert.Contains("smallest 1.000", text);
+        Assert.Equal(2, text.Split("at least").Length); // said of the bound by the fences only
+    }
+
+    [Fact]
+    public void AnEndStampBeforeAFenceThatWasStillOpenIsNoIdleTime()
+    {
+        // The stamp says a ended at 110, but its fence was not complete when b was submitted at 130.
+        QueueTimeline t = Run([Sub(1, "a", 100, 100, 110, seen: 135), Sub(2, "b", 130, 135, 200, drained: false)], 100, 200);
+        Near(0, t.Labels["b"].IdleMs);
+        Near(0, t.FenceIdleMs);
+        Near(20, t.Unattributed[QueueTimeline.BeforeFence]);
+        Assert.Equal(1, t.Violations);
+        Near(20, t.WorstViolationMs);
+        Assert.NotEmpty(t.Distrust);
+        AddsUp(t);
+    }
+
+    [Fact]
+    public void TheVerdictRestsOnTheBounds()
+    {
+        Assert.Equal(IdleVerdict.Above, Run([Sub(1, "a", 100, 100, 150, seen: 151), Sub(2, "b", 160, 160, 200)], 100, 200).Verdict);
+        Assert.Equal(IdleVerdict.Below, Run([Sub(1, "a", 100, 100, 150, seen: 151), Sub(2, "b", 152, 152, 200)], 100, 200).Verdict);
+        // Idle by the stamps only, or with time that may have been held back.
+        Assert.Equal(IdleVerdict.Undecided, Run([Sub(1, "a", 100, 100, 150), Sub(2, "b", 160, 160, 200)], 100, 200).Verdict);
+        Assert.Equal(IdleVerdict.Undecided, Run([Sub(1, "a", 100, null, 200)], 100, 200).Verdict);
+        // The fences decide even where the stamps are not trusted.
+        QueueTimeline untrusted = Run([Sub(1, "a", 100, 80, 85, seen: 151), Sub(2, "b", 160, 160, 200)], 100, 200);
+        Assert.NotEmpty(untrusted.Distrust);
+        Assert.Equal(IdleVerdict.Above, untrusted.Verdict);
     }
 
     [Fact]

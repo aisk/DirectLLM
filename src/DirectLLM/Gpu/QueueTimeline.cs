@@ -6,10 +6,11 @@ namespace DirectLLM.Gpu;
 /// <summary>One reading of a queue's GPU timestamp counter and of QueryPerformanceCounter, taken together.</summary>
 internal readonly record struct ClockSample(ulong Gpu, long Cpu);
 
-/// <summary>How far the GPU and CPU clocks disagreed over a window. <paramref name="MaxMs"/>: the largest
-/// disagreement between two consecutive samples, which also bounds the error of a time converted between them;
-/// <paramref name="SumMs"/>: all of them added.</summary>
-internal readonly record struct ClockDrift(int Samples, double MaxMs, double SumMs);
+/// <summary>How far the GPU clock strayed from the CPU's over a window. <paramref name="OffsetMs"/>: gained or lost in
+/// all against the nominal frequency. <paramref name="ChangeMs"/>: what is left of each pair of consecutive samples
+/// at the window's mean rate, added up; <paramref name="MaxChangeMs"/>: the largest of them. Interpolation removes a
+/// constant offset but not a change of rate between two samples.</summary>
+internal readonly record struct ClockDrift(int Samples, double OffsetMs, double ChangeMs, double MaxChangeMs);
 
 /// <summary>Converts a queue's timestamp ticks to QueryPerformanceCounter ticks, interpolating between the clock
 /// samples around them. The GPU clock may stop while the GPU is idle (Microsoft Learn, "Timing (Direct3D 12
@@ -88,8 +89,7 @@ internal sealed class QueueClock(double gpuFrequency, double cpuFrequency)
     /// (QPC).</summary>
     public ClockDrift Drift(long from, long to)
     {
-        int count = 0;
-        double max = 0, sum = 0;
+        var pairs = new List<(double Cpu, double Offset)>();
         for (int i = 1; i < _samples.Count; i++)
         {
             ClockSample a = _samples[i - 1], b = _samples[i];
@@ -97,12 +97,16 @@ internal sealed class QueueClock(double gpuFrequency, double cpuFrequency)
             {
                 continue;
             }
-            double ms = Math.Abs(((double)b.Gpu - a.Gpu) / gpuFrequency - (b.Cpu - a.Cpu) / cpuFrequency) * 1e3;
-            count++;
-            max = Math.Max(max, ms);
-            sum += ms;
+            double cpu = (b.Cpu - a.Cpu) / cpuFrequency * 1e3;
+            pairs.Add((cpu, ((double)b.Gpu - a.Gpu) / gpuFrequency * 1e3 - cpu));
         }
-        return new ClockDrift(count == 0 ? 0 : count + 1, max, sum);
+        if (pairs.Count == 0)
+        {
+            return default;
+        }
+        double offset = pairs.Sum(p => p.Offset), rate = offset / pairs.Sum(p => p.Cpu);
+        double[] change = [.. pairs.Select(p => Math.Abs(p.Offset - rate * p.Cpu))];
+        return new ClockDrift(pairs.Count + 1, offset, change.Sum(), change.Max());
     }
 }
 
@@ -166,12 +170,26 @@ internal sealed class QueueLabel
     /// <summary>Submissions that waited for the other queue.</summary>
     public int Waits;
 
-    /// <summary>The queue had nothing to run until one of these was submitted.</summary>
+    /// <summary>The queue had nothing to run until one of these was submitted, by the end stamp of the list before:
+    /// an estimate, too high by as much as that stamp is early.</summary>
     public double IdleMs;
 
-    /// <summary>A lower bound of <see cref="IdleMs"/> without GPU clocks: from the moment the CPU saw the fence
-    /// of the submission before completed to the submit.</summary>
+    /// <summary>The same from the moment the CPU saw the fence of the submission before completed: a lower bound,
+    /// which needs no timestamp.</summary>
     public double SeenIdleMs;
+
+    /// <summary>For each of these lists whose fence was seen completed before the next submission: from its end stamp
+    /// to that moment. It holds both the CPU's delay in looking and whatever the stamp is early, so the smallest
+    /// ones limit an error every list has.</summary>
+    public readonly List<double> EndToSeenMs = [];
+}
+
+/// <summary>Where the idle share of a window lies against <see cref="QueueTimeline.DecisionShare"/>.</summary>
+internal enum IdleVerdict
+{
+    Undecided,
+    Above,
+    Below,
 }
 
 /// <summary>One queue's window split into busy, idle and unattributed time. The parts add up to the window by
@@ -185,10 +203,13 @@ internal sealed class QueueTimeline
     /// <summary>The shortest gap that tells whether a begin stamp marks the start.</summary>
     public const double EvidenceGapMs = 0.3;
 
+    /// <summary>The idle share the decision on the upload and routing work turns on.</summary>
+    public const double DecisionShare = 0.05;
+
     /// <summary>The label of the time after the window's last submission.</summary>
     public const string WindowEnd = "(window end)";
 
-    public const string MissingEnd = "no-end-stamp", SubmitCall = "submit-call", UnknownWait = "wait-end-unknown";
+    public const string MissingEnd = "no-end-stamp", SubmitCall = "submit-call", BeforeFence = "end-stamp-before-fence", UnknownWait = "wait-end-unknown";
 
     public double WallMs { get; private set; }
 
@@ -220,8 +241,9 @@ internal sealed class QueueTimeline
 
     public ClockDrift Drift { get; private set; }
 
-    /// <summary>Stamps that contradict what the CPU saw (an end before the submit, before the previous end or after
-    /// the fence was seen completed) by more than <see cref="ToleranceMs"/>.</summary>
+    /// <summary>End stamps that contradict what the CPU saw by more than <see cref="ToleranceMs"/>: before the submit,
+    /// before the previous end, after the fence was seen completed, or so early that the queue would have been
+    /// idle when its fence said it was not.</summary>
     public int Violations { get; private set; }
 
     public double ViolationMs { get; private set; }
@@ -240,7 +262,17 @@ internal sealed class QueueTimeline
 
     public double StarvedMs => Labels.Values.Sum(l => l.IdleMs);
 
+    /// <summary>Idle time by the stamps: an estimate, not a bound (<see cref="QueueLabel.IdleMs"/>).</summary>
     public double IdleMs => StarvedMs + WaitMs + SchedulingMs;
+
+    /// <summary>Idle time by the fences alone: a lower bound whatever the stamps are worth.</summary>
+    public double FenceIdleMs => Labels.Values.Sum(l => l.SeenIdleMs);
+
+    /// <summary>All the time not known to be busy; the whole window when the stamps are not trusted.</summary>
+    public double MostIdleMs => Distrust.Count > 0 ? WallMs : IdleMs + BusyOrHeldMs + UnattributedMs;
+
+    public IdleVerdict Verdict => FenceIdleMs >= DecisionShare * WallMs ? IdleVerdict.Above
+        : MostIdleMs < DecisionShare * WallMs ? IdleVerdict.Below : IdleVerdict.Undecided;
 
     public double UnattributedMs => Unattributed.Values.Sum();
 
@@ -281,6 +313,11 @@ internal sealed class QueueTimeline
         for (int i = 0; i < n; i++)
         {
             t.Check(submissions[i], end[i], i > 0 ? end[i - 1] : null, ms);
+            if (i > 0 && end[i - 1] is { } last && submissions[i - 1] is { SeenComplete: > 0 } p &&
+                p.SeenComplete <= submissions[i].Before && p.SeenComplete >= from && p.SeenComplete <= to)
+            {
+                t.LabelOf(p.Label).EndToSeenMs.Add((p.SeenComplete - last) * ms);
+            }
             if (i > 0 && end[i - 1] is { } previous && begin[i] is { } b)
             {
                 double release = Math.Max(submissions[i].Before, wait[i] ?? 0);
@@ -328,7 +365,12 @@ internal sealed class QueueTimeline
                     label.SeenIdleMs += Math.Max(0, s.Before - Math.Max(seen, from)) * ms;
                 }
             }
-            if (!endLost)
+            if (!endLost && i > 0 && !s.Drained)
+            {
+                // The fence said the list before was not done: an end stamp that says so is early.
+                Unknown(BeforeFence, Math.Min(s.Before, end[i] ?? double.MaxValue));
+            }
+            else if (!endLost)
             {
                 double idle = Take(Math.Min(s.Before, end[i] ?? double.MaxValue));
                 if (idle > 0)
@@ -389,6 +431,10 @@ internal sealed class QueueTimeline
                 t.LabelOf(WindowEnd).IdleMs += tail;
             }
         }
+        if (n == 0 || submissions[n - 1] is { SeenComplete: > 0 } final && final.SeenComplete < to)
+        {
+            t.LabelOf(WindowEnd).SeenIdleMs += (to - Math.Max(from, n == 0 ? from : submissions[n - 1].SeenComplete)) * ms;
+        }
         t.WallMs = (to - from) * ms;
         t.Drift = clock.Drift(from, to);
         t.Judge(clock);
@@ -412,6 +458,7 @@ internal sealed class QueueTimeline
         }
         double by = s.Before - e;
         by = Math.Max(by, (previousEnd - e) ?? 0);
+        by = Math.Max(by, s.Drained ? 0 : (s.Before - previousEnd) ?? 0);
         by = Math.Max(by, s.SeenComplete > 0 ? e - s.SeenComplete : 0);
         by *= ms;
         if (by > ToleranceMs)
@@ -432,11 +479,18 @@ internal sealed class QueueTimeline
         {
             Distrust.Add("no clock calibration covers the window");
         }
-        // The floor: reading two clocks "at nearly the same time" is off by some microseconds each time.
-        if (Drift.SumMs > Math.Max(0.2, WallMs / 1e3))
+        // The floors: reading two clocks "at nearly the same time" is off by some microseconds each time.
+        if (Drift.ChangeMs > Math.Max(0.2, WallMs / 1e3))
         {
             Distrust.Add(string.Create(CultureInfo.InvariantCulture,
-                $"the GPU clock drifted {Drift.SumMs:F2} ms against the CPU's (more than 1 ms a second)"));
+                $"the GPU clock's rate changed, by {Drift.ChangeMs:F2} ms in all (more than 1 ms a second)"));
+        }
+        // Interpolation removes a constant offset, but a clock that stops a little in every interval looks the same
+        // and leaves its error inside the intervals. Oscillators are within some 0.01%, so 0.2% passes any of them.
+        if (Math.Abs(Drift.OffsetMs) > Math.Max(0.2, WallMs / 500))
+        {
+            Distrust.Add(string.Create(CultureInfo.InvariantCulture,
+                $"the GPU clock is off its nominal frequency by {Drift.OffsetMs:F2} ms (more than 2 ms a second): misreported, or stopping regularly"));
         }
         if (ViolationMs > 0.01 * WallMs || (Violations >= 3 && Violations * 100 > Submissions))
         {
@@ -467,13 +521,14 @@ internal sealed class QueueTimeline
             {
                 Line("gpu.busy-or-held", BusyOrHeldMs, "submitted, no usable begin stamp: running, or waiting to start");
             }
-            Line("gpu.idle.copy-join", WaitMs, BusyOrHeldMs > 0 ? "at least" : "");
-            Line("gpu.idle.sched", SchedulingMs, BusyOrHeldMs > 0 ? "at least" : "");
+            string partial = BusyOrHeldMs > 0 ? "without the lists that have no usable begin stamp" : "";
+            Line("gpu.idle.copy-join", WaitMs, partial);
+            Line("gpu.idle.sched", SchedulingMs, partial);
         }
         else
         {
             sb.AppendLine($"  NOT TRUSTED, busy and idle times withheld: {string.Join("; ", Distrust)}");
-            sb.AppendLine("  per label, the idle time the fence alone shows (a lower bound; the CPU does not always look):");
+            sb.AppendLine("  per label, the idle time the fences alone show (the CPU does not always look):");
         }
         foreach ((string name, QueueLabel l) in Labels.OrderByDescending(kv => trusted ? kv.Value.IdleMs : kv.Value.SeenIdleMs)
                      .ThenBy(kv => kv.Key, StringComparer.Ordinal))
@@ -482,12 +537,15 @@ internal sealed class QueueTimeline
                 $"{l.Count} submissions, {l.Drained} found the queue drained ({(double)l.Drained / l.Count * 100:F0}%)");
             if (trusted)
             {
-                Line("gpu.idle." + name, l.IdleMs, l.Count == 0 ? "" : counts + string.Create(CultureInfo.InvariantCulture,
-                    $", at least {l.SeenIdleMs:F1} ms by the fence alone"));
+                if (l.IdleMs > 0 || l.Count > 0)
+                {
+                    Line("gpu.idle." + name, l.IdleMs, string.Create(CultureInfo.InvariantCulture,
+                        $"fences alone {l.SeenIdleMs:F1} ms{(counts.Length > 0 ? "; " : "")}{counts}"));
+                }
             }
-            else if (l.Count > 0)
+            else if (l.Count > 0 || l.SeenIdleMs > 0)
             {
-                Line("gpu.idle-at-least." + name, l.SeenIdleMs, counts);
+                Line("gpu.idle-by-fence." + name, l.SeenIdleMs, counts);
             }
         }
         if (trusted)
@@ -496,9 +554,19 @@ internal sealed class QueueTimeline
             {
                 Line("gpu.unattributed." + reason, ms);
             }
-            Line("idle in all, at least", IdleMs);
-            Line("idle in all, at most", IdleMs + BusyOrHeldMs + UnattributedMs);
         }
+        Line("idle in all, at least", FenceIdleMs, "by the fences alone");
+        if (trusted)
+        {
+            Line("idle in all, estimate", IdleMs, "by the end stamps: too high if they are early");
+            Line("idle in all, at most", MostIdleMs);
+        }
+        sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"  against {DecisionShare * 100:F0}% of the window: ") + Verdict switch
+        {
+            IdleVerdict.Above => "idle for more",
+            IdleVerdict.Below => "idle for less",
+            _ => "UNDECIDED, the threshold lies between the bounds",
+        });
         DescribeQuality(sb);
     }
 
@@ -513,7 +581,14 @@ internal sealed class QueueTimeline
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
             $"    begin stamps {stamps}: {Evidence.AtStart} of {Evidence.AtStart + Evidence.Early} after a gap did"));
         sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-            $"    clocks: {Drift.Samples} calibrations, largest disagreement {Drift.MaxMs:F3} ms between two, {Drift.SumMs:F3} ms in all; {Violations} end stamps contradict the CPU's view (worst {WorstViolationMs:F3} ms)"));
+            $"    clocks: {Drift.Samples} calibrations, offset {Drift.OffsetMs:F3} ms, changes of rate {Drift.ChangeMs:F3} ms (largest {Drift.MaxChangeMs:F3} ms); {Violations} end stamps contradict the CPU's view (worst {WorstViolationMs:F3} ms)"));
+        foreach ((string name, QueueLabel l) in Labels.Where(kv => kv.Value.EndToSeenMs.Count > 0)
+                     .OrderByDescending(kv => kv.Value.EndToSeenMs.Sum()).ThenBy(kv => kv.Key, StringComparer.Ordinal))
+        {
+            double[] sorted = [.. l.EndToSeenMs.Order()];
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                $"    end stamp to fence seen, {name}: {sorted.Sum():F1} ms over {sorted.Length} lists, smallest {sorted[0]:F3}, median {sorted[sorted.Length / 2]:F3} ms (the stamps are early by no more than this)"));
+        }
         if (WaitEndsDropped)
         {
             sb.AppendLine("    the copy queue's end stamps contradict this queue's and were not used");
@@ -538,7 +613,7 @@ internal sealed class QueueTimeline
         {
             double busy = BusyMs + BusyOrHeldMs;
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"    copy.busy {(BusyOrHeldMs > 0 ? "at most " : "")}{busy:F1} ms ({busy / Math.Max(WallMs, 1e-9) * 100:F1}%), {(BusyOrHeldMs > 0 ? "at least " : "")}{(busy > 0 ? Bytes / busy / 1e6 : 0):F1} GB/s; held for the compute queue {WaitMs:F1} ms"));
+                $"    copy.busy {(BusyOrHeldMs > 0 ? "at most " : "")}{busy:F1} ms ({busy / Math.Max(WallMs, 1e-9) * 100:F1}%), {(BusyOrHeldMs > 0 ? "no less than " : "")}{(busy > 0 ? Bytes / busy / 1e6 : 0):F1} GB/s; held for the compute queue {WaitMs:F1} ms"));
         }
         DescribeQuality(sb);
     }
