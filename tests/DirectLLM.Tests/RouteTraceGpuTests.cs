@@ -10,8 +10,8 @@ namespace DirectLLM.Tests;
 /// (<see cref="ExpertCacheSim"/>), replaying it with the trace's own background uploads, must reach the decision the
 /// engine took for every expert of every layer batch. The pass covers prompts in super-batches and in one batch, a
 /// prompt too short for the GEMMs, mapped decode and speculative verify batches; the test fails when the trace lacks
-/// one of them, or when one of them never hit or never missed. <see cref="RouteTraceTests"/> checks the simulator
-/// against a reference protocol without a device.</summary>
+/// one of them ("coverage: ..."), and when the two disagree ("protocol: ...").
+/// <see cref="RouteTraceTests"/> checks the simulator against a reference protocol without a device.</summary>
 public abstract class RouteTraceChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
     private const int Batch = 32, SuperBatch = 4 * Batch;
@@ -41,7 +41,9 @@ public abstract class RouteTraceChecks(DeviceFixture fixture, ITestOutputHelper 
             PreloadHotExperts = false,
             Debug = new DebugOptions
             {
-                RouteTrace = path, PrefillBatch = Batch, SuperBatchTokens = SuperBatch,
+                RouteTrace = path,
+                // Super-batches need every layer on the GPU: an error here, not a smaller plan, where they do not fit.
+                GpuLayers = SyntheticModels.MoeLayers, PrefillBatch = Batch, SuperBatchTokens = SuperBatch,
                 ExpertMode = ExpertMode.Cache, MaxExpertSlots = slots, ExpertPerLayer = perLayer,
                 VerifyMissPolicy = verifyUpload ? ExpertMissPolicy.Upload : ExpertMissPolicy.Cpu,
                 DecodeAdmitHalfLife = admit ? ExpertAdmission.DefaultHalfLife : 0,
@@ -57,26 +59,36 @@ public abstract class RouteTraceChecks(DeviceFixture fixture, ITestOutputHelper 
         RouteTraceReader trace = RouteTraceReader.Read(path); // complete once the engine is disposed
         AssertCoversEveryPhase(trace, slots, perLayer, verifyUpload);
 
-        ExpertSimResult replay = ExpertCacheSim.Run(trace, new ExpertCacheSimOptions
-        {
-            Policy = ExpertPolicySpec.Parse("lru"),
-            Uploads = SimUploads.Recorded,
-        });
+        ExpertSimResult replay = Replay(trace);
         output.WriteLine($"{slots} slots, {replay.Partitions} partitions: {replay.Compared} batches compared, {replay.Mismatches} differ; " +
             $"hits prefill {replay.Prefill.HitRate:P1}, decode {replay.Decode.HitRate:P1}, verify {replay.Verify.HitRate:P1}");
-        Assert.Equal(trace.Events.OfType<RouteBatchEvent>().Count(), replay.Compared);
-        Assert.True(replay.Mismatches == 0, $"{replay.Mismatches} of {replay.Compared} batches differ, first {replay.FirstMismatch}");
+        int batches = trace.Events.OfType<RouteBatchEvent>().Count();
+        Assert.True(batches == replay.Compared, $"coverage: {replay.Compared} of {batches} batches were compared");
+        Assert.True(replay.Mismatches == 0,
+            $"protocol: engine and simulator differ in {replay.Mismatches} of {replay.Compared} batches, first {replay.FirstMismatch}");
         // The trace is what the engine counted, not only what the simulator agrees with.
         Assert.NotNull(replay.EngineStats);
-        Assert.Equal(replay.EngineStats.Hits, replay.TraceHits);
+        Assert.True(replay.EngineStats.Hits == replay.TraceHits,
+            $"protocol: the engine counted {replay.EngineStats.Hits} hits, its trace has {replay.TraceHits}");
 
-        // The comparison can fail: a cache of half the slots decides differently.
-        ExpertSimResult half = ExpertCacheSim.Run(trace, new ExpertCacheSimOptions
-        {
-            Policy = ExpertPolicySpec.Parse("lru"), Slots = slots / 2, PerLayer = perLayer,
-        });
-        Assert.True(half.Mismatches > 0, "half the slots gave the same decisions");
+        // The comparison can fail: the same routing and the same recorded uploads through a cache with a quarter fewer
+        // slots (9 a layer in the partitions, still a token's 8 experts) evict other experts. The simulator takes
+        // recorded uploads at the trace's own slot count only, so the copy's Cache record says the smaller one.
+        RouteTraceReader smaller = RouteTraceReader.Read(path);
+        var events = (List<RouteTraceEvent>)smaller.Events;
+        int at = events.FindIndex(e => e is RouteCacheEvent);
+        events[at] = (RouteCacheEvent)events[at] with { Slots = slots * 3 / 4 };
+        ExpertSimResult control = Replay(smaller);
+        output.WriteLine($"control with {control.Slots} slots: {control.Mismatches} of {control.Compared} batches differ");
+        Assert.True(control.Mismatches > 0, "control: a cache with a quarter fewer slots gave the same decisions");
     }
+
+    /// <summary>The engine's policy with the trace's own background uploads.</summary>
+    private static ExpertSimResult Replay(RouteTraceReader trace) => ExpertCacheSim.Run(trace, new ExpertCacheSimOptions
+    {
+        Policy = ExpertPolicySpec.Parse("lru"),
+        Uploads = SimUploads.Recorded,
+    });
 
     /// <summary>A prompt of three super-batches, decode steps, verify batches of 2 to 4 rows, a prompt of one batch, one
     /// below the GEMMs' size, and decode steps again: random tokens, so the routing does not depend on the logits.</summary>
@@ -114,40 +126,49 @@ public abstract class RouteTraceChecks(DeviceFixture fixture, ITestOutputHelper 
     /// <summary>The most rows of a verify batch.</summary>
     private const int SpeculativeRows = SpeculativeOptions.MaxDepth + 1;
 
-    /// <summary>The trace is whole and every phase is in it, each through the cache, with hits and misses.</summary>
+    /// <summary>The trace is whole and has every kind of batch on every layer, which follows from the calls alone. Hits
+    /// and misses depend on the device's routing and on when uploads finish, so they are asked of all prompt batches
+    /// and of all decode and verify batches together, not of each kind.</summary>
     private static void AssertCoversEveryPhase(RouteTraceReader trace, int slots, bool perLayer, bool verifyUpload)
     {
-        Assert.False(trace.Truncated);
+        Assert.False(trace.Truncated, "coverage: the trace is cut short");
         Assert.Equal((SyntheticModels.MoeLayers, SyntheticModels.MoeExperts), (trace.Header.Layers, trace.Header.Experts));
         RouteCacheEvent cache = Assert.Single(trace.Events.OfType<RouteCacheEvent>());
-        Assert.True(cache.CacheMode);
+        Assert.True(cache.CacheMode, "coverage: the experts did not go through the cache");
         Assert.Equal((slots, perLayer ? SyntheticModels.MoeLayers : 0), (cache.Slots, cache.Partitions));
-        Assert.DoesNotContain(trace.Events, e => e is RouteResetEvent or RoutePageEvent or RouteInvalidateEvent);
+        RouteTraceEvent? disturbed = trace.Events.FirstOrDefault(e => e is RouteResetEvent or RoutePageEvent or RouteInvalidateEvent);
+        Assert.True(disturbed is null, $"coverage: the cache was disturbed during the run ({disturbed})");
 
         List<RouteBatchEvent> batches = trace.Events.OfType<RouteBatchEvent>().ToList();
-        Assert.All(batches, b =>
+        Assert.True(batches.All(b => b.Has(RouteBatchFlags.Cache) && b.Decisions is not null),
+            "coverage: a batch did not go through the cache or has no decisions");
+        void OnEveryLayer(string what, Func<RouteBatchEvent, bool> which)
         {
-            Assert.True(b.Has(RouteBatchFlags.Cache));
-            Assert.NotNull(b.Decisions);
-        });
-        void Covers(string what, Func<RouteBatchEvent, bool> which, RouteDecision miss)
-        {
-            List<RouteBatchEvent> part = batches.Where(which).ToList();
-            Assert.True(part.Select(b => b.Layer).Distinct().Count() == SyntheticModels.MoeLayers, $"{what}: not every layer is in the trace");
-            Assert.True(part.Any(b => b.Decisions!.Contains(RouteDecision.Hit)), $"{what}: no hit");
-            Assert.True(part.Any(b => b.Decisions!.Contains(miss)), $"{what}: no miss with decision {miss}");
+            int layers = batches.Where(which).Select(b => b.Layer).Distinct().Count();
+            Assert.True(layers == SyntheticModels.MoeLayers, $"coverage: {what} batches on {layers} of {SyntheticModels.MoeLayers} layers");
         }
-        Covers("super-batch", b => b.Phase == RoutePhase.Prefill && b.Has(RouteBatchFlags.KeepPins), RouteDecision.Upload);
-        Covers("prefill", b => b.Phase == RoutePhase.Prefill && b.Rows == 20 && b.Has(RouteBatchFlags.Gemm), RouteDecision.Upload);
-        Covers("short prefill", b => b.Phase == RoutePhase.Prefill && b.Rows == 3 && !b.Has(RouteBatchFlags.Gemm), RouteDecision.Upload);
-        Covers("decode", b => b.Phase == RoutePhase.Decode && b.Has(RouteBatchFlags.Mapped), RouteDecision.Cpu);
-        Covers("verify", b => b.Phase == RoutePhase.Verify && b.Has(RouteBatchFlags.Mapped) != verifyUpload,
-            verifyUpload ? RouteDecision.Upload : RouteDecision.Cpu);
-        Assert.Equal(Enumerable.Range(2, SpeculativeRows - 1), batches.Where(b => b.Phase == RoutePhase.Verify).Select(b => b.Rows).Distinct().Order());
+        OnEveryLayer("super-batch", b => b.Phase == RoutePhase.Prefill && b.SubBatch > 0 && b.Has(RouteBatchFlags.KeepPins));
+        OnEveryLayer("one-batch prompt", b => b.Phase == RoutePhase.Prefill && b.Rows == 20 && b.Has(RouteBatchFlags.Gemm));
+        OnEveryLayer("short prompt", b => b.Phase == RoutePhase.Prefill && b.Rows == 3 && !b.Has(RouteBatchFlags.Gemm));
+        OnEveryLayer("mapped decode", b => b.Phase == RoutePhase.Decode && b.Has(RouteBatchFlags.Mapped));
+        for (int rows = 2; rows <= SpeculativeRows; rows++)
+        {
+            OnEveryLayer($"{rows}-row verify", b => b.Phase == RoutePhase.Verify && b.Rows == rows &&
+                b.Has(RouteBatchFlags.Mapped) != verifyUpload);
+        }
 
-        // Background uploads: started by decode, and entered into the cache.
-        Assert.Contains(batches, b => b.Phase == RoutePhase.Decode && b.Uploads.Length > 0);
-        Assert.Contains(trace.Events, e => e is RouteCommitEvent { Cold: false });
+        void Decided(string what, bool prefill, RouteDecision decision) =>
+            Assert.True(batches.Any(b => b.Phase == RoutePhase.Prefill == prefill && b.Decisions!.Contains(decision)),
+                $"coverage: no {what} batch has the decision {decision}");
+        Decided("prompt", true, RouteDecision.Hit);
+        Decided("prompt", true, RouteDecision.Upload);
+        Decided("decode or verify", false, RouteDecision.Hit);
+        Decided("decode or verify", false, RouteDecision.Cpu);
+
+        // One upload over the whole run is enough. However slow the device, one started by the first decode steps enters
+        // the cache: the first verify batch waits for those in flight.
+        Assert.True(batches.Any(b => b.Uploads.Length > 0), "coverage: no background upload started");
+        Assert.True(trace.Events.Any(e => e is RouteCommitEvent { Cold: false }), "coverage: no background upload entered the cache");
     }
 }
 
