@@ -15,7 +15,7 @@ internal enum Int8GemmTilePath
     Split16LongStages,
 
     /// <summary>Split-K up to 8 groups per compute unit: fewer partial sums to write and reduce. Sums the parts in
-    /// another order, so the last bits differ.</summary>
+    /// another order, so the logits differ (docs/decisions.md has the accuracy).</summary>
     Split8,
 }
 

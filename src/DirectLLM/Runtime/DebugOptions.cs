@@ -148,8 +148,8 @@ internal sealed record DebugOptions
     /// <see cref="Selection.KernelChoices.Resolve"/>.</summary>
     public IReadOnlyList<Selection.KernelForce> Kernels { get; init; } = [];
 
-    /// <summary>Every selector not forced by <see cref="Kernels"/> takes its default, the choice made before
-    /// selection existed (debug key <c>kernel=default</c>, for A/B runs and bug reports).</summary>
+    /// <summary>Every selector not forced by <see cref="Kernels"/> takes its default, the built-in choice
+    /// without measurements or adapter rows (debug key <c>kernel=default</c>, for A/B runs and bug reports).</summary>
     public bool KernelDefaults { get; init; }
 
     /// <summary>What the first-use calibration of a host's load measures (debug key <c>calibration</c>).</summary>

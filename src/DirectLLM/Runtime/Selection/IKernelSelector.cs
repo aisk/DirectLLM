@@ -118,7 +118,7 @@ internal sealed class CalibrationContext(GpuDevice? device, CancellationToken ca
 }
 
 /// <summary>A named hardware-dependent decision between kernel candidates or paths (docs/design.md, "Kernel paths"): a
-/// default candidate (the choice made before selection existed), other candidates, a feature gate per candidate, a
+/// default candidate (the built-in choice), other candidates, a feature gate per candidate, a
 /// known-answer check against a CPU reference, and a timed workload. The calibration checks and times the candidates
 /// a device runs and stores the winner; <see cref="KernelChoices.Resolve"/> turns that into the choice a load uses.
 ///
@@ -179,8 +179,8 @@ internal interface IKernelSelector
     /// choice on hardware that can still run it (a test forcing it on WARP).</summary>
     string? ForceGate(DeviceCaps caps, string candidate) => Gate(caps, candidate);
 
-    /// <summary>The choice the engine made before this selector existed (<c>kernel=default</c>), always runnable on
-    /// <paramref name="caps"/>.</summary>
+    /// <summary>The built-in choice, without measurements or adapter rows (<c>kernel=default</c>): the best one known in
+    /// general, not an older one kept for its output. Always runnable on <paramref name="caps"/>.</summary>
     string Default(DeviceCaps caps);
 
     /// <summary>The candidate used on this hardware class until a measurement says otherwise, runnable on

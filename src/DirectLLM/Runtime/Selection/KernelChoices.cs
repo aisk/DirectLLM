@@ -9,7 +9,7 @@ internal enum ChoiceSource
     /// <summary>The debug key <c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>.</summary>
     Forced,
 
-    /// <summary>The debug key <c>kernel=default</c>: the choice made before selection existed.</summary>
+    /// <summary>The debug key <c>kernel=default</c>: the built-in choice.</summary>
     Defaults,
 
     /// <summary>The device runs one candidate (the others are gated, rejected or blacklisted).</summary>

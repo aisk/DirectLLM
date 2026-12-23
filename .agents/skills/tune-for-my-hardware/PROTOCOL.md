@@ -51,7 +51,7 @@ Some hardware-dependent choices are not a key's value but a **kernel path**: a *
 **How a load resolves a selector**, the first that applies:
 
 1. `kernel=<selector>:<candidate>`: forced. A candidate the device cannot run is an error naming the missing feature.
-2. `kernel=default`: the choice made before measured selection existed (the RX 6800's), for every selector not forced.
+2. `kernel=default`: the built-in choice, without measurements or adapter rows, for every selector not forced.
 3. The calibration's measured choice for this adapter and driver, kept in `gpu-<hash>.json` in the calibration folder while the selector's kernels and candidates are unchanged.
 4. The adapter's row in `AdapterDefaults.Rows` (`Kernels`), from an earlier hardware report.
 5. The hardware class's prior.

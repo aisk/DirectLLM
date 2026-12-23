@@ -54,7 +54,7 @@ internal sealed class WaveReductionSelector : IKernelSelector
 
     public string? Gate(DeviceCaps caps, string candidate) => WaveReductions.Unsupported(caps, ToReduction(candidate));
 
-    /// <summary>The round-0 rule (<see cref="WaveReductions.Prior"/>): what the kernels used before this selector.</summary>
+    /// <summary>The class's rule (<see cref="WaveReductions.Prior"/>).</summary>
     public string Default(DeviceCaps caps) => ToCandidate(WaveReductions.Prior(caps));
 
     /// <summary>The default: tree on Intel already, where llama.cpp turned subgroup-size pinning off in its scalar

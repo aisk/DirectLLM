@@ -14,7 +14,8 @@ namespace DirectLLM.Runtime.Selection;
 /// per group. Timed on AMD, NVIDIA and Intel Xe.</item>
 /// <item><c>split8</c>: half the partial sums to write and reduce. A core that holds fewer groups of 256 threads at once
 /// than RDNA2's is busy with 8 of them, and a GPU with little memory bandwidth per core pays more for the
-/// partials. Timed on NVIDIA and Intel Xe; no device has it as the prior, because it changes the last bits.</item>
+/// partials. Timed on NVIDIA and Intel Xe; no device has it as the prior: on the RX 6800
+/// it gains on one dense model and loses on another.</item>
 /// </list>
 /// Any device with shader model 6.4 can force them. The id does not start with <c>gemm-</c>:
 /// <c>kernel=gemm-*:fp32</c> addresses the selectors that have an fp32 candidate. No effect on a weight class that runs
@@ -85,7 +86,7 @@ internal sealed class Int8GemmTilesSelector : IKernelSelector
             (Split16, _) or (_, GpuClass.Nvidia or GpuClass.IntelXe) => null,
             (Split16Long, GpuClass.AmdRdna or GpuClass.AmdGcn) => null,
             (Split8, GpuClass.AmdRdna or GpuClass.AmdGcn) =>
-                "not timed on AMD: it changes the last bits, for -0.2% to +2.5% of the prefill on the RX 6800",
+                "not timed on AMD: -0.2% to +2.5% of the prefill on the RX 6800, its accuracy checked on one model only",
             _ => $"not timed on {caps.Class}: never measured there",
         };
 

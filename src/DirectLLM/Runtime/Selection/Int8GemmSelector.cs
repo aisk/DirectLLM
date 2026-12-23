@@ -88,7 +88,7 @@ internal sealed class Int8GemmSelector : IKernelSelector
             ? $"int8 dot products (dot4add_i8packed) need shader model 6.4; the device runs {DeviceCaps.ShaderModelText(caps.ShaderModel)}"
             : null;
 
-    /// <summary>What the engine did before the selector: int8 wherever shader model 6.4 compiles.</summary>
+    /// <summary>int8 wherever shader model 6.4 compiles.</summary>
     public string Default(DeviceCaps caps) => Gate(caps, Int8) is null ? Int8 : Fp32;
 
     /// <summary>The default on every class: the RX 6800 runs int8 at 14-22 TOPS against 10-12 TFLOPS fp32, and llama.cpp

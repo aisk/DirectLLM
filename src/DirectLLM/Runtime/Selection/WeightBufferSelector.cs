@@ -73,7 +73,7 @@ internal sealed unsafe class WeightBufferSelector : IKernelSelector
 
     public string Default(DeviceCaps caps) => Staging;
 
-    /// <summary>Staging everywhere until measured: what the engine did before, and a custom heap's GPU read speed is a
+    /// <summary>Staging everywhere until measured: a custom heap's GPU read speed is a
     /// driver's choice.</summary>
     public string Prior(DeviceCaps caps) => Staging;
 
