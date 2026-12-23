@@ -251,7 +251,8 @@ internal static partial class ModelBuilder
             DebugOptions po = options.Debug;
             // DirectML attention only where the plan reserved it.
             KernelPaths paths = placement.WithAttention(kernels.ToPaths(device, po, placement.CostModel));
-            _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog, paths: paths)
+            _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog, paths: paths,
+                gpuExperts: placement.ExpertsOnGpu)
             {
                 Attention = po.Attention,
                 // Fewer layers per submission where one would read too long (a slow GPU): SubmissionLimits.

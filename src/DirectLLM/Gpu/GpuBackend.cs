@@ -221,8 +221,10 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
     /// backend adds its own (<see cref="CoreScratch"/>).</param>
     /// <param name="paths">The load's kernel paths (<see cref="GpuKernels.Paths"/>; they also say where the weights go,
     /// <see cref="WeightKind"/>); null: <see cref="KernelPaths.Defaults"/> for the device.</param>
+    /// <param name="gpuExperts">Whether routed experts run on the GPU in prefill
+    /// (<see cref="Runtime.PlacementPlan.ExpertsOnGpu"/>): <see cref="CoreScratch"/> then holds their activations.</param>
     public GpuBackend(GpuDevice device, ModelConfig config, int maxBatch, IEnumerable<ScratchBuffer> scratch,
-        IDisposable? hog = null, bool ownsDevice = true, KernelPaths? paths = null)
+        IDisposable? hog = null, bool ownsDevice = true, KernelPaths? paths = null, bool gpuExperts = true)
     {
         Device = device;
         Config = config;
@@ -247,7 +249,7 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
         Weights = new GpuArena(device, "weights", kind: WeightKind);
         try
         {
-            Scratch = new GpuScratchPool(device, CoreScratch(config).Concat(scratch), MaxBatch);
+            Scratch = new GpuScratchPool(device, CoreScratch(config, gpuExperts).Concat(scratch), MaxBatch);
             _trunkHidden = _hidden = Scratch[ScratchNames.Hidden];
             Norm = Scratch[ScratchNames.Norm];
             GpuBuffer? Find(string name) => Scratch.Contains(name) ? Scratch[name] : null;
@@ -283,25 +285,28 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
     }
 
     /// <summary>The scratch of the backend itself: the hidden state (<see cref="ModelConfig.HiddenWidth"/> per token),
-    /// the normalized input every wrapper hands its body, and the attention partials / GEMM split-K scratch.</summary>
-    public static IEnumerable<ScratchBuffer> CoreScratch(ModelConfig c) =>
+    /// the normalized input every wrapper hands its body, and the attention partials / GEMM split-K scratch.
+    /// <paramref name="gpuExperts"/>: see <see cref="GemmInputWidth"/>.</summary>
+    public static IEnumerable<ScratchBuffer> CoreScratch(ModelConfig c, bool gpuExperts = true) =>
     [
         ScratchBuffer.PerToken(ScratchNames.Hidden, c.HiddenWidth),
         ScratchBuffer.PerToken(ScratchNames.Norm, c.EmbeddingLength),
         ScratchBuffer.OfBatch(ScratchNames.Partials,
             b => GpuKernels.AttentionPartialBytes(AttentionSlotsFor(b, c), c.HeadDim)),
-        ScratchBuffer.OfBatch(ScratchNames.GemmQ8, b => GpuKernels.QuantizedActivationBytes(b, GemmInputWidth(c))),
+        ScratchBuffer.OfBatch(ScratchNames.GemmQ8,
+            b => GpuKernels.QuantizedActivationBytes(b, GemmInputWidth(c, gpuExperts))),
     ];
 
     /// <summary>Widest GEMM input per token of the model's GPU parts (the int8 GEMMs' quantized activations): the
-    /// hidden state, the FFN, attention and DeltaNet outputs, the routed experts' down projections over all top-k
-    /// pairs of a token, the MTP layer's concatenated input. A GEMM over a wider input runs the fp32 GEMM.</summary>
-    public static int GemmInputWidth(ModelConfig c) => new[]
+    /// hidden state, the FFN, attention and DeltaNet outputs, the MTP layer's concatenated input and, with
+    /// <paramref name="gpuExperts"/> (experts=on CPU without prefill slots or a GPU MTP layer runs no expert GEMM), the
+    /// routed experts' quantized input beside the activations of all top-k pairs of a token (GpuMoeBody). A GEMM over a
+    /// wider input runs the fp32 GEMM.</summary>
+    public static int GemmInputWidth(ModelConfig c, bool gpuExperts = true) => new[]
     {
-        c.HiddenWidth, 2 * c.EmbeddingLength, c.FeedForwardLength, c.QDim, c.ExpertUsedCount * c.ExpertFeedForwardLength,
-        c.SharedExpertFeedForwardLength, c.Linear?.ValueDim ?? 0, c.Qwen4?.PleEmbedDim ?? 0,
-        // The routed experts keep the quantized input beside the activations of all pairs (GpuMoeBody).
-        c.ExpertUsedCount > 0 ? c.EmbeddingLength + c.ExpertUsedCount * c.ExpertFeedForwardLength : 0,
+        c.HiddenWidth, 2 * c.EmbeddingLength, c.FeedForwardLength, c.QDim, c.SharedExpertFeedForwardLength,
+        c.Linear?.ValueDim ?? 0, c.Qwen4?.PleEmbedDim ?? 0,
+        gpuExperts && c.ExpertUsedCount > 0 ? c.EmbeddingLength + c.ExpertUsedCount * c.ExpertFeedForwardLength : 0,
     }.Max();
 
     /// <summary>(token, head, chunk) slots of the attention partial buffer for a batch of <paramref name="maxBatch"/>.</summary>

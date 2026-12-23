@@ -49,7 +49,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 1G arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #533307E894579504
 1G source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #533307E894579504
 1G prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #533307E894579504
-1G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #158989AAAE17055C
+1G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #BE551D5AD5E728FD
 1G decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #533307E894579504
 1G speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #0CB2F0E905E00482
 1G speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #C773F5A54FE52A15
@@ -80,7 +80,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 2G arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #F6AF63F4634671D0
 2G source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #F6AF63F4634671D0
 2G prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #F6AF63F4634671D0
-2G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #B5418BE9469B05FB
+2G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #B0D127EE56B61441
 2G decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #F6AF63F4634671D0
 2G speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #86A5AA01F13182FD
 2G speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #4C10209F2F9E51F4
@@ -111,7 +111,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 4G arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #5791CE57D6D92E0A
 4G source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #5791CE57D6D92E0A
 4G prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #5791CE57D6D92E0A
-4G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #7A46408F49A8627A
+4G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #577755AFFCE9E0A8
 4G decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #5791CE57D6D92E0A
 4G speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #CB67607EA3E0093A
 4G speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #E810B4A0AC8A4F39
@@ -142,7 +142,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 6G arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #B4A96FFE4719969C
 6G source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #B4A96FFE4719969C
 6G prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #B4A96FFE4719969C
-6G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #12971D84ED99AA93
+6G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #B5F111E46816FDB7
 6G decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #B4A96FFE4719969C
 6G speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #944DD480B09D6660
 6G speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #118C6AC6897EE94B
@@ -173,7 +173,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 10G arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #013C96C6DB1FF8A8
 10G source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #013C96C6DB1FF8A8
 10G prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #013C96C6DB1FF8A8
-10G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #65ED986F4C68A318
+10G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #DFCC2DE08A4AFB65
 10G decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #013C96C6DB1FF8A8
 10G speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #D3541EDF0C3138EB
 10G speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #4E8FFFB1A5761D94
@@ -204,7 +204,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 14G arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #EC0CAB38E7ABC8F8
 14G source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #EC0CAB38E7ABC8F8
 14G prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #EC0CAB38E7ABC8F8
-14G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #A4BEEBA3BBB4F589
+14G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #D615D079961A903C
 14G decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #EC0CAB38E7ABC8F8
 14G speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #A959B266FC3FB558
 14G speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #C13C0C77216235E9
@@ -235,7 +235,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 24G arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #80A6414ABC9EA3FA
 24G source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #80A6414ABC9EA3FA
 24G prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #80A6414ABC9EA3FA
-24G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #97E2A4764B918E98
+24G experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #C59D2675E05C94A5
 24G decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #80A6414ABC9EA3FA
 24G speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #742290B12D71C873
 24G speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #7C2B4512761BFA28
@@ -266,7 +266,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 8G-ram8 arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #0EDF67B85C3C9011
 8G-ram8 source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #0EDF67B85C3C9011
 8G-ram8 prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #0EDF67B85C3C9011
-8G-ram8 experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #A46FBA6B8F0D4B86
+8G-ram8 experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #910BF4408E76D3F7
 8G-ram8 decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #0EDF67B85C3C9011
 8G-ram8 speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #801B115A277B08AE
 8G-ram8 speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #416D3C38A32C1D03
@@ -297,7 +297,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 14G-ramlimit6 arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #DDEE716C68F4DE9F
 14G-ramlimit6 source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #DDEE716C68F4DE9F
 14G-ramlimit6 prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #DDEE716C68F4DE9F
-14G-ramlimit6 experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #0FDFFEA8FC4B2367
+14G-ramlimit6 experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #67EFAE4A0046AC40
 14G-ramlimit6 decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #DDEE716C68F4DE9F
 14G-ramlimit6 speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #50461788675A824B
 14G-ramlimit6 speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #C2C20F798A881246
@@ -328,7 +328,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 6G-uma arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #7069C0A8F122C99A
 6G-uma source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #7069C0A8F122C99A
 6G-uma prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #7069C0A8F122C99A
-6G-uma experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #C3BA746CB558011B
+6G-uma experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #E6658AEEEA66FDDF
 6G-uma decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #7069C0A8F122C99A
 6G-uma speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #A9473CE0E19E5E26
 6G-uma speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #F9A6FC7B9D1941D8
@@ -359,7 +359,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 14G-dml-unprobed arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #D2E2FBAACB1B0B4C
 14G-dml-unprobed source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #D2E2FBAACB1B0B4C
 14G-dml-unprobed prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #D2E2FBAACB1B0B4C
-14G-dml-unprobed experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #E0066F80F420A037
+14G-dml-unprobed experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #62690D8E3BD7D45E
 14G-dml-unprobed decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #D2E2FBAACB1B0B4C
 14G-dml-unprobed speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #391B71C52A974670
 14G-dml-unprobed speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #2F2C03C8758ECF12
@@ -390,7 +390,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 14G-dml-wins arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #6468652B58917C94
 14G-dml-wins source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #6468652B58917C94
 14G-dml-wins prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #6468652B58917C94
-14G-dml-wins experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #8F89AFB60AA69F1D
+14G-dml-wins experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #55F7D50956B53A4A
 14G-dml-wins decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #6468652B58917C94
 14G-dml-wins speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #07DA982CE81F9BF7
 14G-dml-wins speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #1C94A683E7D5163A
@@ -421,7 +421,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 4G-default-cost arena-2g: 8/8 head=True experts=resident est=1890.0163418372981 #EE0C4E75CCDF604C
 4G-default-cost source-mmap: 8/8 head=True experts=resident est=1890.0163418372981 #EE0C4E75CCDF604C
 4G-default-cost prefill-miss-cpu: 8/8 head=True experts=resident est=1890.0163418372981 #EE0C4E75CCDF604C
-4G-default-cost experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=322.8531153370062 #542ED203C31C1AB9
+4G-default-cost experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=322.8531153370062 #E8713CEEEA4D736B
 4G-default-cost decode-miss-upload: 8/8 head=True experts=resident est=1890.0163418372981 #EE0C4E75CCDF604C
 4G-default-cost speculate-auto: 8/8 head=True experts=resident est=1890.0163418372981 #EC700552378131CF
 4G-default-cost speculate-on-mtp: 8/8 head=True experts=resident est=1890.0163418372981 #D77FB969C676151E
@@ -452,7 +452,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU est=283.43915061623
 10G-sata arena-2g: 8/8 head=True experts=resident est=1073.1985427055536 #F5A8577C7C15FAEF
 10G-sata source-mmap: 8/8 head=True experts=resident est=1073.1985427055536 #F5A8577C7C15FAEF
 10G-sata prefill-miss-cpu: 8/8 head=True experts=resident est=1073.1985427055536 #F5A8577C7C15FAEF
-10G-sata experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #3225406C6DCD7E92
+10G-sata experts-cpu-miss-cpu: 8/8 head=True experts=on CPU est=414.0621001872591 #B05FE413B6AC3F6F
 10G-sata decode-miss-upload: 8/8 head=True experts=resident est=1073.1985427055536 #F5A8577C7C15FAEF
 10G-sata speculate-auto: 8/8 head=True experts=resident est=1073.1985427055536 #933972FE08D5E961
 10G-sata speculate-on-mtp: 8/8 head=True experts=resident est=1073.1985427055536 #09F573F3FC54A512

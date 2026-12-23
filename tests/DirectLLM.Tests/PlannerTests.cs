@@ -192,6 +192,47 @@ public class PlannerTests
         Assert.Equal(0UL, none.ExpertVramBytes);
     }
 
+    /// <summary>The quantized activations of the expert GEMMs are reserved only where such a GEMM runs: not with every
+    /// expert on the CPU, which leaves their VRAM to the layers, but with prefill-only slots, a cache or resident experts.</summary>
+    [Fact]
+    public void ScratchHoldsExpertActivationsOnlyWhereExpertsRunOnTheGpu()
+    {
+        ModelInventory inv = Moe30B();
+        ulong Scratch(bool gpuExperts) => PlacementSolver.ScratchBytes(inv.Config, Ctx4K.MaxBatch, Ctx4K.ContextSize, gpuExperts);
+        Assert.Equal(GpuKernels.QuantizedActivationBytes(Ctx4K.MaxBatch, GpuBackend.GemmInputWidth(inv.Config)) -
+            GpuKernels.QuantizedActivationBytes(Ctx4K.MaxBatch, GpuBackend.GemmInputWidth(inv.Config, gpuExperts: false)),
+            Scratch(true) - Scratch(false));
+        Assert.True(Scratch(true) > Scratch(false));
+        PlanOptions Off(int? layers) => Ctx4K with
+        {
+            Debug = new DebugOptions
+            {
+                ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = ExpertMissPolicy.Cpu, GpuLayers = layers, SuperBatchTokens = 0,
+            },
+        };
+        PlanOptions noSuperBatch = Ctx4K with { Debug = Ctx4K.Debug with { SuperBatchTokens = 0 } };
+        foreach ((double vram, PlanOptions o, bool gpuExperts) in new[]
+        {
+            (1.0, noSuperBatch, false), (4.0, Off(null), false), (16.0, noSuperBatch, true), (48.0, noSuperBatch, true),
+            (4.0, noSuperBatch with { Debug = noSuperBatch.Debug with { ExpertMode = ExpertMode.Cpu } }, true),
+        })
+        {
+            PlacementPlan p = PlacementSolver.Solve(inv, Machine(vram, 32, Measured), o);
+            Assert.True(p.GpuLayers > 0);
+            Assert.Equal(gpuExperts, p.ExpertsOnGpu);
+            Assert.Equal(Scratch(gpuExperts), p.ScratchBytes);
+            Assert.True(p.TotalBytes <= p.AvailableBytes);
+        }
+        // A forced layer count that fits only without the expert scratch.
+        PlacementPlan all = PlacementSolver.Solve(inv, Machine(4, 32, Measured), Off(48));
+        HardwareInfo tight = Machine(4, 32, Measured) with { VramLimit = all.TotalBytes };
+        Assert.Equal(all.TotalBytes, tight.UsableVram);
+        Assert.Equal(48, PlacementSolver.Solve(inv, tight, Off(48)).GpuLayers);
+        Assert.Equal(48, PlacementSolver.Solve(inv, tight, Off(null)).GpuLayers);
+        Assert.Throws<OutOfVideoMemoryException>(() => PlacementSolver.Solve(inv,
+            tight with { VramLimit = all.TotalBytes - 4096 }, Off(48)));
+    }
+
     [Fact]
     public void SolverPicksResidentCacheOrCpuExperts()
     {

@@ -9,10 +9,42 @@ internal static partial class PlacementSolver
     /// <summary>The plan for <paramref name="inv"/> on <paramref name="hw"/>: each step below decides one part of it
     /// on a shared <see cref="PlanDraft"/>, in the order the parts claim VRAM. Weights come first (layers and the
     /// prefill stream), then the experts of the GPU layers, the MTP draft head, the vision encoder and DirectML
-    /// attention, which only take what the earlier parts leave.</summary>
+    /// attention, which only take what the earlier parts leave. The scratch depends on where the experts end up, which
+    /// is decided last: a MoE plan is drafted with the expert GEMMs' scratch, and when no expert runs on the GPU
+    /// (<see cref="GpuExperts"/>) again without it, which may fit another layer.</summary>
     internal static PlacementPlan Solve(ModelInventory inv, HardwareInfo hw, PlanOptions o)
     {
-        var d = new PlanDraft(inv, hw, o);
+        PlanDraft d;
+        try
+        {
+            d = Draft(inv, hw, o, gpuExperts: true);
+        }
+        catch (OutOfVideoMemoryException) when (inv.Config.IsMoe && o.Debug.ExpertMode is null or ExpertMode.Cpu)
+        {
+            // A forced layer count may fit without the expert scratch.
+            d = Draft(inv, hw, o, gpuExperts: false);
+            if (GpuExperts(d))
+            {
+                throw;
+            }
+            return BuildPlan(d);
+        }
+        if (inv.Config.IsMoe && hw.GpuAvailable && !GpuExperts(d))
+        {
+            // The scratch given back may just make room for slots, which need it: then the first draft stands.
+            PlanDraft without = Draft(inv, hw, o, gpuExperts: false);
+            d = GpuExperts(without) ? d : without;
+        }
+        return BuildPlan(d);
+    }
+
+    /// <summary><see cref="PlacementPlan.ExpertsOnGpu"/> of a finished draft.</summary>
+    private static bool GpuExperts(PlanDraft d) =>
+        d.C.IsMoe && d.Count > 0 && (d.Mode != ExpertMode.Cpu || d.PrefillSlots > 0 || d.MtpBytes > 0);
+
+    private static PlanDraft Draft(ModelInventory inv, HardwareInfo hw, PlanOptions o, bool gpuExperts)
+    {
+        var d = new PlanDraft(inv, hw, o, gpuExperts);
         ReserveStream(d);
         FitLayers(d);
         SizeStream(d);
@@ -21,12 +53,12 @@ internal static partial class PlacementSolver
         PlanVision(d);
         ReserveDml(d);
         ChooseExpertMode(d);
-        return BuildPlan(d);
+        return d;
     }
 
     /// <summary>The solver's state between the steps of <see cref="Solve"/>: the inputs, what each step decided, and
     /// the VRAM a set of layers needs next to what is reserved so far.</summary>
-    private sealed class PlanDraft(ModelInventory inv, HardwareInfo hw, PlanOptions o)
+    private sealed class PlanDraft(ModelInventory inv, HardwareInfo hw, PlanOptions o, bool gpuExperts)
     {
         public ModelInventory Inv { get; } = inv;
         public HardwareInfo Hw { get; } = hw;
@@ -34,7 +66,7 @@ internal static partial class PlacementSolver
         public ModelConfig C => Inv.Config;
         public int Layers => C.LayerCount;
         public int MaxBatch { get; } = Math.Max(1, o.MaxBatch);
-        public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize);
+        public ulong Scratch { get; } = ScratchBytes(inv.Config, Math.Max(1, o.MaxBatch), o.ContextSize, gpuExperts);
         /// <summary>The hidden states of a forced super-batch (super-batch=N, <see cref="SuperBatchBytes"/>): only a
         /// plan with every layer on the GPU runs super-batches. Auto takes them from the expert cache
         /// (<see cref="ExpertChoice.SuperBatchBytes"/>). Route-ahead's input counts unless the experts are asked to be

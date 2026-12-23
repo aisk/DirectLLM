@@ -211,6 +211,11 @@ internal sealed record PlacementPlan
     /// <summary>Whether the MTP draft head runs on the GPU.</summary>
     public bool MtpOnGpu => MtpBytes > 0;
 
+    /// <summary>Whether routed experts run on the GPU in prefill: resident or cached ones, the prefill-only slots of
+    /// experts on the CPU, or the MTP layer's (always resident).</summary>
+    public bool ExpertsOnGpu =>
+        IsMoe && GpuLayers > 0 && (ExpertMode != ExpertMode.Cpu || PrefillExpertSlots > 0 || MtpOnGpu);
+
     /// <summary>Why a wanted MTP draft head stays on the CPU (null: on the GPU, or not wanted).</summary>
     public string? MtpNote { get; init; }
 

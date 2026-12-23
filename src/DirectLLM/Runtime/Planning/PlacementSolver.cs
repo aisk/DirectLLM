@@ -27,9 +27,9 @@ internal static partial class PlacementSolver
     /// <summary>The GPU scratch of a build for batches of <paramref name="maxBatch"/> and sessions of
     /// <paramref name="contextSize"/>: the union of what the architecture's GPU parts declare
     /// (<see cref="IModelArchitecture.GpuScratch"/>, the list <see cref="GpuBackend"/> allocates from) plus
-    /// <see cref="MiscVramBytes"/>.</summary>
-    public static ulong ScratchBytes(ModelConfig c, int maxBatch, int contextSize) =>
-        ScratchBuffer.TotalBytes(GpuBackend.CoreScratch(c).Concat(ModelArchitectures.Of(c).GpuScratch(c)), maxBatch,
+    /// <see cref="MiscVramBytes"/>. <paramref name="gpuExperts"/>: <see cref="PlacementPlan.ExpertsOnGpu"/>.</summary>
+    public static ulong ScratchBytes(ModelConfig c, int maxBatch, int contextSize, bool gpuExperts = true) =>
+        ScratchBuffer.TotalBytes(GpuBackend.CoreScratch(c, gpuExperts).Concat(ModelArchitectures.Of(c).GpuScratch(c)), maxBatch,
             contextSize) + MiscVramBytes;
 
     /// <summary>A super-batch of <paramref name="tokens"/> rounded down to whole batches; 0 when that is fewer than two
