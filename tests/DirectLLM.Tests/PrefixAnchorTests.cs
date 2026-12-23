@@ -65,10 +65,11 @@ public class PrefixAnchorTests(ITestOutputHelper output)
         });
     }
 
-    /// <summary>Thresholds that fit test prompts of a few thousand tokens.</summary>
+    /// <summary>Replaces the engine's store with one whose thresholds fit test prompts of a few thousand tokens, and
+    /// which keeps no RAM reserve (another program's use of it would refuse the parks).</summary>
     internal static void SmallThresholds(Engine engine) =>
         engine.PrefixStore = new PrefixStore(2L << 30,
-            new PrefixCacheOptions { MinParkTokens = 16, MinRestoreGain = 64, ContinuationSlack = 8 })
+            new PrefixCacheOptions { MinParkTokens = 16, MinRestoreGain = 64, ContinuationSlack = 8, CommitReserve = 0 })
         {
             Chain = engine.PrefixStore!.Chain,
             Identity = engine.PrefixStore.Identity,

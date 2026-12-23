@@ -12,12 +12,13 @@ namespace DirectLLM.Tests;
 /// (Qwen3, KV only).</summary>
 internal static class PrefixCacheScenarios
 {
-    /// <summary>Replaces the engine's store with one whose thresholds fit short test prompts, until disposed.</summary>
+    /// <summary>Replaces the engine's store with one whose thresholds fit short test prompts, and which keeps no
+    /// RAM reserve (another program's use of it would refuse the parks), until disposed.</summary>
     public static IDisposable SmallStore(Engine engine, int maxEntries = 16)
     {
         PrefixStore? before = engine.PrefixStore;
         engine.PrefixStore = new PrefixStore(1L << 30,
-            new PrefixCacheOptions { MinParkTokens = 16, MinRestoreGain = 8, ContinuationSlack = 8, MaxEntries = maxEntries });
+            new PrefixCacheOptions { MinParkTokens = 16, MinRestoreGain = 8, ContinuationSlack = 8, MaxEntries = maxEntries, CommitReserve = 0 });
         return new Undo(() => engine.PrefixStore = before);
     }
 
