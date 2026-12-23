@@ -66,6 +66,8 @@ internal sealed unsafe partial class GpuDevice
                 MemoryPool.L0), ResourceFlags.AllowUnorderedAccess, ResourceStates.Common),
             GpuBufferKind.HostCached => throw new NotSupportedException(
                 $"{name}: write-back GPU buffers need a cache-coherent UMA adapter; {AdapterName} is not one"),
+            GpuBufferKind.HostReadback => (new HeapProperties(CpuPageProperty.WriteBack, MemoryPool.L0),
+                ResourceFlags.AllowUnorderedAccess, ResourceStates.Common),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
 

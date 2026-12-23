@@ -277,6 +277,19 @@ internal sealed unsafe partial class GpuDevice
     /// <summary>Submit the open list and wait for it.</summary>
     public void Flush(string what = "flush") => Wait(Submit(what));
 
+    /// <summary>Waits for <paramref name="fence"/>, polling the fence for up to <paramref name="spinMicroseconds"/>
+    /// before blocking: a blocking wait wakes up tens to hundreds of microseconds late on Windows.</summary>
+    public void WaitSpin(ulong fence, int spinMicroseconds = 3000)
+    {
+        long end = System.Diagnostics.Stopwatch.GetTimestamp() +
+                   spinMicroseconds * System.Diagnostics.Stopwatch.Frequency / 1_000_000;
+        while (!IsComplete(fence) && System.Diagnostics.Stopwatch.GetTimestamp() < end)
+        {
+            Thread.SpinWait(20);
+        }
+        Wait(fence);
+    }
+
     /// <summary>Submit, wait, and return the submission's timestamp regions.</summary>
     public IReadOnlyList<GpuTiming> ExecuteAndWait(string what = "submission")
     {

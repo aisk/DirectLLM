@@ -26,6 +26,14 @@ internal enum GpuBufferKind
     /// the CPU's caches: the CPU writes and reads it at full speed. The direct weight buffers of such adapters
     /// (<see cref="WeightBuffers"/>).</summary>
     HostCached,
+
+    /// <summary>System memory, write-back (CPU-cached), GPU-visible (custom heap, L0) and UAV-capable, persistently
+    /// mapped, on any adapter: the memory of a READBACK heap (ID3D12Device::GetCustomHeapProperties gives the same page
+    /// property and pool for it on every architecture), but a shader may write it, which a buffer in a READBACK heap
+    /// refuses. Shaders write it and the CPU reads it after the fence, at cached speed. Not for data the GPU reads
+    /// often (every read crosses PCIe). No document says how fast or how well a driver runs shader writes to it, so its
+    /// one user, the direct decode readback (MoeReadback), is a checked and measured choice.</summary>
+    HostReadback,
 }
 
 /// <summary>Where a load puts its weights (the weight arena, resident experts) and how they get there: the choice of
@@ -36,7 +44,8 @@ internal static class WeightBuffers
     /// <see cref="GpuDevice.Upload(GpuBuffer, ReadOnlySpan{byte}, ulong)"/>, without a staging copy).</summary>
     public static bool CpuVisible(GpuBufferKind kind) => kind != GpuBufferKind.Device;
 
-    /// <summary>Whether shaders can read and write a buffer of <paramref name="kind"/> (a UAV-capable resource).</summary>
+    /// <summary>Whether shaders can read and write weights in a buffer of <paramref name="kind"/> (a UAV-capable
+    /// resource; <see cref="GpuBufferKind.HostReadback"/> is one too, but not for weights).</summary>
     public static bool ShaderVisible(GpuBufferKind kind) =>
         kind is GpuBufferKind.Device or GpuBufferKind.HostVisible or GpuBufferKind.HostCached;
 

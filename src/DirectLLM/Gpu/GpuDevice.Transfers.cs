@@ -86,7 +86,8 @@ internal sealed unsafe partial class GpuDevice
         {
             throw new ObjectDisposedException(destination.Name);
         }
-        if (destination.Kind is GpuBufferKind.HostVisible or GpuBufferKind.Upload or GpuBufferKind.HostCached)
+        if (destination.Kind is GpuBufferKind.HostVisible or GpuBufferKind.Upload or GpuBufferKind.HostCached
+            or GpuBufferKind.HostReadback)
         {
             if (destination.OrderedWrites)
             {
@@ -165,8 +166,9 @@ internal sealed unsafe partial class GpuDevice
         }
         CheckNotInOpenList(source, "readback");
         // HostVisible memory is write-combined (uncached): CPU reads of it are very slow, so it goes through a
-        // readback copy like device memory. HostCached memory is cached and coherent: read in place.
-        if (source.Kind is GpuBufferKind.Readback or GpuBufferKind.Upload or GpuBufferKind.HostCached)
+        // readback copy like device memory. HostCached and HostReadback memory is cached and coherent: read in place.
+        if (source.Kind is GpuBufferKind.Readback or GpuBufferKind.Upload or GpuBufferKind.HostCached
+            or GpuBufferKind.HostReadback)
         {
             Wait(source.LastUseFence);
             source.AsSpan(sourceOffset, data.Length).CopyTo(data);
