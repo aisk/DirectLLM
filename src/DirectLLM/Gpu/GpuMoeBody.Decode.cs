@@ -19,10 +19,6 @@ internal sealed unsafe partial class GpuMoeBody
         _predictedCount = predicted.Length;
     }
 
-    /// <summary>Decode (one token, or the few rows of a speculative verify) with the slot cache and CPU misses: the GPU maps the routed ids to slots itself (moe_map over
-    /// the slot map) and computes the cached experts while the host reads the routing back, so the per-layer host
-    /// round trip overlaps the expert kernels instead of stalling the GPU. The host then computes the experts the GPU
-    /// skipped (not cached), adds them through the combine, and queues background uploads for some of them.</summary>
     /// <summary>A decode measurement (<see cref="GpuMoeOptions.DecodeBound"/>): the routed ids read as slots of one
     /// cache page per layer, as if every expert were cached there (wrong experts, the same reads per token). With
     /// <see cref="DecodeBound.Hit"/> the routing is still read back and waited for, without the status check (the
@@ -48,6 +44,11 @@ internal sealed unsafe partial class GpuMoeBody
         output.AddExperts(_b.Kernels, _m.Down, _m.Weights, _m.Ids, null, n, c.EmbeddingLength, k);
     }
 
+    /// <summary>Decode (one token, or the few rows of a speculative verify) with the slot cache and CPU misses: the GPU
+    /// maps the routed ids to slots itself (moe_map over the slot map) and computes the cached experts while the host
+    /// reads the routing back, so the per-layer host round trip overlaps the expert kernels instead of stalling the GPU.
+    /// The host then computes the experts the GPU skipped (not cached), adds them through the combine, and queues
+    /// background uploads for some of them.</summary>
     private void RunDecodeMapped(int n, ExpertWarmer? warmer)
     {
         ModelConfig c = _b.Config;
