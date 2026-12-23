@@ -1023,13 +1023,33 @@ Exactness: `dllm dev parity` of 3070 positions against master's saved logits pri
 | Candidate | Selector workload | Prefill to 16K, 3 runs each | Meant for |
 |---|---|---|---|
 | mixed | 1088 µs | 1457 ± 4 | the default |
-| mixed-small | 1071 µs (inside the 1.05 margin) | 1448 ± 78 (one run 1299) | fewer registers or less groupshared memory per core |
+| mixed-small | 1071 µs (inside the 1.06 margin) | 1448 ± 78 (one run 1299); later, 5 runs each: 1507 ± 1 against `mixed` 1513 ± 1 | fewer registers or less groupshared memory per core |
 | uniform | 1392 µs | 1428 ± 1 | GPUs where dispatches cost more than empty rows |
 
-**Tried and dropped:**
-- Split-K of 8 groups per CU instead of 16 for the int8 GEMMs: 10% faster on the 260x8192 hyper-connection projection (0.321 → 0.288 ms at 1024 rows), about 0.4% of the prefill's GPU time. The other order of the fp32 sums moves the logits by KL 1.9e-2 against master, as far as master is from llama.cpp (2.0e-2), so it cannot pass a KL < 1e-6 gate. `BENCH_GEMM_PARAMS=8,256` of `GpuBench gemmtune` still measures it.
-- Four blocks of K per stage in the dense int8 GEMMs (bit-exact): 2-3% faster on 4096x2048 and 2048x4096, 9% slower on 260x8192 (`BENCH_GEMM_NB=4`): at most 0.3% of the prefill, not worth another variant.
-- Passes of 8 and 32 uploaded experts: 1392 ± 2 and 1470 ± 41 tok/s against 1459 ± 8 at 16 and 1473 ± 1 at 24.
+The calibration flipped between `mixed` and `mixed-small` (3 of 11 runs): single passes of `mixed` take about 1087 or 1135 µs at random (each pass on its own, also inside one timestamp region; why is not known), and the median of seven passes fell on either side of the 1.05 margin. A sample now holds as many passes as fit the timing slice, about 15. In 36 calibrations with that (12 of this selector alone, 24 with `--full --reset`, the last 12 of them at the margin below) `mixed` took 1101-1119 µs and `mixed-small` 1065-1070, a ratio of 1.03-1.05, and `mixed` stayed every time. The margin is 1.06 because the workload rates `mixed-small` too well: whole prefills are 0.4% slower with it. The selector is timed on the GEMM path `gemm-q4k` chose: on fp32 GEMMs `mixed` is the fastest (2330 µs, `mixed-small` 2371, `uniform` 3117).
+
+The dense int8 GEMMs have two more (`kernel=int8-gemm-tiles:<candidate>`, default `split16`). They are timed only on NVIDIA and Intel Xe, where they add about 0.4 s to a full calibration; any device with shader model 6.4 can force them. They have not run on the hardware they are meant for. On the RX 6800 (`GpuBench gemmtune`, 1024 rows, Q8_0):
+
+| Candidate | Against `split16` | Meant for |
+|---|---|---|
+| split16-long: four blocks of K per stage where a 64x128 tile walks at least 1024 elements (the same bits) | 4096x2048 0.717 → 0.702 ms, 2048x4096 0.770 → 0.749 ms (2-3%). Without the length rule 260x8192 (parts of 416) lost 9% | GPUs where a group barrier costs more: 256 threads are 4 waves at RDNA's wave64, 8 on NVIDIA, 8-32 on Intel. Needs up to 31 KB of groupshared memory per group |
+| split8: split-K up to 8 groups per compute unit instead of 16 | 260x8192 0.321 → 0.289 ms (10%), 1024x4096 0.439 → 0.421 ms (4%, 11% at 512 rows); Q4_K about equal | cores that hold fewer groups of 256 threads at once than an RDNA2 CU, and little memory bandwidth per core (half the partial sums to write and reduce) |
+
+Prefill on the RX 6800 (tok/s, 5 runs each, alternated, median and half the range):
+
+| Model | Point | split16 | split16-long | split8 |
+|---|---|---|---|---|
+| Qwen3-8B Q4_K_M | 0 → 2K | 1090 ± 2 | 1107 ± 3 (+1.5%) | 1088 ± 1 (-0.2%) |
+| Qwen3-8B Q4_K_M | 2K → 8K | 828 ± 2 | 838 ± 1 (+1.2%) | 826 ± 1 (-0.2%) |
+| Qwen3.5-9B Q4_K_M | 0 → 2K | 1141 ± 2 | 1160 ± 2 (+1.7%) | 1169 ± 1 (+2.5%) |
+| Qwen3.5-9B Q4_K_M | 2K → 8K | 1064 ± 2 | 1081 ± 2 (+1.6%) | 1090 ± 2 (+2.5%) |
+| Qwen4-35B-A3B Q4_K_M | 2K → 16K | 1513 ± 1 | 1518 ± 2 (+0.3%) | 1528 ± 6 (+1.0%) |
+
+`split16-long` wrote the same logits file as `split16` for Qwen3.5-9B. It is faster on every model here, so it is a candidate for the default on RDNA2; the default is unchanged until it is decided. The selector's workload shows 0.8% for it and 3% for `split8`, both inside the margin, so a calibration would not choose either.
+
+`split8` adds the fp32 parts in another order, which is not an error: its check is the fp64 product, like every candidate's. The logits move by KL 1.9e-2 against `split16` (Qwen4-35B-A3B, 3070 positions), as far as `split16` is from llama.cpp. Against llama.cpp's logits the two are equally close: KL mean 1.88e-2 for `split8` and 1.97e-2 for `split16`, median 9.06e-3 and 9.03e-3, top-1 93.52% and 93.65%. Part of its gain on Qwen4-35B-A3B may be routing: the changed logits hit the expert cache more often (0.773 against 0.770).
+
+`prefill-pass-experts=N` sets the uploaded experts per pass: 1392 ± 2 tok/s at 8, 1459 ± 8 at 16, 1473 ± 1 at 24 (the default), 1470 ± 41 at 32. A slower PCIe link or a faster GPU may want smaller passes, a slow submission path larger ones.
 
 The 64-column last tile took the 260x8192 projection from 0.349 to 0.321 ms (three alternations); the up projection (8192x256) already runs its best tile.
 
