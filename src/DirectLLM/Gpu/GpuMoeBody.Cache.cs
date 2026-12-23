@@ -188,7 +188,8 @@ internal sealed unsafe partial class GpuMoeBody
         (_uploadPages, _uploadPasses) = (pages, passes);
         if (passes)
         {
-            _m.Uploader!.UploadLayer(_upDst, _upW, _assigned, copyQueue, _onUploaded ??= OnUploaded);
+            _m.Uploader!.UploadLayer(_upDst, _upW, _assigned, copyQueue, _onUploaded ??= OnUploaded,
+                _m.Options.UploadThreads);
         }
         else
         {

@@ -136,6 +136,10 @@ public class DebugKeysTests
                     yield return "64";
                     yield return "256:1";
                     break;
+                case "first touch[:mapped]":
+                    yield return "8";
+                    yield return "8:2";
+                    break;
                 case "seconds":
                     yield return "0";
                     yield return "5";
@@ -169,6 +173,11 @@ public class DebugKeysTests
         Assert.Equal((0, 128), (DebugKeys.Apply(["decode-uploads=0"]).DecodeUploads, DebugKeys.Apply(["decode-uploads-stop=128"]).DecodeUploadsStop));
         Assert.Equal((24, 8, 0), (new DebugOptions().PrefillPassExperts, DebugKeys.Apply(["prefill-pass-experts=8"]).PrefillPassExperts,
             DebugKeys.Apply(["prefill-pass-experts=0"]).PrefillPassExperts));
+        Assert.Null(DebugKeys.Apply(["upload-threads=4", "upload-threads=auto"]).UploadThreads);
+        Assert.Equal(new UploadThreads(6, 6), DebugKeys.Apply(["upload-threads=6"]).UploadThreads);
+        Assert.Equal(new UploadThreads(8, 1), DebugKeys.Apply(["upload-threads=8:1"]).UploadThreads);
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(["upload-threads=0"]));
+        Assert.Throws<ArgumentException>(() => DebugKeys.Apply(["upload-threads=8:2:1"]));
         Assert.Equal((128d, 0.25d), (new DebugOptions().DecodeAdmitHalfLife, new DebugOptions().DecodeAdmitPromptWeight));
         Assert.Equal(0d, DebugKeys.Apply(["decode-admit=off"]).DecodeAdmitHalfLife);
         Assert.Equal(128d, DebugKeys.Apply(["decode-admit=off", "decode-admit=on"]).DecodeAdmitHalfLife);

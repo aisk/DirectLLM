@@ -374,6 +374,7 @@ internal static partial class ModelBuilder
                 DecodeMissPolicy = po.DecodeMissPolicy,
                 PrefillMissPolicy = po.PrefillMissPolicy,
                 PrefillPassExperts = po.PrefillPassExperts,
+                UploadThreads = po.UploadThreads,
                 VerifyMissPolicy = po.VerifyMissPolicy,
                 DecodeBound = po.DecodeBound,
                 CpuPolicyUploadsPerLayer = po.DecodeUploads,

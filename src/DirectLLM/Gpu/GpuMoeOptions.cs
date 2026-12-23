@@ -103,6 +103,9 @@ internal sealed record GpuMoeOptions
     /// 1470).</summary>
     public const int DefaultPrefillPassExperts = 24;
 
+    /// <summary>Threads that copy a prefill layer's experts into staging (null: <see cref="UploadThreads.Auto"/>).</summary>
+    public UploadThreads? UploadThreads { get; init; }
+
     /// <summary>A prefill layer's expert uploads run on the device's copy queue (<see cref="GpuDevice.QueueCopy"/>),
     /// concurrently with the compute queue's GEMMs and attention, instead of in line with them.</summary>
     public bool CopyQueue { get; init; }

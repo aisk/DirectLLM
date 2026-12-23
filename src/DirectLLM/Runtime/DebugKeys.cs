@@ -87,6 +87,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { RouteAhead = Bool(v) } },
         new("prefill-pass-experts", "N", GpuMoeOptions.DefaultPrefillPassExperts.ToString(CultureInfo.InvariantCulture), "a prefill layer that uploads experts records and submits its expert GEMMs after the cached ones and after every N uploaded ones, so the GPU computes while the CPU copies the next: fewer per pass start it earlier, more per pass mean fewer submissions and dispatches; 0 = one pass after the last upload")
             { Apply = (t, v) => t with { PrefillPassExperts = Int(v, 0) } },
+        new("upload-threads", "auto / first touch[:mapped]", "auto", $"CPU threads (at most --threads) that copy a prefill layer's uploaded experts into staging: the first number when a tenth of their pages or more are not mapped yet (page faults, which more threads hide), the second when they are (bound by DRAM, where more threads are slower; without it the first); auto: {UploadThreads.Auto.FirstTouch}:{UploadThreads.Auto.Mapped}")
+            { Apply = (t, v) => t with { UploadThreads = Auto(v) ? null : Threads(v) } },
         new("copy-queue", "auto / on / off", "auto", "a prefill layer's expert uploads run on a D3D12 copy queue, concurrently with the compute queue's kernels, instead of in line with them; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else on for a discrete GPU and off for an integrated or software one")
             { Apply = (t, v) => t with { ExpertCopyQueue = Auto(v) ? null : Bool(v) } },
         new("decode-copies", "queue / inline", "queue", "with the copy queue on: the GPU copies of a Cache-mode decode's background uploads run on it, detached from the decode kernels (queue), or in line with them on the compute queue (inline)")
@@ -201,6 +203,14 @@ internal static class DebugKeys
         int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n >= min
             ? n
             : throw new FormatException($"'{v}' is not a whole number of at least {min}");
+
+    private static UploadThreads Threads(string v)
+    {
+        string[] p = v.Split(':');
+        return p.Length <= 2
+            ? new UploadThreads(Int(p[0], 1), Int(p[^1], 1))
+            : throw new FormatException($"'{v}' is not a number of threads or two of them (first touch:mapped)");
+    }
 
     private static double Seconds(string v) =>
         double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double s) && s >= 0 && double.IsFinite(s)

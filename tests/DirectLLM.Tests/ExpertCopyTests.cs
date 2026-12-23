@@ -1,8 +1,11 @@
+using System.Collections.Concurrent;
+using System.IO.MemoryMappedFiles;
 using System.Runtime.InteropServices;
 using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
+using DirectLLM.Runtime.Memory;
 using DirectLLM.TestSupport;
 
 namespace DirectLLM.Tests;
@@ -236,6 +239,76 @@ public sealed unsafe class ExpertCopyTests
                 }
             }
         }, hang: TimeSpan.FromSeconds(60));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(4)]
+    public void TheStreamCopiesOnAsManyThreadsAsAsked(int threads)
+    {
+        WorkerThreads.Run(() =>
+        {
+            using var x = new Experts(40, 241, 100, 300);
+            using var pool = new CpuThreadPool(6);
+            using var gpu = new LateGpu(x, 8, 2);
+            var used = new ConcurrentDictionary<int, bool>();
+            var stream = new ExpertCopyStream { BeforePiece = _ => used[Environment.CurrentManagedThreadId] = true };
+            stream.Run(pool, x.Weights, 40, gpu, threads: threads);
+            gpu.Finish();
+            Assert.InRange(used.Count, 1, threads);
+            Assert.All(Enumerable.Range(0, 40), e => Assert.True(x.Holds(x.Slot(e), e)));
+        });
+    }
+
+    [Fact]
+    public void ThreadsFollowTheShareOfPagesNotMapped()
+    {
+        var t = new UploadThreads(8, 2);
+        Assert.Equal([2, 2, 8, 8], new[] { 0, 0.05, 0.1, 1 }.Select(u => t.For(u, 16)));
+        Assert.Equal([2, 4, 4], new[] { 0, 1.0, 0.1 }.Select(u => t.For(u, 4))); // a pool smaller than asked
+        Assert.Equal([1, 1], new[] { 0, 1.0 }.Select(u => t.For(u, 1)));
+        Assert.Equal([6, 6], new[] { 0, 1.0 }.Select(u => new UploadThreads(6, 6).For(u, 8)));
+        Assert.Equal([8, 1], new[] { 0, 1.0 }.Select(u => new UploadThreads(1, 8).For(u, 8)));
+    }
+
+    /// <summary>The pages of a mapped file count as mapped once this process touched them, although the file is in the page
+    /// cache before.</summary>
+    [SkippableFact]
+    public void AMappedFilesPagesAreInTheWorkingSetOnceTouched()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows' working set");
+        const int page = 64 << 10, pages = 32;
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, new byte[page * pages]);
+            using MemoryMappedFile file = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+            using MemoryMappedViewAccessor view = file.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            byte* p = null;
+            view.SafeMemoryMappedViewHandle.AcquirePointer(ref p);
+            try
+            {
+                SystemMemory.PageQuery[] sample = Enumerable.Range(0, pages)
+                    .Select(i => new SystemMemory.PageQuery { Address = (nint)(p + i * page + page / 2) }).ToArray();
+                Assert.Equal(0, SystemMemory.InWorkingSet(sample));
+                int sum = 0;
+                for (int i = 0; i < pages / 2; i++)
+                {
+                    sum += Volatile.Read(ref p[i * page + page / 2]);
+                }
+                Assert.Equal(0, sum);
+                Assert.Equal(pages / 2, SystemMemory.InWorkingSet(sample));
+            }
+            finally
+            {
+                view.SafeMemoryMappedViewHandle.ReleasePointer();
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     /// <summary>While the GPU holds every staging buffer the workers block instead of spinning, every one of them, and

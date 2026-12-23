@@ -51,6 +51,39 @@ internal static class SystemMemory
         return K32GetProcessMemoryInfo(GetCurrentProcess(), ref c, c.Size) ? c.PageFaultCount : 0;
     }
 
+    /// <summary>A page to look up (<see cref="InWorkingSet"/>): PSAPI_WORKING_SET_EX_INFORMATION.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PageQuery
+    {
+        /// <summary>Any address in the page.</summary>
+        public nint Address;
+
+        internal nuint Attributes;
+    }
+
+    /// <summary>How many of <paramref name="pages"/> are in this process's working set, so touching them takes no page
+    /// fault; -1 when not known. Touches none of them.</summary>
+    public static unsafe int InWorkingSet(Span<PageQuery> pages)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return -1;
+        }
+        fixed (PageQuery* p = pages)
+        {
+            if (!K32QueryWorkingSetEx(GetCurrentProcess(), p, (uint)(pages.Length * sizeof(PageQuery))))
+            {
+                return -1;
+            }
+        }
+        int valid = 0;
+        foreach (ref readonly PageQuery page in pages)
+        {
+            valid += (int)(page.Attributes & 1);
+        }
+        return valid;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct MemoryStatusEx
     {
@@ -88,6 +121,9 @@ internal static class SystemMemory
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern unsafe bool K32QueryWorkingSetEx(IntPtr process, PageQuery* pages, uint size);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool K32GetProcessMemoryInfo(IntPtr process, ref ProcessMemoryCounters counters, uint size);

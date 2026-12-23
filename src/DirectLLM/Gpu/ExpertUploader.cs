@@ -1,5 +1,6 @@
 using DirectLLM.Cpu;
 using DirectLLM.Model;
+using DirectLLM.Runtime.Memory;
 
 namespace DirectLLM.Gpu;
 
@@ -343,10 +344,11 @@ internal sealed unsafe class ExpertUploader : IDisposable, IExpertCopyTarget
     /// while the compute queue computes; the caller orders them after the readers of the destinations
     /// (<see cref="GpuDevice.CopyAfter"/>). After expert i's copy is recorded, <paramref name="uploaded"/>(i) is called on this
     /// thread: work it records and submits that reads experts 0..i runs after their copies, and the other threads go on
-    /// copying meanwhile. It must not use the pool. When this throws, the experts <paramref name="uploaded"/> was not
+    /// copying meanwhile. It must not use the pool. <paramref name="threads"/>: how many of the pool's threads copy
+    /// (null: <see cref="UploadThreads.Auto"/>), by the pages that are mapped already. When this throws, the experts <paramref name="uploaded"/> was not
     /// called for hold no valid copy.</summary>
     public void UploadLayer(GpuBufferRange[] destinations, ExpertWeights[] weights, int count, bool copyQueue,
-        Action<int> uploaded)
+        Action<int> uploaded, UploadThreads? threads = null)
     {
         for (int i = 0; i < count; i++)
         {
@@ -356,7 +358,8 @@ internal sealed unsafe class ExpertUploader : IDisposable, IExpertCopyTarget
         (_streamBase, _streamOpen) = (_next, 0);
         try
         {
-            _stream.Run(_pool, weights, count, this, _b.Device.UploadCancellation);
+            _stream.Run(_pool, weights, count, this, _b.Device.UploadCancellation,
+                ThreadsFor(threads ?? UploadThreads.Auto, weights, count));
             if (_streamOpen > 0)
             {
                 SubmitStream();
@@ -368,6 +371,32 @@ internal sealed unsafe class ExpertUploader : IDisposable, IExpertCopyTarget
             (_streamTo, _streamWeights, _streamUploaded) = ([], [], null);
         }
         _b.Device.QueueProfiler?.Uploaded(count, _stream.Bytes);
+    }
+
+    private SystemMemory.PageQuery[] _sample = [];
+
+    /// <summary>The threads for these experts: looks up one page of every matrix, in its middle (a neighbour's copy may
+    /// have mapped the first or last), so pages Windows trimmed since the last copy count as not mapped.</summary>
+    private int ThreadsFor(UploadThreads threads, ExpertWeights[] weights, int count)
+    {
+        int pool = _pool.Threads, most = threads.For(1, pool);
+        if (most == threads.For(0, pool))
+        {
+            return most;
+        }
+        if (_sample.Length < 3 * count)
+        {
+            _sample = new SystemMemory.PageQuery[3 * Math.Max(count, _sample.Length)];
+        }
+        for (int i = 0; i < count; i++)
+        {
+            ref readonly ExpertWeights w = ref weights[i];
+            _sample[3 * i].Address = (nint)(w.Gate.Data + w.Gate.ByteSize / 2);
+            _sample[3 * i + 1].Address = (nint)(w.Up.Data + w.Up.ByteSize / 2);
+            _sample[3 * i + 2].Address = (nint)(w.Down.Data + w.Down.ByteSize / 2);
+        }
+        int mapped = SystemMemory.InWorkingSet(_sample.AsSpan(0, 3 * count));
+        return mapped < 0 ? most : threads.For(1 - mapped / (3.0 * count), pool);
     }
 
     private void CheckFits(in ExpertWeights w)

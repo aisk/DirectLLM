@@ -53,6 +53,7 @@ internal sealed unsafe class ExpertCopyStream
 
     // Pieces: open for taking, taken, and of all the experts.
     private int _open, _taken, _planned;
+    private int _threads;
     private volatile bool _closed;
     private volatile Exception? _error;
 
@@ -82,9 +83,10 @@ internal sealed unsafe class ExpertCopyStream
     internal int Blocked => Volatile.Read(ref _blocked);
 
     /// <summary>Copies the first <paramref name="count"/> experts of <paramref name="weights"/> through
-    /// <paramref name="target"/>; returns once the last one is queued.</summary>
+    /// <paramref name="target"/> on <paramref name="threads"/> threads, the calling one included (at most the
+    /// pool's); returns once the last one is queued.</summary>
     public void Run(CpuThreadPool pool, ExpertWeights[] weights, int count, IExpertCopyTarget target,
-        CancellationToken ct = default)
+        CancellationToken ct = default, int threads = int.MaxValue)
     {
         Queued = 0;
         int planned = 0;
@@ -99,6 +101,7 @@ internal sealed unsafe class ExpertCopyStream
         }
         (_open, _taken, _planned) = (0, 0, planned);
         (_target, _weights, _count, _ct) = (target, weights, count, ct);
+        _threads = threads;
         _error = null;
         _closed = false;
         try
@@ -125,6 +128,10 @@ internal sealed unsafe class ExpertCopyStream
                 _closed = true;
                 Wake();
             }
+            return;
+        }
+        if (worker >= _threads)
+        {
             return;
         }
         try
