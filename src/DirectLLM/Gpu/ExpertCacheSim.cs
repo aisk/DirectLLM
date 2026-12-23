@@ -482,7 +482,8 @@ internal sealed class ExpertCacheSim
                         RouteDecision.Hit => _hit[e],
                         RouteDecision.Upload => _up[e],
                         RouteDecision.Cpu => _cpu[e],
-                        _ => true,
+                        // Resident and CpuLayer belong to batches without a cache: the replay cannot give them.
+                        _ => false,
                     };
                 }
             }
