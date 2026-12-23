@@ -102,6 +102,7 @@ internal sealed unsafe partial class GpuDevice
             throw new ArgumentException("cannot upload into a readback buffer");
         }
         CheckNotInOpenList(destination, "upload");
+        OrderWriteAfterCopies(destination);
         ulong fence = _lastSubmitted;
         for (int done = 0; done < data.Length;)
         {

@@ -51,12 +51,13 @@ internal sealed unsafe partial class GpuDevice
     }
 
     /// <summary>Records a copy on the copy queue (created on first use). It runs after the compute-queue work that
-    /// <see cref="CopyAfter"/> named and concurrently with the rest: the caller orders it against earlier readers of
-    /// <paramref name="destination"/> by that call. Every later <see cref="Submit"/> of the compute queue waits for it
-    /// (it submits the open copy list first), so work recorded after this call reads the copied bytes. Buffers
-    /// are always in simultaneous access in D3D12, so the compute queue may read other ranges of the destination
-    /// meanwhile. Both buffers remember the copy (<see cref="GpuBuffer.LastCopyFence"/>), so releasing either waits
-    /// for it. Returns the copy-queue fence value that marks its completion (<see cref="CopyComplete"/>).
+    /// <see cref="CopyAfter"/> named and concurrently with the rest: the caller orders it by that call against earlier
+    /// readers of <paramref name="destination"/> and earlier writers of any range of its buffer. Every later
+    /// <see cref="Submit"/> of the compute queue waits for it (it submits the open copy list first), so work recorded after
+    /// this call reads the copied bytes. Buffers are always in simultaneous access in D3D12: the compute queue may read
+    /// other ranges of the destination meanwhile, but not write them (<see cref="OrderWriteAfterCopies"/>). Both
+    /// buffers remember the copy (<see cref="GpuBuffer.LastCopyFence"/>), so releasing either waits for it. Returns the
+    /// copy-queue fence value that marks its completion (<see cref="CopyComplete"/>).
     ///
     /// <paramref name="detached"/>: no compute submission waits for the copy (decode's background uploads, which
     /// the compute queue must not wait for in line). It runs after every compute-queue command recorded so far: its
@@ -237,6 +238,19 @@ internal sealed unsafe partial class GpuDevice
             SubmitCopies();
         }
         _copyWaitRequest = Math.Max(_copyWaitRequest, Math.Min(fence, c.LastSubmitted));
+    }
+
+    /// <summary>A compute-queue write of <paramref name="buffer"/> is about to be recorded: the submission that holds it
+    /// waits for the submitted copies that use the buffer, whatever ranges they touch. D3D12 lets one queue at a time
+    /// write a resource, buffers included: caches may write back whole lines, so writes of neighbouring ranges from two
+    /// queues can still corrupt each other. Reads of ranges no copy writes need no wait. A detached copy that is not
+    /// submitted yet runs after the open list anyway.</summary>
+    private void OrderWriteAfterCopies(GpuBuffer buffer)
+    {
+        if (buffer.LastCopyFence != 0 && _copy is { } c)
+        {
+            RequestCopyWait(Math.Min(buffer.LastCopyFence, c.LastSubmitted));
+        }
     }
 
     /// <summary>Whether the copy-queue submission with this fence value has completed.</summary>
@@ -456,6 +470,7 @@ internal sealed unsafe partial class GpuDevice
             Allocators = allocs,
             AllocatorFence = new ulong[allocators],
         };
+        state.Queue.Name = "copy queue"; // debug-layer messages name it
         state.Stamps = CreateCopyStamps(state.Queue, allocators);
         state.Stamps?.Open(state.List, ref state.OpenStamp);
         return state;

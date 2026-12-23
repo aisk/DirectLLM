@@ -210,6 +210,46 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
         }
     }
 
+    /// <summary>While a detached copy fills one slot of a buffer, compute work may read another slot, but a write of
+    /// one, recorded or through an upload, waits for the copy: D3D12 allows one writing queue per buffer (the debug layer
+    /// reports a second).</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AComputeWriteWaitsForACopyIntoAnotherSlot(bool upload)
+    {
+        using GpuDevice gpu = Open();
+        const ulong slot = 128UL << 20;
+        const int values = 1024;
+        float[] data = Enumerable.Range(0, values).Select(i => i * 0.5f).ToArray();
+        using GpuBuffer staging = gpu.CreateBuffer(slot, GpuBufferKind.HostVisible, "staging");
+        using GpuBuffer source = gpu.CreateBuffer(values * 4, GpuBufferKind.HostVisible, "source");
+        using GpuBuffer page = gpu.CreateBuffer(slot + values * 4, GpuBufferKind.Device, "page");
+        using GpuBuffer seen = gpu.CreateBuffer(values * 4, GpuBufferKind.Device, "seen");
+        gpu.Upload<float>(source, data);
+        GpuBufferRange other = page.Slice(slot, values * 4);
+        gpu.QueueProfiler!.BeginWindow();
+        ulong copy = gpu.QueueCopy(page.Slice(0, slot), staging, detached: true);
+        gpu.SubmitCopies();
+        gpu.Copy(seen, other);
+        gpu.Submit("reader");
+        ulong write;
+        if (upload)
+        {
+            write = gpu.Upload<float>(page, data, slot);
+        }
+        else
+        {
+            gpu.Copy(other, source);
+            write = gpu.Submit("writer");
+        }
+        gpu.Wait(write);
+        Assert.True(gpu.CopyComplete(copy), "the compute queue wrote the buffer beside the copy queue");
+        QueueTimeline t = Report(gpu);
+        Assert.Equal(0, t.Labels["reader"].Waits);
+        Assert.Equal(data, gpu.Readback<float>(page, values, slot));
+    }
+
     [SkippableFact]
     public void DiscardedWorkAndTransfersKeepTheStampsUsable()
     {

@@ -405,7 +405,8 @@ internal sealed unsafe class GpuMoeShared : IDisposable
     /// slot map for it and for the evicted expert. Returns the global slot, or -1. Unless <paramref name="detached"/>
     /// (the caller copies into the slot on the copy queue, after an earlier detached copy into it), the next
     /// compute submission waits for a detached copy into the slot still running, so the caller's copy into it
-    /// lands after it.</summary>
+    /// lands after it, also when the detached one is not submitted yet (the device orders only submitted ones by
+    /// itself).</summary>
     public int AllocateSlot(int layer, int expert, bool scan = false, bool detached = false)
     {
         GpuExpertCache cache = Cache!;

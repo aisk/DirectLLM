@@ -265,6 +265,7 @@ internal sealed unsafe partial class GpuDevice : IDisposable
                 _infoQueue = _device.QueryInterfaceOrNull<ID3D12InfoQueue>();
             }
             _queue = _device.CreateCommandQueue(new CommandQueueDescription(CommandListType.Compute));
+            _queue.Name = "compute queue"; // debug-layer messages name it
             _queue.GetTimestampFrequency(out ulong frequency).CheckError();
             TimestampFrequency = frequency;
             _fence = _device.CreateFence();

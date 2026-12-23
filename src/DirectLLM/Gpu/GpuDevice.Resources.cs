@@ -356,6 +356,10 @@ internal sealed unsafe partial class GpuDevice
         {
             return; // fixed state
         }
+        if (state is ResourceStates.UnorderedAccess or ResourceStates.CopyDest)
+        {
+            OrderWriteAfterCopies(buffer);
+        }
         if (buffer.State == state)
         {
             if (state == ResourceStates.UnorderedAccess && !ReferenceEquals(buffer, _disjointWrites) &&
