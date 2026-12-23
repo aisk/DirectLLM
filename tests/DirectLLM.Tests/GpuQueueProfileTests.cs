@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using Xunit.Abstractions;
 
@@ -61,6 +62,79 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
         Assert.True(together.Labels["second"].IdleMs < 1, $"{together.Labels["second"].IdleMs} ms idle");
     }
 
+    /// <summary>An end stamp taken before its list is done would pass for idle time, and no clock check sees it: only
+    /// the fence does. The list ends in work of milliseconds a piece (a GEMM; a copy to system memory, as a routing
+    /// readback ends), so a stamp that misses the last one is early by more than the limit.
+    ///
+    /// The CPU polls the fence instead of blocking on an event, whose wake-up alone can take most of a millisecond.
+    /// It can still lose its core for a while, which only ever makes the gap longer and not in every round, while an
+    /// early stamp is early in most: so one round in five may exceed the limit.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEndStampIsNotTakenBeforeTheListIsDone(bool endsInCopy)
+    {
+        using GpuDevice gpu = Open();
+        var kernels = new GpuKernels(gpu);
+        const int n = 4096;
+        int m = gpu.Caps.Software ? 8 : 512;
+        using GpuBuffer w = gpu.CreateBuffer((ulong)n * n * 4, GpuBufferKind.Device, "w");
+        using GpuBuffer x = gpu.CreateBuffer((ulong)m * n * 4, GpuBufferKind.Device, "x");
+        using GpuBuffer y = gpu.CreateBuffer((ulong)m * n * 4, GpuBufferKind.Device, "y");
+        using GpuBuffer back = gpu.CreateBuffer(w.Size, GpuBufferKind.Readback, "back");
+        using GpuBuffer a = gpu.CreateBuffer(4096, GpuBufferKind.Device, "a");
+        using GpuBuffer b = gpu.CreateBuffer(4096, GpuBufferKind.Device, "b");
+        void Record(int gemms)
+        {
+            for (int i = 0; i < gemms; i++)
+            {
+                kernels.Gemm(GgmlType.F32, w, n, n, x, m, y);
+            }
+            if (endsInCopy)
+            {
+                gpu.Copy(back, 0, w, 0, w.Size);
+            }
+        }
+        Record(1); // compiles the kernels
+        kernels.SiluMul(a, b, 1024);
+        gpu.Flush();
+        int count = 1;
+        double ms;
+        while (true)
+        {
+            Record(count);
+            long t0 = Stopwatch.GetTimestamp();
+            gpu.Flush();
+            ms = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            if (ms >= 20 || count >= 1024)
+            {
+                break;
+            }
+            count *= 2;
+        }
+        double limit = Math.Clamp(ms / count / 2, 0.3, 1);
+        output.WriteLine($"{count} GEMMs{(endsInCopy ? " and a copy" : "")}, {ms:F1} ms; limit {limit:F2} ms");
+        int late = 0;
+        for (int round = 0; round < 5; round++)
+        {
+            gpu.QueueProfiler!.BeginWindow();
+            Record(count);
+            ulong first = gpu.Submit("long");
+            kernels.SiluMul(a, b, 1024); // recorded ahead, so that only the submit follows the fence
+            while (!gpu.IsComplete(first))
+            {
+                Thread.SpinWait(20);
+            }
+            gpu.Wait(gpu.Submit("second"));
+            QueueTimeline t = Report(gpu);
+            Assert.True(t.ClocksAgree, string.Join("; ", t.Distrust));
+            double gap = Assert.Single(t.Labels["long"].EndToSeenMs), idle = t.Labels["second"].IdleMs;
+            output.WriteLine($"round {round}: end stamp to fence seen {gap:F3} ms, idle before the second {idle:F3} ms");
+            late += gap > limit || idle >= 1 ? 1 : 0;
+        }
+        Assert.True(late <= 1, $"{late} of 5 rounds: the end stamp comes before the end of the list");
+    }
+
     /// <summary>What a begin stamp after an idle gap marks is the driver's choice, so either answer passes; no clear
     /// answer does not.</summary>
     [SkippableFact]
@@ -86,7 +160,7 @@ public abstract class QueueProfileChecks(DeviceFixture fixture, ITestOutputHelpe
         using GpuDevice gpu = Open();
         var kernels = new GpuKernels(gpu);
         const ulong bytes = 64UL << 20;
-        using GpuBuffer staging = gpu.CreateBuffer(bytes, GpuBufferKind.HostVisible, "expert-staging-test");
+        using GpuBuffer staging = gpu.CreateBuffer(bytes, GpuBufferKind.HostVisible, "staging");
         using GpuBuffer slot = gpu.CreateBuffer(bytes, GpuBufferKind.Device, "slot");
         using GpuBuffer b = gpu.CreateBuffer(Values * 4, GpuBufferKind.Device, "b");
         kernels.SiluMul(slot, b, Values);
