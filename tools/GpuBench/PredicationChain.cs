@@ -52,7 +52,8 @@ internal sealed unsafe class PredicationChain
     /// <summary>Rows that were wrong when they were read, and layers that ran or did not run against the pattern.</summary>
     public int RowErrors { get; private set; }
 
-    /// <summary>Rows whose marker was seen before their data (poll arms only; read again after the fence).</summary>
+    /// <summary>Rows not yet right when their poll ended, by the marker or after 3 ms (poll arms only; read again after
+    /// the fence).</summary>
     public int LateRows { get; private set; }
 
     /// <summary>CPU ms spent recording in the last step.</summary>

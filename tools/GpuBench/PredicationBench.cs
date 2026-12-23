@@ -636,8 +636,8 @@ internal sealed unsafe class PredicationBench
                 double saved = reference.Stats.Median - r.Stats.Median;
                 Console.WriteLine($"| {arm.Name} | {Text(r.Stats, 2)} | {r.RoundSpread:F2} | {r.Submissions:F0} | " +
                                   $"{Stats.Of(r.RecordMs).Median:F2} | {saved:F2} | {Gain(saved):+0.0;-0.0}% | {r.LateRows} |");
-                // Only what the documentation allows can carry the decision.
-                if (arm.Skip != ChainSkip.None && !arm.Poll && saved > best.Saved)
+                // Only what the documentation allows, and what gave the right state here, can carry the decision.
+                if (arm.Skip != ChainSkip.None && !arm.Poll && r.StateErrors + r.RowErrors == 0 && saved > best.Saved)
                 {
                     best = (arm.Name, saved, Math.Max(r.RoundSpread, reference.RoundSpread));
                 }
