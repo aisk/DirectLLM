@@ -1,4 +1,5 @@
 using DirectLLM.Model;
+using DirectLLM.Runtime;
 using DirectLLM.Runtime.PrefixCache;
 
 namespace DirectLLM.Tests;
@@ -170,6 +171,24 @@ public sealed class PrefixDiskTests : IDisposable
         long second = s.Write(Job(s, Tokens(2, 600), 600, KvOnly));
         Assert.True(second > 0);
         Assert.Equal(second, s.Status.WrittenToday);
+    }
+
+    /// <summary>An unknown read rate, also one set to a NaN of other bits, takes the volume's calibrated rate (from a
+    /// calibration folder of the test, so nothing is measured).</summary>
+    [Fact]
+    public void AnUnknownReadRateIsMeasured()
+    {
+        using var calibration = new TempDir();
+        using DiskPrefixStore s = Open();
+        string volume = CostModel.VolumeOf(s.Root);
+        CostCalibration.SaveSsd(new SsdCalibration(volume, "test", 3e9, 1e9, true, DateTime.UtcNow), calibration.Path);
+        Assert.NotNull(CostCalibration.TryLoadSsd(volume, calibration.Path));
+        s.Options = Options with { CalibrationDirectory = calibration.Path };
+        s.ReadBytesPerSecond = BitConverter.Int64BitsToDouble(0x7FF8_0000_0000_0001);
+        Assert.Null(s.ReadBytesPerSecond);
+        s.MeasureIfUnknown();
+        Assert.True(SpinWait.SpinUntil(() => s.ReadBytesPerSecond is not null, TimeSpan.FromSeconds(120)));
+        Assert.Equal(3e9, s.ReadBytesPerSecond);
     }
 
     [Fact]

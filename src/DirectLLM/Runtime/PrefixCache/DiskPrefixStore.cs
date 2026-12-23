@@ -76,7 +76,8 @@ internal sealed partial class DiskPrefixStore : IDisposable
             double rate = Volatile.Read(ref _readRate);
             return double.IsNaN(rate) ? null : rate;
         }
-        set => Volatile.Write(ref _readRate, value ?? double.NaN);
+        // Any NaN becomes the one the measurement's compare-exchange looks for (it compares bits).
+        set => Volatile.Write(ref _readRate, value is { } rate && !double.IsNaN(rate) ? rate : double.NaN);
     }
 
     /// <summary>Time to the first byte of a file.</summary>
