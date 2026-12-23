@@ -25,11 +25,20 @@ internal enum ExpertTilePath
 /// stage (int8 GEMMs), and the run's first tile and tile count.</summary>
 internal readonly record struct ExpertTileRun(int Bm, int Bn, int Nb, int Tile0, int Tiles);
 
-/// <summary>The tile shapes of <see cref="ExpertTilePath"/>.</summary>
+/// <summary>An expert's pairs in a pass: its slot and the range of its pair ids in the order list.</summary>
+internal readonly record struct ExpertPairs(int Slot, int Start, int Count);
+
+/// <summary>The tiles of <see cref="ExpertTilePath"/>: their shapes and how they are cut.</summary>
 internal static class ExpertTiles
 {
     /// <summary>Tile heights, ascending.</summary>
     public static ReadOnlySpan<int> Heights => [16, 32, 48, 64];
+
+    /// <summary>Most runs <see cref="Cut"/> makes: one per height.</summary>
+    public const int MaxRuns = 4;
+
+    /// <summary>Uints of a tile in the table: slot, first pair, rows.</summary>
+    public const int TileUints = 3;
 
     /// <summary>The tallest tile.</summary>
     public const int MaxRows = 64;
@@ -39,6 +48,40 @@ internal static class ExpertTiles
 
     /// <summary>Index into <see cref="Heights"/> of the smallest tile that takes <paramref name="rows"/> (1 to 64).</summary>
     public static int HeightIndex(int rows) => (rows - 1) / 16;
+
+    /// <summary>Cuts the pairs of <paramref name="experts"/> into tiles, appended to <paramref name="table"/> behind its
+    /// first <paramref name="tiles"/> tiles (updated), and returns the number of <paramref name="runs"/>: one of
+    /// <paramref name="uniformRows"/> rows on the uniform path, else one per height some tile has (full tiles are the
+    /// tallest, an expert's rest takes the smallest that holds it). The runs' columns and stages are left 0: they
+    /// depend on the weight type (<see cref="Shape"/>).</summary>
+    public static int Cut(ExpertTilePath path, int uniformRows, ReadOnlySpan<ExpertPairs> experts, Span<uint> table,
+        ref int tiles, Span<ExpertTileRun> runs)
+    {
+        bool mixed = path != ExpertTilePath.Uniform;
+        int step = mixed ? MaxRows : uniformRows, count = 0;
+        foreach (int bm in mixed ? Heights : [uniformRows])
+        {
+            int tile0 = tiles;
+            foreach (ExpertPairs e in experts)
+            {
+                for (int s = 0; s < e.Count; s += step)
+                {
+                    int rows = Math.Min(step, e.Count - s);
+                    if (mixed && Heights[HeightIndex(rows)] != bm)
+                    {
+                        continue;
+                    }
+                    Span<uint> tile = table.Slice(tiles++ * TileUints, TileUints);
+                    (tile[0], tile[1], tile[2]) = ((uint)e.Slot, (uint)(e.Start + s), (uint)rows);
+                }
+            }
+            if (tiles > tile0)
+            {
+                runs[count++] = new ExpertTileRun(bm, 0, 0, tile0, tiles - tile0);
+            }
+        }
+        return count;
+    }
 
     /// <summary>Columns and blocks per stage of a tile of <paramref name="bm"/> rows (GpuBench expertgemm, RX 6800, 1024
     /// x 2048 and 2048 x 512): short tiles are bound by unpacking the weights, which four blocks per barrier pair

@@ -53,7 +53,8 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
     // The grouped GEMMs of the batch: the rows of the uniform path's tiles, a pass's tile runs, the quantized copy of
     // the input (one for every pass; null until a pass made it) and the place of the activations'.
     private int _uniformRows = 16;
-    private readonly ExpertTileRun[] _runs = new ExpertTileRun[4];
+    private readonly ExpertTileRun[] _runs = new ExpertTileRun[ExpertTiles.MaxRuns];
+    private ExpertPairs[] _passPairs = [];
     private bool _inputQuantized;
     private GpuBufferRange[] _upDst = [];
     private ExpertWeights[] _upW = [];
@@ -383,6 +384,7 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
             _slotOf = new int[nExp];
             _onCpu = new bool[nExp];
             _passOf = new int[nExp];
+            _passPairs = new ExpertPairs[nExp];
             _held = new bool[nExp];
             _hitNow = new bool[nExp];
         }
@@ -1167,55 +1169,27 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         _b.Submit("moe experts");
     }
 
-    /// <summary>Appends the tiles of the GPU experts of the current pass, grouped by height, and records the grouped
-    /// GEMMs for them.</summary>
+    /// <summary>Cuts the pairs of the current pass's GPU experts into tiles (<see cref="ExpertTiles.Cut"/>, appended to
+    /// the tile table) and records the grouped GEMMs for them.</summary>
     private void RecordPass(ExpertPages pages)
     {
-        bool mixed = _b.Kernels.Paths.ExpertTiles != ExpertTilePath.Uniform;
-        int runs = 0;
-        foreach (int bm in mixed ? ExpertTiles.Heights : [_uniformRows])
-        {
-            int tile0 = _tilesUsed;
-            AppendTiles(bm, mixed);
-            if (_tilesUsed > tile0)
-            {
-                _runs[runs++] = new ExpertTileRun(bm, 0, 0, tile0, _tilesUsed - tile0);
-            }
-        }
-        if (runs > 0)
-        {
-            RecordGemms(pages, _runs.AsSpan(0, runs));
-        }
-    }
-
-    /// <summary>Appends the pass's tiles of <paramref name="bm"/> rows to the tile table: every tile of the uniform path,
-    /// or on the mixed ones (<paramref name="mixed"/>) those of this height (the full tiles are the tallest, an
-    /// expert's rest takes the smallest that holds it).</summary>
-    private void AppendTiles(int bm, bool mixed)
-    {
         ReadOnlySpan<int> distinct = _plan.Experts;
-        uint* tileTab = (uint*)(_m.Table.MappedPointer + _m.TilesOffset);
-        int step = mixed ? ExpertTiles.MaxRows : bm;
+        int experts = 0;
         for (int i = 0; i < distinct.Length; i++)
         {
             int e = distinct[i];
-            if (_onCpu[e] || _slotOf[e] < 0 || _passOf[e] != _pass)
+            if (!_onCpu[e] && _slotOf[e] >= 0 && _passOf[e] == _pass)
             {
-                continue;
+                (int start, int count) = _plan.PairsOf(i);
+                _passPairs[experts++] = new ExpertPairs(_slotOf[e], start, count);
             }
-            (int start, int count) = _plan.PairsOf(i);
-            for (int s = 0; s < count; s += step)
-            {
-                int rows = Math.Min(step, count - s);
-                if (mixed && ExpertTiles.Heights[ExpertTiles.HeightIndex(rows)] != bm)
-                {
-                    continue;
-                }
-                tileTab[_tilesUsed * 3] = (uint)_slotOf[e];
-                tileTab[_tilesUsed * 3 + 1] = (uint)(start + s);
-                tileTab[_tilesUsed * 3 + 2] = (uint)rows;
-                _tilesUsed++;
-            }
+        }
+        var table = new Span<uint>((uint*)(_m.Table.MappedPointer + _m.TilesOffset), _m.MaxTiles * ExpertTiles.TileUints);
+        int runs = ExpertTiles.Cut(_b.Kernels.Paths.ExpertTiles, _uniformRows, _passPairs.AsSpan(0, experts), table,
+            ref _tilesUsed, _runs);
+        if (runs > 0)
+        {
+            RecordGemms(pages, _runs.AsSpan(0, runs));
         }
     }
 
@@ -1282,6 +1256,13 @@ internal sealed unsafe class GpuMoeBody : IGpuBody
         if (kr.Int8Experts(down, nff) && GpuKernels.SwigluTilesCover(nff, down) && _lora is not { Down.Length: > 0 })
         {
             act = kr.QuantizedPlace(pairs, nff, down, input?.Xq.Length ?? 0);
+            if (act is null && input is not null)
+            {
+                // No room for both: the activations alone. The gate GEMM of each pass then quantizes the input itself, to
+                // the same place, before the SwiGLU writes there.
+                input = null;
+                act = kr.QuantizedPlace(pairs, nff, down, 0);
+            }
         }
         if (act is null)
         {

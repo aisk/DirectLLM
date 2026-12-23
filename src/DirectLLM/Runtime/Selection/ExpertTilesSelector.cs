@@ -74,33 +74,25 @@ internal sealed class ExpertTilesSelector : IKernelSelector
     internal static (uint[] Table, ulong OrderOffset, ExpertTileRun[] Runs) Tiles(ExpertTilePath path, GgmlType type,
         int[] counts)
     {
-        var table = new List<uint>();
-        var runs = new List<ExpertTileRun>();
-        int uniform = ExpertTiles.UniformRows((double)counts.Sum() / counts.Length);
-        foreach (int bm in path == ExpertTilePath.Uniform ? [uniform] : ExpertTiles.Heights.ToArray())
+        int pairs = counts.Sum(), start = 0, tiles = 0;
+        var experts = new ExpertPairs[counts.Length];
+        for (int e = 0; e < counts.Length; start += counts[e++])
         {
-            int tile0 = table.Count / 3, start = 0;
-            int step = path == ExpertTilePath.Uniform ? bm : ExpertTiles.MaxRows;
-            for (int e = 0; e < counts.Length; start += counts[e++])
-            {
-                for (int s = 0; s < counts[e]; s += step)
-                {
-                    int rows = Math.Min(step, counts[e] - s);
-                    if (path == ExpertTilePath.Uniform || ExpertTiles.Heights[ExpertTiles.HeightIndex(rows)] == bm)
-                    {
-                        table.AddRange([(uint)e, (uint)(start + s), (uint)rows]);
-                    }
-                }
-            }
-            if (table.Count / 3 > tile0)
-            {
-                (int bn, int nb) = ExpertTiles.Shape(path, type, bm);
-                runs.Add(new ExpertTileRun(bm, bn, nb, tile0, table.Count / 3 - tile0));
-            }
+            experts[e] = new ExpertPairs(e, start, counts[e]);
         }
-        ulong order = (ulong)table.Count * 4;
-        table.AddRange(Enumerable.Range(0, counts.Sum()).Select(p => (uint)p));
-        return ([.. table], order, [.. runs]);
+        // No tile is lower than 16 rows, so an expert has at most one that is not full.
+        var table = new uint[(pairs / 16 + counts.Length) * ExpertTiles.TileUints];
+        var runs = new ExpertTileRun[ExpertTiles.MaxRuns];
+        int used = ExpertTiles.Cut(path, ExpertTiles.UniformRows((double)pairs / counts.Length), experts, table,
+            ref tiles, runs);
+        for (int r = 0; r < used; r++)
+        {
+            (int bn, int nb) = ExpertTiles.Shape(path, type, runs[r].Bm);
+            runs[r] = runs[r] with { Bn = bn, Nb = nb };
+        }
+        int length = tiles * ExpertTiles.TileUints;
+        return ([.. table.AsSpan(0, length), .. Enumerable.Range(0, pairs).Select(p => (uint)p)], (ulong)length * 4,
+            runs[..used]);
     }
 
     public IEnumerable<KernelSpec> Kernels(DeviceCaps caps, string candidate)

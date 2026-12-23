@@ -170,6 +170,42 @@ public abstract class MoeChecks(DeviceFixture fixture, ITestOutputHelper output)
         }
     }
 
+    /// <summary>A quantization scratch with room for the activations of all pairs but not for the input beside them gives
+    /// the same bits: each pass then quantizes the input itself.</summary>
+    [SkippableFact]
+    public void ExpertGemmsWithoutRoomForTheInputCopyAreBitExact()
+    {
+        GpuDevice device = fixture.Require();
+        Skip.IfNot(device.SupportsInt8Dot, "no int8 dot products");
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Moe);
+        ModelConfig c = ModelArchitectures.ReadConfig(f);
+        const int n = 256;
+        ulong input = GpuKernels.QuantizedActivationBytes(n, c.EmbeddingLength);
+        ulong act = GpuKernels.QuantizedActivationBytes(n * c.ExpertUsedCount, c.ExpertFeedForwardLength);
+        float[]? reference = null;
+        foreach (ulong bytes in new[] { input + act, Math.Max(input, act) })
+        {
+            using var cpu = new CpuBackend(c, 8);
+            using var gpu = new GpuBackend(device, c, n, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
+            using GpuBuffer quant = device.CreateBuffer(bytes, GpuBufferKind.Device, "gemm-q8-test");
+            gpu.Kernels.QuantScratch = quant;
+            using var shared = new GpuMoeShared(gpu, cpu, f, new GpuMoeOptions
+            {
+                Mode = ExpertMode.Cache,
+                CacheSlots = 32,
+                PrefillMissPolicy = ExpertMissPolicy.Upload,
+                PrefillPassExperts = 3,
+            }, 4);
+            using var gpuMoe = GpuPreNormBlock.Moe(gpu, shared, f, 1);
+            using var kv = new KvCache([], 0);
+            HiddenState h = RandomHidden(n, c.EmbeddingLength, 5);
+            gpuMoe.Run(h, new BlockContext(0, kv, default));
+            float[] got = h.Span.ToArray();
+            reference ??= got;
+            Assert.Equal(reference, got);
+        }
+    }
+
     /// <summary>Qwen3.5 MoE (qwen35moe, <see cref="SyntheticModels.Qwen35Moe"/>: post_attention_norm before the router,
     /// Q5_K down experts, the gated shared expert): GpuMoeShared builds the CPU expert warmer from the model's FFN norm (it hard-coded
     /// ffn_norm.weight, so GPU init failed), and the GPU shared-expert MoE block matches the CPU one in CPU-expert mode
