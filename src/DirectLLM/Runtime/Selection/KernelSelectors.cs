@@ -13,8 +13,9 @@ internal static class KernelSelectors
 {
     /// <summary>Every selector.</summary>
     public static IReadOnlyList<IKernelSelector> All { get; } =
-        [new WaveReductionSelector(), Int8GemmSelector.KQuant, Int8GemmSelector.Q6K, Int8GemmSelector.Block32,
-            new ExpertTilesSelector(), new WeightBufferSelector(), new GdnLanesSelector(), new AttnTileShapeSelector(), new AttnPrefillSelector(),
+        [new WaveReductionSelector(), new MatVecShapeSelector(), new MatVecWaveSelector(), Int8GemmSelector.KQuant,
+            Int8GemmSelector.Q6K, Int8GemmSelector.Block32, new ExpertTilesSelector(), new WeightBufferSelector(),
+            new GdnLanesSelector(), new AttnTileShapeSelector(), new AttnWaveSelector(), new AttnPrefillSelector(),
             DmlGemmSelector.Dense, DmlGemmSelector.Q4];
 
     public static IKernelSelector? Find(string id, IReadOnlyList<IKernelSelector>? selectors = null) =>

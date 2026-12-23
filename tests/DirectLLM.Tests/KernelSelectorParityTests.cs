@@ -5,7 +5,8 @@ using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
 
-/// <summary>The parity theory over kernel-path candidates: on a device, every (selector, candidate) the device runs
+/// <summary>The parity theory over kernel-path candidates: on a device, every (selector, candidate) the device can run
+/// (<see cref="IKernelSelector.ForceGate"/>: also those the automatic choice skips there)
 /// passes its known-answer check, a full calibration rejects nothing and picks a runnable candidate, and a load with
 /// each candidate forced (<c>kernel=&lt;selector&gt;:&lt;candidate&gt;</c>) gives the logits of <c>kernel=default</c>
 /// on a synthetic model that runs the selector's kernels (the grouped-attention shape, tiled for attn-tile-shape,
@@ -29,7 +30,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
     private IKernelSelector Runnable(GpuDevice device, string selector, string candidate)
     {
         IKernelSelector s = KernelSelectors.Find(selector)!;
-        string? gate = s.Gate(device.Caps, candidate);
+        string? gate = s.ForceGate(device.Caps, candidate);
         Skip.If(gate is not null, gate);
         return s;
     }
@@ -102,7 +103,8 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
         string model = selector switch
         {
             GdnLanesSelector.SelectorId or ExpertTilesSelector.SelectorId => SyntheticModels.Qwen35Moe,
-            Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or DmlGemmSelector.DenseId or DmlGemmSelector.Q4Id =>
+            Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or MatVecShapeSelector.SelectorId or
+                MatVecWaveSelector.SelectorId or DmlGemmSelector.DenseId or DmlGemmSelector.Q4Id =>
                 SyntheticModels.Qwen3QuantMix,
             _ => SyntheticModels.Qwen3Grouped,
         };

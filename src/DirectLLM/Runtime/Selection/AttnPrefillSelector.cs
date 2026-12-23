@@ -96,13 +96,15 @@ internal sealed class AttnPrefillSelector : IKernelSelector
     private const int CheckRows = 128, CheckPos0 = 128;
 
     /// <summary>The paths of <paramref name="candidate"/> as a load runs them: the tiled kernel on auto with the tile
-    /// shapes the calibration chose, DirectML (where chosen) from <paramref name="minKeys"/> keys.</summary>
+    /// shapes and wave size the calibration chose, DirectML (where chosen) from <paramref name="minKeys"/> keys.</summary>
     private KernelPaths PathsFor(CalibrationContext context, string candidate, int minKeys)
     {
         GpuDevice d = context.Device;
         var tile = new AttnTileShapeSelector();
         string shape = context.Chosen?.Invoke(AttnTileShapeSelector.SelectorId) ?? tile.Default(d.Caps);
-        return tile.Apply(context.PathsFor(this, candidate), d.Caps, shape) with
+        var wave = new AttnWaveSelector();
+        string pin = context.Chosen?.Invoke(AttnWaveSelector.SelectorId) ?? wave.Default(d.Caps);
+        return wave.Apply(tile.Apply(context.PathsFor(this, candidate), d.Caps, shape), d.Caps, pin) with
         {
             TiledAttention = TiledAttentionMode.Auto,
             DmlAttentionMinKeys = minKeys,
