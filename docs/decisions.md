@@ -48,6 +48,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Super-batches on by default](#super-batches-on-by-default)
 - [Prefill estimate](#prefill-estimate)
 - [Expert copies on a copy queue, with route-ahead](#expert-copies-on-a-copy-queue-with-route-ahead)
+- [Expert GEMM tiles of mixed heights, one quantization per sub-batch](#expert-gemm-tiles-of-mixed-heights-one-quantization-per-sub-batch)
 - [Hot-expert preload after a load](#hot-expert-preload-after-a-load)
 - [Frames in flight: 8](#frames-in-flight-8)
 - [CPU workers bound to their cores (CPU-only models)](#cpu-workers-bound-to-their-cores-cpu-only-models)
@@ -978,6 +979,42 @@ The decode outliers (32.7, 29.3, 11.1) are single runs in which the memory gover
 Pre-staging missed its gate (+15% over super-batches): with 32 staging buffers it gained 1-2% (1094, 1144 / 1139, 1137 to 16K), and with 64 and 128 (192 and 384 MiB) the page cache lost the room and the runs read the SSD (one round: 948 and 669 to 16K). Promoting the inserts a prompt's last super-batch hits again, as batch-major order keeps them, lowered the decode hit rate (2K: 0.83 against 0.84; 64K: 0.77-0.79 against 0.80-0.82). The 1-3% lower decode at 64K after a super-batch prefill is the 32 slots the hidden states take (3285 against 3317) and the memory governor's page timing, which moves the 64K hit rate between 0.80 and 0.84 from run to run of one build.
 
 **What would change it.** A GPU without a separate copy engine (the copy queue then shares the compute engine's time, as before); a machine whose RAM holds the model (pre-staging would not cost the page cache); faster kernels, which would hand the bound back to the CPU's resolve and memcpy.
+
+## Expert GEMM tiles of mixed heights, one quantization per sub-batch
+**Decision (2026-12-23).** A prefill pass cuts each expert's pairs into tiles of 64 rows and one tile of the next height that fits the rest (16, 32, 48, 64), a dispatch per height without barriers between them (`expert-tiles`, default `mixed`). The batch's input is quantized once instead of once per pass, the SwiGLU covers only the pass's pairs and writes the quantized down input itself, passes take 24 uploaded experts instead of 16, and an int8 GEMM's last tile of at most 64 columns runs as a 64-column tile. Every one of these keeps the bits.
+
+**Why.** A 1024-token sub-batch gives an expert about 41 pairs, so one tile height per batch left many empty rows. Before, every pass quantized the whole input and ran the SwiGLU over every pair of the batch (1963 SwiGLU dispatches for 320 blocks).
+
+**Evidence** (RX 6800; ctxbench `--text docs --speculative off --decode 64 --debug calibration=off`, one text for both builds, a warm-up run, then the builds alternated, no other build or test running; median and half the range):
+
+| Model | Point | Runs each | Before | After | Decode before / after |
+|---|---|---|---|---|---|
+| Qwen4-35B-A3B | 0 → 2K, alone | 6 | 778 ± 5 | 787 ± 4 (+1.1%) | 45.5 / 45.5 |
+| Qwen4-35B-A3B | 0 → 2K, before the 16K point | 5 | 723 ± 1 | 717 ± 40 (one run 640) | 45.2 / 44.5 |
+| Qwen4-35B-A3B | 2K → 16K | 5 | 1481 ± 1 | 1555 ± 1 (+5.0%) | 51.7 / 51.4 |
+| Qwen3.5-35B-A3B | 0 → 16K | 3 | 1267 ± 75 | 1330 ± 147 (+5.0%; one slow run in each arm) | 53.6 / 53.1 |
+| Qwen3-30B-A3B | 0 → 16K | 3 | 714 ± 12 | 740 ± 12 (+3.8%) | 43.7 / 43.6 |
+
+This misses the gate of +10% at 16K. In a profiled run (`profile=all`, one per build) the kernels of Qwen4-35B-A3B's 2K → 16K fell from 8.30 to 7.31 s (-12%): expert GEMMs 2.51 → 2.15 s, SwiGLU 0.31 → 0.04 s, quantization 0.37 → 0.12 s. The GPU now waits more for the CPU's resolve and memcpy, so less than half of that reached the wall time.
+
+Exactness: `dllm dev parity` of 3070 positions against master's saved logits prints the same line for a second master run and for each of the three `expert-tiles` paths (KL -3.0e-7, the rounding of the saved file; top-1 100%).
+
+**Kept, not the default on the RX 6800** (`kernel=expert-tiles:<candidate>`, or chosen by `dllm calibrate`):
+
+| Candidate | Selector workload | Prefill to 16K, 3 runs each | Meant for |
+|---|---|---|---|
+| mixed | 1088 µs | 1457 ± 4 | the default |
+| mixed-small | 1071 µs (inside the 1.05 margin) | 1448 ± 78 (one run 1299) | fewer registers or less groupshared memory per core |
+| uniform | 1392 µs | 1428 ± 1 | GPUs where dispatches cost more than empty rows |
+
+**Tried and dropped:**
+- Split-K of 8 groups per CU instead of 16 for the int8 GEMMs: 10% faster on the 260x8192 hyper-connection projection (0.321 → 0.288 ms at 1024 rows), about 0.4% of the prefill's GPU time. The other order of the fp32 sums moves the logits by KL 1.9e-2 against master, as far as master is from llama.cpp (2.0e-2), so it cannot pass a KL < 1e-6 gate. `BENCH_GEMM_PARAMS=8,256` of `GpuBench gemmtune` still measures it.
+- Four blocks of K per stage in the dense int8 GEMMs (bit-exact): 2-3% faster on 4096x2048 and 2048x4096, 9% slower on 260x8192 (`BENCH_GEMM_NB=4`): at most 0.3% of the prefill, not worth another variant.
+- Passes of 8 and 32 uploaded experts: 1392 ± 2 and 1470 ± 41 tok/s against 1459 ± 8 at 16 and 1473 ± 1 at 24.
+
+The 64-column last tile took the 260x8192 projection from 0.349 to 0.321 ms (three alternations); the up projection (8192x256) already runs its best tile.
+
+**What would change it.** The CPU side of a layer's first sub-batch getting out of the GPU's way ([roadmap](roadmap.md#performance)); a planner batch other than 1024, which changes the pairs per expert. The planner's prefill constants were not refitted: its estimate for this run (1310 tok/s) was already below the measurement.
 
 ## Hot-expert preload after a load
 **Decision (2026-12-21).** A model whose experts go through a VRAM slot cache (Cache mode) keeps a list of the cache's experts, most recently used first (`hot-experts\<identity>.bin` under the cache folder), written at unload, before a rebuild and 5 minutes after the first forward pass since the last write. After a load the listed experts are uploaded into free slots while the engine has been idle for 0.5 s, never evicting anything a request used, as a background job beside the memory governor's idle check. On by default (`--hot-experts`, `EngineOptions.PreloadHotExperts`, the app's switch); the measurement commands leave it off. Resident experts, the prefill-only cache of `experts=cpu` and plans with the host expert arena keep no list. The design is in [design.md](design.md#moe-expert-cache) ("Hot-expert preload").
