@@ -278,7 +278,7 @@ A selector (`Runtime/Selection`, `IKernelSelector`) is a named decision:
 
 A candidate that is not bit-exact with the default may be chosen by measurement if its accuracy against the reference (llama.cpp's logits) is no worse than the default's. `lanes8` of `gdn-lanes` meets this and is chosen on AMD; `split8` of `int8-gemm-tiles` is not timed there yet ([roadmap](roadmap.md#directml-and-other-hardware)).
 
-Its source stamp hashes its id, version, candidates and the expanded sources of its shader files. `KernelSelectors.All` lists them in calibration order (a selector after those whose choice it is timed on, the matvec ones and `int8-gemm-tiles` last so they do not take the first load's budget from the others):
+Its source stamp hashes its id, version, candidates, the expanded sources of its shader files and its prior on the device (the `AdapterDefaults` row's candidate, else the class prior), because a result only holds against the prior it was compared with. Changing a prior or a row therefore measures that selector again, where the prior changed. A change of the stamp itself measures all of them again, over as many loads as `calibration-budget` needs (two on the RX 6800); until its turn a selector runs its checked prior. `KernelSelectors.All` lists them in calibration order (a selector after those whose choice it is timed on, the matvec ones and `int8-gemm-tiles` last so they do not take the first load's budget from the others):
 
 | Selector | Chooses | Candidates (default and prior) |
 |---|---|---|

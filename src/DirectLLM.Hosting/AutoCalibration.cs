@@ -122,7 +122,7 @@ public static class AutoCalibration
             return false;
         }
         string why = cached is null ? "first use"
-            : KernelSelectors.All.Any(s => cached.Selector(s.Id) is not { } rec || rec.Stamp != stamp(s)) ? "kernels changed"
+            : KernelSelectors.All.Any(s => cached.Selector(s.Id) is not { } rec || rec.Stamp != stamp(s)) ? "kernels or priors changed"
             : "continuing";
         log($"Checking kernel paths on {device.AdapterName} ({why}; cached, `dllm calibrate --full` measures all)");
         try

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -27,9 +28,12 @@ internal static class KernelSelectors
     /// <see cref="AdapterDefaults"/> row where it names one the device runs, else the class prior. A gain that a report
     /// measured on whole prompts can be too small for the margin of a short workload, which would undo the row.</summary>
     internal static string PriorOf(IKernelSelector selector, DeviceCaps caps, IReadOnlyList<AdapterRow>? rows = null) =>
+        RowOf(selector, caps, rows) is { } row && selector.Candidates.Contains(row) && selector.Gate(caps, row) is null
+            ? row : selector.Prior(caps);
+
+    private static string? RowOf(IKernelSelector selector, DeviceCaps caps, IReadOnlyList<AdapterRow>? rows) =>
         AdapterDefaults.KernelFor(selector.Id, caps.AdapterName, string.Create(
-            System.Globalization.CultureInfo.InvariantCulture, $"{caps.VendorId:x4}:{caps.DeviceId:x4}"), rows) is { } row &&
-        selector.Candidates.Contains(row) && selector.Gate(caps, row) is null ? row : selector.Prior(caps);
+            System.Globalization.CultureInfo.InvariantCulture, $"{caps.VendorId:x4}:{caps.DeviceId:x4}"), rows);
 
     /// <summary>Parses the value of <c>kernel=</c>: <c>&lt;selector&gt;:&lt;candidate&gt;</c> (the candidate must be
     /// one of the selector's, whether this device runs it is checked at load), or with a selector pattern ending in
@@ -68,12 +72,23 @@ internal static class KernelSelectors
 
     /// <summary>The source stamp of <paramref name="selector"/>: a hash of its id, version, candidates and the
     /// expanded sources of its shader files (<paramref name="source"/> gives a file's text as compiled; null: the
-    /// embedded shaders). A change to any of them measures the selector again; nothing else does.</summary>
-    public static string Stamp(IKernelSelector selector, Func<string, string>? source = null)
+    /// embedded shaders), and of its prior on <paramref name="caps"/> (null: left out): a comparison is against the
+    /// prior, so its result does not hold for another one. A change to any of them measures the selector again;
+    /// nothing else does.</summary>
+    public static string Stamp(IKernelSelector selector, Func<string, string>? source = null, DeviceCaps? caps = null,
+        IReadOnlyList<AdapterRow>? rows = null) =>
+        Hash(selector, source, caps is null ? null : StampedPrior(selector, caps, rows));
+
+    /// <summary>The prior as the stamp has it: an adapter row's candidate even where the device cannot run it, so a
+    /// device opened with DirectML and one without (<see cref="PriorOf"/> differs) give one stamp.</summary>
+    private static string StampedPrior(IKernelSelector selector, DeviceCaps caps, IReadOnlyList<AdapterRow>? rows = null) =>
+        RowOf(selector, caps, rows) ?? selector.Prior(caps);
+
+    private static string Hash(IKernelSelector selector, Func<string, string>? source, string? prior)
     {
         var b = new StringBuilder();
         b.Append(selector.Id).Append('|').Append(selector.Version).Append('|')
-            .AppendJoin(',', selector.Candidates).Append('\n');
+            .AppendJoin(',', selector.Candidates).Append('|').Append(prior).Append('\n');
         if (selector.ShaderFiles.Count > 0)
         {
             source ??= EmbeddedSource;
@@ -89,22 +104,23 @@ internal static class KernelSelectors
 
     private static string EmbeddedSource(string file) => s_embedded.Value.ExpandedSource(file);
 
-    /// <summary>The stamp function of a device: its compiler's sources (which honour a shader source override). A
-    /// selector's stamp is hashed once per compiler (the embedded shaders: once per process) and kept: a load resolves
+    /// <summary>The stamp function of a device: its compiler's sources (which honour a shader source override) and its
+    /// priors. A selector's stamp is hashed once per compiler and prior (the embedded shaders: once per process) and kept: a load resolves
     /// and a calibration stores every selector's stamp, each several times.</summary>
     public static Func<IKernelSelector, string> StampsOf(GpuDevice? device)
     {
         if (device is null)
         {
-            return s => s_embeddedStamps.GetValue(s, selector => Stamp(selector));
+            return s => s_embeddedStamps.GetOrAdd((s, null), key => Hash(key.Selector, null, null));
         }
         ShaderCompiler compiler = device.Compiler;
-        ConditionalWeakTable<IKernelSelector, string> stamps = s_stamps.GetValue(compiler, _ => new());
-        return s => stamps.GetValue(s, selector => Stamp(selector, compiler.ExpandedSource));
+        DeviceCaps caps = device.Caps;
+        ConcurrentDictionary<(IKernelSelector Selector, string? Prior), string> stamps = s_stamps.GetValue(compiler, _ => new());
+        return s => stamps.GetOrAdd((s, StampedPrior(s, caps)), key => Hash(key.Selector, compiler.ExpandedSource, key.Prior));
     }
 
-    private static readonly ConditionalWeakTable<IKernelSelector, string> s_embeddedStamps = new();
+    private static readonly ConcurrentDictionary<(IKernelSelector Selector, string? Prior), string> s_embeddedStamps = new();
 
-    private static readonly ConditionalWeakTable<ShaderCompiler, ConditionalWeakTable<IKernelSelector, string>> s_stamps =
-        new();
+    private static readonly ConditionalWeakTable<ShaderCompiler,
+        ConcurrentDictionary<(IKernelSelector Selector, string? Prior), string>> s_stamps = new();
 }

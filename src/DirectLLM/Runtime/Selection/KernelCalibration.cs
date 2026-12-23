@@ -383,7 +383,7 @@ internal static class KernelCalibration
             }
             if (old is not null && old.Stamp != stamp && old.Stamp.Length > 0)
             {
-                log($"Kernel paths: {s.Id}: its kernels or candidates changed; measuring it again");
+                log($"Kernel paths: {s.Id}: its kernels, candidates or prior changed; measuring it again");
             }
             var rec = new SelectorRecord { Stamp = stamp, State = SelectorState.Pending };
             foreach (string c in s.Candidates)

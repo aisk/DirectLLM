@@ -217,6 +217,48 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Equal(KernelSelectors.Stamp(hlsl, _ => "x"), KernelSelectors.Stamp(hlsl, _ => "y")); // no shader files
     }
 
+    /// <summary>A result holds against the prior it was compared with. With another prior the selector is checked and
+    /// measured again: a candidate kept only because the new prior did not beat it by the margin gives way.</summary>
+    [Fact]
+    public void AChangedPriorMeasuresTheSelectorAgain()
+    {
+        AdapterRow[] rows = [new("RX 6800") { Kernels = new Dictionary<string, string> { ["s"] = "b" } }];
+        static string Stamp(IKernelSelector s) => KernelSelectors.Stamp(s, null, Rx6800);
+        Fake Selector(string prior) => new("s", ["a", "b", "c"], prior: prior) { TimeFn = c => c == "b" ? 0.98e-3 : 1e-3 };
+        KernelFile Calibrate(CalibrationMode mode, Fake s) => KernelCalibration.Run(new CalibrationContext(null), Rx6800, Key,
+            new KernelCalibration.Request { Mode = mode }, _dir, _ => { }, Stamp, [s]);
+        KernelChoice Chosen(Fake s) => KernelChoices.Resolve(Rx6800, Rx6800.AdapterName, "1002:73bf:00000000:c3",
+            new DebugOptions(), KernelStore.Read(Key, _dir), Stamp, [s], []).Choices.Single();
+
+        // Checked, not timed: the new prior is checked before it is used.
+        KernelFile f = Calibrate(CalibrationMode.Quick, Selector("a"));
+        Assert.Equal((SelectorState.Checked, "a"), (f.Selector("s")!.State, f.Selector("s")!.Prior));
+        Fake b = Selector("b");
+        Assert.True(KernelCalibration.NeedsWork(f, CalibrationMode.Quick, Stamp, [b]));
+        f = Calibrate(CalibrationMode.Quick, b);
+        Assert.Contains("b", b.Checked);
+        Assert.Equal("b", f.Selector("s")!.Prior);
+
+        // Measured: b is faster than a by less than the margin, so each keeps itself as the prior.
+        f = Calibrate(CalibrationMode.Auto, Selector("a"));
+        Assert.Equal((SelectorState.Measured, "a", "a"), (f.Selector("s")!.State, f.Selector("s")!.Prior, f.Selector("s")!.Chosen));
+        Assert.False(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, Stamp, [Selector("a")]));
+        Assert.True(KernelCalibration.NeedsWork(f, CalibrationMode.Auto, Stamp, [Selector("b")]));
+        Assert.Equal(("b", ChoiceSource.Prior), (Chosen(Selector("b")).Candidate, Chosen(Selector("b")).Source));
+        f = Calibrate(CalibrationMode.Auto, Selector("b"));
+        Assert.Equal((SelectorState.Measured, "b", "b"), (f.Selector("s")!.State, f.Selector("s")!.Prior, f.Selector("s")!.Chosen));
+
+        // An adapter row is the prior where it applies, and only there; one the device cannot run counts too.
+        Fake gated = new("s", ["a", "b"], prior: "a") { GateFn = c => c == "b" ? "no DirectML" : null };
+        Fake open = new("s", ["a", "b"], prior: "a");
+        Assert.NotEqual(Stamp(open), KernelSelectors.Stamp(open, null, Rx6800, rows));
+        Assert.Equal(KernelSelectors.Stamp(gated, null, Rx6800, rows), KernelSelectors.Stamp(open, null, Rx6800, rows));
+        Assert.Equal(Stamp(open), KernelSelectors.Stamp(open, null, Rx6800 with { AdapterName = "Other" }, rows));
+        // The RX 6000 rows name split16-long, the class prior is split16.
+        var tiles = new Int8GemmTilesSelector();
+        Assert.NotEqual(Stamp(tiles), KernelSelectors.Stamp(tiles, null, Rx6800 with { AdapterName = "AMD Radeon RX 7800 XT" }));
+    }
+
     /// <summary>A selector timed on another's choice is measured again when that choice changes, and only then.</summary>
     [Fact]
     public void AChangedChoiceMeasuresTheSelectorsThatDependOnItAgain()
