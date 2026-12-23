@@ -22,10 +22,17 @@ using DirectLLM.Gpu;
 //   [expertgemm --types Q4_K,Q6_K,Q8_0]
 // D3D12 predication for MoE decode without a route wait, on a device of its own (options: PredicationBench.cs):
 //   [predication --only skip,boundary,poll,chain --quick --json PATH]
+// Expert pages in VRAM that the CPU writes directly, on devices of its own (options: GpuUploadBench.cs):
+//   [gpu-upload --file MODEL.gguf --debug-layer --quick --only create,use --json PATH]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
 if (args.Contains("predication"))
 {
     Environment.ExitCode = PredicationBench.Run(args);
+    return;
+}
+if (args.Contains("gpu-upload"))
+{
+    Environment.ExitCode = GpuUploadBench.Run(args);
     return;
 }
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
