@@ -10,6 +10,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Decode matvec: GGUF blocks in VRAM, several rows per thread](#decode-matvec-gguf-blocks-in-vram-several-rows-per-thread)
 - [Uploads and weights in system memory](#uploads-and-weights-in-system-memory)
 - [Expert pages in the GPU upload heap: correct, no faster on the RX 6800](#expert-pages-in-the-gpu-upload-heap-correct-no-faster-on-the-rx-6800)
+- [Copies straight from system memory: faster, not built](#copies-straight-from-system-memory-faster-not-built)
 - [Submission granularity and TDR](#submission-granularity-and-tdr)
 - [Timing: many iterations per timestamp region](#timing-many-iterations-per-timestamp-region)
 - [DirectML for linear layers: only where the dml-gemm kernel paths time it faster](#directml-for-linear-layers-only-where-the-dml-gemm-kernel-paths-time-it-faster)
@@ -37,6 +38,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Decode uploads by admission, after the CPU compute](#decode-uploads-by-admission-after-the-cpu-compute)
 - [Decode copies on the copy queue](#decode-copies-on-the-copy-queue)
 - [Predication cannot pay for the decode route wait](#predication-cannot-pay-for-the-decode-route-wait)
+- [Decode readback: no copies beats fewer copies](#decode-readback-no-copies-beats-fewer-copies)
 - [KV cache grows on demand](#kv-cache-grows-on-demand)
 - [Qwen4 decode past 2K follows the expert cache](#qwen4-decode-past-2k-follows-the-expert-cache)
 - [Long prefill of Qwen4](#long-prefill-of-qwen4)
@@ -148,6 +150,38 @@ dotnet run -c Release --project tools/GpuBench -- gpu-upload --file <model.gguf>
 ```
 
 `--threads N` changes the CPU threads, `--only cpu-write` runs the rate alone.
+
+## Copies straight from system memory: faster, not built
+**Decision (2026-12-23).** Expert uploads keep their staging buffers. The copy queue can read experts straight from the RAM that holds them, through a D3D12 heap opened over that memory, and does so 1.25x as fast as today's path. It is still not built: Microsoft documents existing heaps for diagnostic purposes only ([Microsoft](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_existing_heaps)), and the default plan, experts in the mapped model file, cannot use them. At most it becomes an opt-in path for the RAM-arena plan (`expert-source=arena`), which the project owner has to decide. The spike stays in the tree (`GpuBench existing-heap`).
+
+**Why.**
+- **The mapped file does not work.** Every read-only mapping or view of a file was refused (E_INVALIDARG). Only copy-on-write views open, and opening one takes its RAM: trimming the view gives none back. The whole of Qwen3-30B-A3B's file (17.3 GiB) would take that much RAM and about 12 s to open (extrapolated); Qwen4-35B-A3B's (34.7 GiB) does not fit in 32 GB.
+- **An arena works**, but is pinned while its heap is open, and the memory governor gives arena slots back to Windows by decommitting them, which the documentation says is prevented under an open heap ([Microsoft](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_createallocationflags)). `--only free` tests that; it has not been run.
+
+**Evidence** (RX 6800, driver 32.0.21018.14, Windows build 26320, 32 GB, 2026-12-23; experts of 3 MiB, 8 threads, 4 GiB per figure, median of 3). **One full run only**: the memory guard stopped the second during the first section, 70 MiB short of the RAM it started that step with, against a limit of 48.
+
+| GB/s, region of 1 GiB | arena (`VirtualAlloc`) | copy-on-write view of the model |
+|---|---|---|
+| staging + copy queue, pages mapped (today) | 11.1 | 11.1 |
+| existing heap, open | 13.9 | 13.9 |
+| the same, beside a memcpy | 13.7 | 13.6 |
+| copy queue alone, staging buffers nobody fills | 13.7 | 13.7 |
+| open the heap and copy once | 6.7 | 5.2 |
+| staging + copy queue, first touch of each page | - | 5.2 |
+
+- RAM is taken when the heap opens, one for one (0.98-1.03 MiB per MiB of untouched memory), and `Evict` does not return it. Opening took 0.15 s per GiB of arena and 0.72 of file.
+- Cold pages are slower than today: 256 MiB from the disk at 0.38 GB/s with the open, 0.54 through staging.
+- Every form that opened and took a buffer gave the right bytes on both queues. Buffers need `AllowCrossAdapter` and the region an alignment of 64 KiB. The debug layer only complained about the forms that were refused.
+
+**What would change it.** The owner accepting an API meant for diagnostics, as an opt-in; then a second full run, `--only free` and the arena's shrinking come first. Or a documented way to do the same.
+
+```
+dotnet run -c Release --project tools/GpuBench -- existing-heap --dry-run                                         # the steps and their RAM, no GPU
+dotnet run -c Release --project tools/GpuBench -- existing-heap --quick --debug-layer                             # which forms work
+dotnet run -c Release --project tools/GpuBench -- existing-heap --file <model.gguf> --json existing-heap.json     # the verdict
+```
+
+The run keeps 8 GiB of RAM free and exits with 2 when it stops to protect the machine.
 
 ## Submission granularity and TDR
 **Decision.** Submit per layer in prefill and every few layers in decode, so each submission stays far below the Windows TDR limit (about 2 s) and the desktop stays responsive. Details in [design.md](design.md#device-and-submission).
@@ -304,7 +338,7 @@ The `GpuBench` DirectML sections (`dmlinfo`, `dmllinear`, `dmlint4`, `dmlmha`, `
 - **Every DirectML path keeps its own kernel as fallback** (one warning, then own).
 - **Attention:** `dmlsweep` gives the crossover per row count (minimum keys, or "never"). The `attn-prefill` kernel path times DirectML against the own kernels on the adapter and chooses it at 1.3x; `DmlAttentionMinKeys` (`dml-attention-min-keys`, an `AdapterDefaults` row) is the threshold inside the `dml` candidate.
 - **`gemmtune`** decides the GEMM tile and split per shape, and with it whether the compute unit count in `AdapterDefaults` is right for the adapter.
-- **`gpu-upload`** decides whether expert pages in the GPU upload heap are worth building as a candidate ([decision](#expert-pages-in-the-gpu-upload-heap-correct-no-faster-on-the-rx-6800)), **`predication`** whether several MoE layers per submission are ([decision](#predication-cannot-pay-for-the-decode-route-wait)). Both print their verdict.
+- **`gpu-upload`** decides whether expert pages in the GPU upload heap are worth building as a candidate ([decision](#expert-pages-in-the-gpu-upload-heap-correct-no-faster-on-the-rx-6800)), **`predication`** whether several MoE layers per submission are ([decision](#predication-cannot-pay-for-the-decode-route-wait)), **`readback`** how decode should bring a layer's routing to the CPU ([decision](#decode-readback-no-copies-beats-fewer-copies)) and **`existing-heap`** whether expert copies can skip the staging buffers ([decision](#copies-straight-from-system-memory-faster-not-built)). Each prints its verdict.
 
 Method, as in the evaluation: weights rotated over at least 512 MiB of copies; the median of 5 timed regions of many back-to-back calls (see [Timing](#timing-many-iterations-per-timestamp-region)); own and DirectML alternated; casts included (the engine's activations are fp32); compile time, temporary bytes and CPU record cost noted.
 
@@ -751,7 +785,7 @@ Qwen4-35B-A3B with `--speculative auto`: 60.9 → 65.2 (+7.2%, 570 of 685 drafts
 - **Polling a status word instead of the fence** gains nothing here: the word became visible about 55 µs before the fence whether 0.2 or 1 ms of work followed it, so it arrives with the end of the submission. It is not allowed either: the documentation asks for a fence before the CPU reads, and `WriteBufferImmediate`'s marker-out may land before other caches are flushed ([specification](https://microsoft.github.io/DirectX-Specs/d3d/D3D12WriteBufferImmediate.html)).
 - Not simulated: memory bandwidth (the load is ALU only), the engine's own recording time, the CPU expert warmer.
 
-**What would change it.** A device where a run of the spike saves 7.4% of its decode step at the hit rate it decodes at: one with dear submissions and cheap copies, whose cache holds nearly every expert. It would be a key beside the synchronous path. On the RX 6800 what is left is the copies: a decode layer records five (ids, weights, normalized input, slot table, status word) and a sixth with the lookahead ([roadmap](roadmap.md#performance)).
+**What would change it.** A device where a run of the spike saves 7.4% of its decode step at the hit rate it decodes at: one with dear submissions and cheap copies, whose cache holds nearly every expert. It would be a key beside the synchronous path. On the RX 6800 what is left is the copies, six per decode layer by default ([Decode readback](#decode-readback-no-copies-beats-fewer-copies)).
 
 ```
 dotnet run -c Release --project tools/GpuBench -- predication --quick --debug-layer        # states and correctness, its times mean nothing
@@ -759,6 +793,35 @@ dotnet run -c Release --project tools/GpuBench -- predication --json predication
 ```
 
 It exits with 1 when a check fails, as the indirect count does on the RX 6800.
+
+## Decode readback: no copies beats fewer copies
+**Decision (2026-12-23).** Go for a cheaper readback of a MoE layer's routing in Cache-mode decode. Best is no copy at all: the slot map kernel writes what the CPU needs into write-back system memory. Fewer copies from one packed buffer are the next best. The engine change is separate work ([roadmap](roadmap.md#performance)); the spike stays in the tree (`GpuBench readback`).
+
+**Why.** By default a decode layer records six copies: ids, weights, normalized input, slot table, the residual (for the expert warmer or the lookahead) and the status word. In the spike they cost 17.8-20.2 µs a layer, 0.79-0.94 ms a step; the slot map dispatch, which stays, costs 6.5-7.0 µs more. The six transitions are not the cost: one barrier call for all of them saves about 1 µs.
+
+**Evidence** (RX 6800, driver 32.0.21018.14, 2026-12-23; synthetic decode chains through the engine's device, top-k and slot map kernels, with the sizes of Qwen3-30B-A3B (48 layers) and Qwen4-35B-A3B (40), 0 and 5-6% of the layers with misses; two runs of 20 interleaved rounds x 30 steps). µs saved per layer against the six copies, the range of the eight medians:
+
+| Way | saved per layer | gate | needs |
+|---|---|---|---|
+| shader writes to write-back memory, no copy | 16.0-16.6 | 8 | the slot map kernel writes all the results |
+| one copy from a packed buffer | 9.2-10.1 | 8 | the same |
+| three copies | 9.5-10.3 | 4 | the ids bound as a UAV in `moe_map.hlsl` |
+| four copies | 7.3-7.9 | 4 | no shader change |
+| six copies, one barrier call | 1.0-1.1 | 2 | |
+| shader writes to write-combined memory | -64.2 to 3.2 | 8 | |
+| the same, read with streaming loads | -193.4 to -11.9 | 8 | |
+
+- Write-back memory saves 0.78-0.79 ms a step on the Qwen3 sizes and 0.64-0.66 on Qwen4's: projected on decode steps of 11.7 and 15 ms, 7.1-7.3% and 4.5-4.6%. No engine run has confirmed it.
+- Write-combined memory loses because the CPU reads it slowly: a hit layer's routing and residual of 32 KiB take 115 µs with plain loads, against 1.2 µs from write-back memory. This is the engine's `HostVisible` kind, so the direct path needs another buffer kind.
+- Every value the CPU read was right, in 200 rounds per buffer kind and in the chains. The debug layer is silent about both custom heaps; a buffer in a READBACK heap cannot have `AllowUnorderedAccess` (E_INVALIDARG).
+- The first run's Qwen3 chain without misses was noisy (p10 of one copy -6 µs); the second was not. Its medians are in the ranges above.
+
+**What would change it.** An engine run where decode does not gain, or a GPU that writes system memory slowly: there the packed copies are the choice, so both ways are worth a selectable path. The spike prints a verdict per way.
+
+```
+dotnet run -c Release --project tools/GpuBench -- readback --quick --debug-layer     # states and correctness, its times mean nothing
+dotnet run -c Release --project tools/GpuBench -- readback --json readback.json      # the verdict
+```
 
 ## KV cache grows on demand
 **Decision (2026-12-12).** A GPU KV layer starts with 4096 positions and grows before the forward pass that needs it, in steps of 4096, one layer at a time, waiting until each layer's old buffers are gone (since 2026-12-22 in place, in tiled buffers: [KV cache in tiled buffers](#kv-cache-in-tiled-buffers)). The plan decides everything with the full context's KV and lends a slot cache the VRAM in between; a growing KV takes cache pages back through the memory governor and a shrinking one returns them ([design.md](design.md#planner-and-calibration)).

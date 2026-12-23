@@ -602,7 +602,7 @@ Raw prompts: `engine.Tokenize(text, parseSpecial, addBos)` gives the ids `Sessio
 - `src/DirectLLM.App`: the WinUI 3 app; `src/DirectLLM.App.Core`: its view models and stores (plain `net10.0`).
 - `tools/AppShot`: captures a window with Windows Graphics Capture (`tools/app-screenshot.ps1`).
 - `tools/agent-probe.ps1`: runs one code agent (`claude`, `codex`, `opencode`, `crush`) non-interactively against `dllm serve --dump-requests` in a scratch folder with an isolated configuration (variables, CLI flags and app-owned files only; the user's agent configuration is not written), and records its requests (docs/design-app.md, phase 0). `tests/DirectLLM.Server.Tests/Fixtures/Agents` holds sanitized recordings, replayed by `AgentCompatTests`.
-- `tools/GpuBench`: the kernel benchmark, and two hardware spikes (`gpu-upload`, `predication`) for GPUs other than the RX 6800.
+- `tools/GpuBench`: the kernel benchmark, and four hardware spikes (`gpu-upload`, `predication`, `readback`, `existing-heap`) to run on other GPUs.
 - `tools/CpuBench`: the CPU decode benchmark (DRAM bandwidth, a one-token MoE layer, dense layer matvecs).
 - `tests/DirectLLM.Tests`: engine tests (`TestSupport`: shared helpers); `tests/DirectLLM.Server.Tests`: the server; `tests/DirectLLM.Cli.Tests`: `dllm`'s parsing and commands; `tests/DirectLLM.App.Tests`: the app's view models and stores.
 - `docs/`: user guides, design, contributor guides, decisions, roadmap and history (index in [`README.md`](README.md)).
