@@ -23,7 +23,7 @@ internal sealed class GdnLanesSelector : IKernelSelector
 
     public string Description => "threads per state column of the Gated DeltaNet recurrence (gdn_recurrent.hlsl): lanes2, lanes4 or lanes8";
 
-    public string Version => "1";
+    public string Version => "2";
 
     public IReadOnlyList<string> Candidates { get; } = [Lanes2, Lanes4, Lanes8];
 
@@ -85,16 +85,17 @@ internal sealed class GdnLanesSelector : IKernelSelector
         })).Value;
         // Prefill and decode are timed apart and weigh equally (the geometric mean of the two): a 256-token batch is
         // about 90% of their summed time, so a sum would let a prefill gain hide a decode loss.
-        double p = AdaptiveTiming.SecondsPerPass((_, _) => AdaptiveTiming.GpuSeconds(d, "calibration gdn-lanes prefill",
-            () => prefill.Run(k)), 1, 1, 7, AdaptiveTiming.Statistic.Median);
-        double t = AdaptiveTiming.SecondsPerPass((first, count) => AdaptiveTiming.GpuSeconds(d, "calibration gdn-lanes decode",
-            () =>
+        // Each is one dispatch. A region around one reads next to nothing on the RX 6800, 6 us for a prefill of 360
+        // (docs/decisions.md, "Timing"): many to a region.
+        double Seconds(RecurrenceCase c, string what) => AdaptiveTiming.SecondsPerRep(reps =>
+            AdaptiveTiming.GpuSeconds(d, $"calibration gdn-lanes {what}", () =>
             {
-                for (int u = first; u < first + count; u++)
+                for (int i = 0; i < reps; i++)
                 {
-                    decode.Run(k);
+                    c.Run(k);
                 }
-            }), 8, 1.0 / 8, 7, AdaptiveTiming.Statistic.Median);
+            }), 32, 7, AdaptiveTiming.Statistic.Median);
+        double p = Seconds(prefill, "prefill"), t = Seconds(decode, "decode");
         return double.IsFinite(p) && double.IsFinite(t) ? Math.Sqrt(p * t) : double.NaN;
     }
 

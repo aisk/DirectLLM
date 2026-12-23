@@ -130,7 +130,14 @@ Current matvec rates are in [design.md](design.md#performance-measured).
 
 **What would change it.** A driver on which a single-dispatch region reads correctly; re-check with `GpuBench` sections that time one dispatch against the wall clock.
 
-**Superseded (2026-12-21).** The cost-model calibration now measures the error of single-dispatch regions on each adapter (`CostModel.TimestampError`, [design.md](design.md#rates-compute-units-and-submission-limits)); on the RX 6800 with today's driver they read within 1% ([Kernel paths on the RX 6800](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)), so the one-dispatch-short reading above is not reproduced there now. The probe and the benchmarks keep their repeated regions, and above a 20% error the read probe repeats its windows.
+**Superseded (2026-12-21).** The cost-model calibration now measures the error of single-dispatch regions on each adapter (`CostModel.TimestampError`, [design.md](design.md#rates-compute-units-and-submission-limits)); on the RX 6800 with today's driver they read within 1% ([Kernel paths on the RX 6800](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)), so for these the one-dispatch-short reading above is not reproduced there now. The probe and the benchmarks keep their repeated regions, and above a 20% error the read probe repeats its windows.
+
+**Still there for other kernels (2026-12-23).** The calibration's 1% holds for the matvecs it times, not for every kernel. On the same RX 6800 a region around one 48x128 int8 expert GEMM (`gemm_q8_expert.hlsl`, 11 tiles, four blocks per stage) read 6 µs, around two 160 µs and around eight 1086 µs, each time one dispatch of about 155 µs short, and the output bits were right. The 16, 32 and 64-row tiles in the same test read correctly (194, 385 and 1536 µs for one, two and eight of the 16-row one). So `CostModel.TimestampError` cannot vouch for a kernel it does not run, and a selector that times one dispatch per region may compare a dispatch with nothing.
+
+- `gdn-lanes` timed one 256-token dispatch per region. That region reads 6 µs with 2, 4 or 8 lanes alike, though the list holds no other dispatch; 32 dispatches read 11230 µs with 4 lanes, 351 each (366 by the wall clock). The old 18 µs was therefore the geometric mean of nothing and 8 decode dispatches. It now puts up to 32 dispatches in a region and chooses `lanes8` ([numbers](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)). So a list of one dispatch is not safe either: the F32 GEMM that read right alone is one kernel.
+- `attn-tile-shape`, `attn-prefill` and the prefill part of `attn-wave` also time one attention pass per region. Their times on the RX 6800 (0.7-4.5 ms) show no short reading. `weight-buffers` times one matvec per region, the same kernel for both candidates, on integrated GPUs only.
+- `gemm-*` and `dml-gemm*` have regions with one large GEMM beside small dispatches, so a missing one would weigh as much there. Their recorded times give 20 TOPS int8 and 12 TFLOP/s fp32 (`gemm-q4k`), 10 TFLOP/s and 22 TOPS (the own GEMMs of `dml-gemm` and `dml-gemm-q4`), the rates of the benchmarks, so nothing was missing on this card.
+- `matvec-*` have two or three equal matvecs in a region, the cost model's matvecs and GEMMs seven matrices; their rates agree with the benchmarks too. `wave-reduction`, `expert-tiles` and `int8-gemm-tiles` repeat their kernels within a region.
 
 ## DirectML for linear layers: only where the dml-gemm kernel paths time it faster
 Titled "not used" until 2026-12-21, when the `dml-gemm` and `dml-gemm-q4` kernel paths were added.
@@ -279,7 +286,7 @@ BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench --
 ```
 
 ## Kernel paths on the RX 6800: measured, today's choices kept
-**Decision.** On the RX 6800 every kernel-path selector keeps the choice the engine made before measured selection (design.md, "Kernel paths"): wave32 reductions, int8 prefill GEMMs for every weight class, 4 DeltaNet lanes, staged weights, the own GEMMs over DirectML. `KernelChoices.Rx6800Int8Speedup`, the planner's prefill scale when fp32 GEMMs are chosen, stays 1.6.
+**Decision.** On the RX 6800 every kernel-path selector keeps the choice the engine made before measured selection (design.md, "Kernel paths"): wave32 reductions, int8 prefill GEMMs for every weight class, 4 DeltaNet lanes (8 since the timing was corrected, below), staged weights, the own GEMMs over DirectML. `KernelChoices.Rx6800Int8Speedup`, the planner's prefill scale when fp32 GEMMs are chosen, stays 1.6.
 
 **Measured** (`dllm calibrate --full --reset`, 2026-12-21, driver 32.0.21018.14, DirectML 1.15.2; another process held 4.5 GiB of VRAM, 11.8 GiB free):
 
@@ -289,12 +296,30 @@ BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench --
 | `gemm-q4k` | int8 | int8 4876 µs, fp32 8506 µs (int8 1.74x) |
 | `gemm-q6k` | int8 | int8 5616 µs, fp32 8622 µs (1.54x) |
 | `gemm-q8` | int8 | int8 4522 µs, fp32 8216 µs (1.82x) |
-| `gdn-lanes` | lanes4 | lanes8 17.8 µs (1.05x, not above the margin), lanes4 18.7 µs, lanes2 22.9 µs (0.82x) |
+| `gdn-lanes` | lanes4, now lanes8 (below) | lanes8 17.8 µs (1.05x, not above the margin), lanes4 18.7 µs, lanes2 22.9 µs (0.82x): the prefill region read almost nothing |
 | `weight-buffers` | staging | the only candidate on a discrete card (`direct` is gated on UMA) |
 | `attn-tile-shape` | dot2 | dot2 3.03 ms, dot2-half-tq 3.08 ms (0.98x), dot2-double-tk 3.10 ms (0.98x), fp32 3.25 ms (0.93x), fp32-half-tq 3.26 ms (timed later, `calibrate --selector attn-tile-shape` on a GPU no other process used) |
 | `attn-prefill` | own | own 3.0 ms, dml 4.4 ms (0.69x; timed later, when the selector was added) |
 | `dml-gemm` | own | own 11.1 ms, dml 12.8 ms (0.87x), dml-nometa 12.8 ms (metacommands 1.00x; the driver offers 11, a GEMM among them) |
 | `dml-gemm-q4` | own | own 5.1 ms, dml 13.6 ms (0.37x), dml-nometa 13.5 ms |
+
+**`gdn-lanes` chooses `lanes8` since 2026-12-23.** With up to 32 dispatches per timestamp region ([why](#timing-many-iterations-per-timestamp-region)), 28 of 28 full calibrations chose it: lanes8 46 µs, lanes4 53 µs (0.88x), lanes2 78 µs (0.60x). Before, only the decode dispatches counted. Qwen3.5-9B Q4_K_M, 8 alternated runs each, median and half the range, tok/s:
+
+| Point | lanes4 | lanes8 |
+|---|---|---|
+| prefill 0 → 2K | 1160.2 ± 2.8 | 1166.2 ± 2.9 (+0.5%) |
+| prefill 2K → 8K | 1080.9 ± 2.9 | 1085.5 ± 2.0 (+0.4%) |
+| decode at 2K | 69.1 ± 0.2 | 69.4 ± 0.6 (+0.4%) |
+| decode at 8K | 67.5 ± 0.1 | 67.8 ± 0.1 (+0.4%) |
+
+It rounds differently, and that changes the output visibly: the greedy text of Qwen3.5 and Qwen4 changes on a machine that calibrates to `lanes8`. On Qwen4-35B-A3B its logits are about as far from those of `lanes4` (KL mean 1.99e-2, top-1 93.94%) as `lanes4` is from llama.cpp. It is not less accurate; against llama.cpp's logits (about 3070 positions; those of the 9B from llama-perplexity on the CPU), KL mean / top-1:
+
+| Model | lanes4 | lanes8 | lanes2 |
+|---|---|---|---|
+| Qwen4-35B-A3B Q4_K_M | 1.966e-2 / 93.65% | 1.779e-2 / 94.17% | not measured |
+| Qwen3.5-9B Q4_K_M | 5.29e-3 / 95.89% | 5.14e-3 / 96.18% | 5.22e-3 / 95.73% |
+
+`lanes4` stays the default and the prior, so an uncalibrated machine and `calibration=off` write the text of before.
 
 The cost-model calibration around it: Submit/fence round trip 57 µs (Submit call 9 µs), a dependent small kernel 3.7 µs, single-dispatch timestamp regions 1% off (under the 20% that makes the read probe repeat its windows), matvec 407 GB/s, fp32 GEMM 8.9 TFLOP/s. The whole command took 11.3 s with the shader cache warm and 17.8 s with it empty (kernel paths 6.7 s and 11.6 s; the cost model 3.7-5.5 s); a second `calibrate --full` 8.9 s (kernel paths 4.7 s). `dllm dev variants` (now `dllm dev kernels`) passed every runnable candidate on the RX 6800 and on WARP.
 

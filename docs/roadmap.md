@@ -84,7 +84,6 @@ Decisions and evidence: [`decisions.md`](decisions.md#matrix-units-directml-meta
 - **DirectML 1.15.4**: update the bundled DLL and re-run the evaluation.
 - **LinAlg (Shader Model 6.10)**: when it nears retail, a WARP prototype of the Q4_K GEMM, then a run on a card with matrix units; FP8 weights.
 - **Timestamp regions** of a single dispatch on other drivers: the calibration measures them (`CostModel.TimestampError`; 1% off on the RX 6800 for the matvecs it times, [decisions.md](decisions.md#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)); no other GPU has reported one.
-- **`gdn-lanes`** sits at the margin on the RX 6800: timed alone (`dllm calibrate --selector gdn-lanes`) lanes8 wins (17 against 19 µs), in a full run lanes4 stays.
 
 ## App
 
