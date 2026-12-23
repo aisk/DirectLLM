@@ -89,7 +89,7 @@ internal enum RouteBatchFlags : byte
 /// <item>Cache (once per GPU MoE state, also after a rebuild): u8 expert mode (0 cpu, 1 resident, 2 cache), u32 slots,
 /// u16 per-layer partitions (0: one global LRU), u16 GPU layers, u8 decode / prefill / verify miss policy (0 upload,
 /// 1 cpu), u16 scan-min tokens, u16 GEMM-min tokens, u16 background uploads per layer and row, u32 decode steps after
-/// which no background upload starts (0: none), u8 decode-bound; from version 2 f32 admission half-life in decode
+/// which no background upload starts (0: none), u8 decode-bound, f32 admission half-life in decode
 /// tokens (0: no admission, <see cref="Gpu.ExpertAdmission"/>) and f32 its prompt weight.</item>
 /// <item>Step (at layer 0 of each forward pass or super-batch): u8 <see cref="RoutePhase"/>, u32 tokens.</item>
 /// <item>Batch: u8 phase, u16 layer, u16 rows, u16 sub-batch, u8 <see cref="RouteBatchFlags"/>, u16 ids
@@ -403,7 +403,7 @@ internal abstract record RouteTraceEvent;
 /// <summary>The expert cache of a GPU MoE state (see the Cache record of <see cref="RouteTrace"/>).</summary>
 internal sealed record RouteCacheEvent(byte Mode, int Slots, int Partitions, int GpuLayers, byte DecodeMiss,
     byte PrefillMiss, byte VerifyMiss, int ScanMinTokens, int GemmMinTokens, int UploadsPerLayer, int UploadsStop,
-    byte DecodeBound, double AdmitHalfLife = 0, double AdmitPromptWeight = 0) : RouteTraceEvent
+    byte DecodeBound, double AdmitHalfLife, double AdmitPromptWeight) : RouteTraceEvent
 {
     /// <summary>Expert mode Cache (2): the cache serves decode.</summary>
     public bool CacheMode => Mode == 2;
@@ -458,7 +458,7 @@ internal sealed class RouteTraceReader
             throw new InvalidDataException("not a DirectLLM routing trace (no DLRT magic)");
         }
         ushort version = BinaryPrimitives.ReadUInt16LittleEndian(d[4..]);
-        if (version is < 1 or > RouteTrace.Version)
+        if (version != RouteTrace.Version)
         {
             throw new InvalidDataException($"routing trace version {version}; this build reads {RouteTrace.Version}");
         }
@@ -474,7 +474,7 @@ internal sealed class RouteTraceReader
             int start = at;
             try
             {
-                events.Add(ReadEvent(d, ref at, k, version));
+                events.Add(ReadEvent(d, ref at, k));
             }
             catch (IndexOutOfRangeException)
             {
@@ -492,17 +492,15 @@ internal sealed class RouteTraceReader
         return new RouteTraceReader(header, events, truncated);
     }
 
-    private static RouteTraceEvent ReadEvent(ReadOnlySpan<byte> d, ref int at, int k, int version)
+    private static RouteTraceEvent ReadEvent(ReadOnlySpan<byte> d, ref int at, int k)
     {
         var type = (RouteTraceRecord)d[at++];
         switch (type)
         {
             case RouteTraceRecord.Cache:
-            {
-                var cache = new RouteCacheEvent(d[at++], (int)U32(d, ref at), U16(d, ref at), U16(d, ref at), d[at++],
-                    d[at++], d[at++], U16(d, ref at), U16(d, ref at), U16(d, ref at), (int)U32(d, ref at), d[at++]);
-                return version < 2 ? cache : cache with { AdmitHalfLife = F32(d, ref at), AdmitPromptWeight = F32(d, ref at) };
-            }
+                return new RouteCacheEvent(d[at++], (int)U32(d, ref at), U16(d, ref at), U16(d, ref at), d[at++],
+                    d[at++], d[at++], U16(d, ref at), U16(d, ref at), U16(d, ref at), (int)U32(d, ref at), d[at++],
+                    F32(d, ref at), F32(d, ref at));
             case RouteTraceRecord.Step:
                 return new RouteStepEvent((RoutePhase)d[at++], (int)U32(d, ref at));
             case RouteTraceRecord.Batch:

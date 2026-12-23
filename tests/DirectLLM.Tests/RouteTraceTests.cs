@@ -85,6 +85,10 @@ public class RouteTraceTests
         RouteTraceReader cut = RouteTraceParse(all[..^3]);
         Assert.True(cut.Truncated);
         Assert.Equal(11, cut.Events.Count);
+
+        // Only this build's version is read.
+        all[4]--;
+        Assert.Throws<InvalidDataException>(() => RouteTraceParse(all));
     }
 
     private static RouteTraceReader RouteTraceParse(byte[] data) => RouteTraceReader.Parse(data);
