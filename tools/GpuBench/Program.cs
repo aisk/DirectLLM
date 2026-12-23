@@ -24,6 +24,8 @@ using DirectLLM.Gpu;
 //   [predication --only skip,boundary,poll,chain --quick --json PATH]
 // Expert pages in VRAM that the CPU writes directly, on devices of its own (options: GpuUploadBench.cs):
 //   [gpu-upload --file MODEL.gguf --debug-layer --quick --only create,use --json PATH]
+// The readback copies of a MoE decode layer against fewer or none, on devices of its own (options: ReadbackBench.cs):
+//   [readback --only forms,read,tail,chain --models qwen3,qwen4 --debug-layer --quick --json PATH]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
 if (args.Contains("predication"))
 {
@@ -33,6 +35,11 @@ if (args.Contains("predication"))
 if (args.Contains("gpu-upload"))
 {
     Environment.ExitCode = GpuUploadBench.Run(args);
+    return;
+}
+if (args.Contains("readback"))
+{
+    Environment.ExitCode = ReadbackBench.Run(args);
     return;
 }
 var skip = (Environment.GetEnvironmentVariable("BENCH_SKIP") ?? "").Split(',');
