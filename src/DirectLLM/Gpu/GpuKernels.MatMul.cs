@@ -348,9 +348,10 @@ internal sealed partial class GpuKernels
         GpuBufferRange xq = default;
         uint dsOff = 0;
         bool int8 = SupportsInt8Gemm(type) && QuantizeActivations(x, m, nIn, type, out xq, out dsOff);
+        ulong splitBytes = GemmScratch?.Length ?? 0;
         GemmTile tile = GemmTileOverride?.Invoke(m, nOut, nIn) ??
-                        ChooseGemmTile(m, nOut, nIn, RowGranularity(type), ComputeUnits, GemmScratch?.Length ?? 0,
-                            maxBm: int8 ? 64 : 128);
+                        (int8 ? Int8GemmTiles.Choose(Paths.Int8GemmTiles, type, m, nOut, nIn, ComputeUnits, splitBytes)
+                            : ChooseGemmTile(m, nOut, nIn, RowGranularity(type), ComputeUnits, splitBytes));
         (int bm, int bn, int splits, int nb) = tile;
         if (bm is not (16 or 32 or 64 or 128) || bn is not (64 or 128) || splits < 1 || splits > MaxGemmSplits)
         {
@@ -441,12 +442,14 @@ internal sealed partial class GpuKernels
 
     /// <summary>The kernels <see cref="Gemm"/> compiles for (m, n_out, n_in) of <paramref name="type"/> with the
     /// built-in tile on <paramref name="computeUnits"/> units and <paramref name="scratchBytes"/> of split-K scratch,
-    /// on the int8 path or the fp32 one (for <see cref="ShaderCompiler.Precompile"/>).</summary>
+    /// on the int8 path (with its <paramref name="tiles"/>) or the fp32 one (for
+    /// <see cref="ShaderCompiler.Precompile"/>).</summary>
     internal static IEnumerable<KernelSpec> GemmKernelSpecs(GgmlType type, int m, int nOut, int nIn, int computeUnits,
-        ulong scratchBytes, bool int8)
+        ulong scratchBytes, bool int8, Int8GemmTilePath tiles = Int8GemmTilePath.Split16)
     {
-        (int bm, int bn, int splits, int nb) = ChooseGemmTile(m, nOut, nIn, RowGranularity(type), computeUnits, scratchBytes,
-            maxBm: int8 ? 64 : 128);
+        (int bm, int bn, int splits, int nb) = int8
+            ? Int8GemmTiles.Choose(tiles, type, m, nOut, nIn, computeUnits, scratchBytes)
+            : ChooseGemmTile(m, nOut, nIn, RowGranularity(type), computeUnits, scratchBytes);
         string wtype = MatVecInfo(type).WType.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var defines = new Dictionary<string, string>
         {

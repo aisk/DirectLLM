@@ -122,6 +122,12 @@ internal sealed class Int8GemmSelector : IKernelSelector
         _ => throw new ArgumentException($"{Id} has no candidate '{candidate}'"),
     };
 
+    /// <summary><paramref name="paths"/> with the GEMM path <paramref name="chosen"/>
+    /// (<see cref="CalibrationContext.Chosen"/>) has for this class, its default before a choice: what a load runs, for a
+    /// selector timed on this class's weights (<see cref="IKernelSelector.DependsOn"/>).</summary>
+    public KernelPaths ApplyChosen(KernelPaths paths, DeviceCaps caps, Func<string, string?>? chosen) =>
+        Apply(paths, caps, chosen?.Invoke(Id) ?? Default(caps));
+
     /// <summary>Kernels set to the candidate's path for this class (the other classes keep the int8 default, which no
     /// workload here touches).</summary>
     private GpuKernels KernelsFor(CalibrationContext context, string candidate, GpuBuffer scratch, GpuBuffer quant) =>

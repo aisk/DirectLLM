@@ -98,12 +98,14 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
         // selector (the quant mix has matrices of each class, so one class left on int8 would round), every other
         // selector's runs with both on the fp32 path (kernel=gemm-*:fp32).
         bool gemmSelector = Int8GemmSelector.All.Any(s => s.Id == selector);
-        bool int8 = candidate == Int8GemmSelector.Int8;
+        // The int8 GEMMs' tiles need them on int8 in both runs.
+        bool tiles = selector == Int8GemmTilesSelector.SelectorId;
+        bool int8 = tiles || candidate == Int8GemmSelector.Int8;
         // A model whose forward pass takes the selector's kernels (the quant mix has F16, F32 and Q4_0 matrices).
         string model = selector switch
         {
             GdnLanesSelector.SelectorId or ExpertTilesSelector.SelectorId => SyntheticModels.Qwen35Moe,
-            Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or MatVecShapeSelector.SelectorId or
+            Int8GemmTilesSelector.SelectorId or Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or MatVecShapeSelector.SelectorId or
                 MatVecWaveSelector.SelectorId or DmlGemmSelector.DenseId or DmlGemmSelector.Q4Id =>
                 SyntheticModels.Qwen3QuantMix,
             _ => SyntheticModels.Qwen3Grouped,
@@ -145,7 +147,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
             // The own attention kernels, as the reference runs them.
             forces = [.. forces, new KernelForce(AttnPrefillSelector.SelectorId, AttnPrefillSelector.Own)];
         }
-        float[] forced = Run(new DebugOptions { Kernels = forces }, fp32Gemms: !gemmSelector);
+        float[] forced = Run(new DebugOptions { Kernels = forces }, fp32Gemms: !gemmSelector && !tiles);
         double err = ErrorMetrics.L2Rel(forced, reference);
         output.WriteLine($"{selector}:{candidate} vs kernel=default: rms rel err {err:E2}");
         Assert.True(err < bound, $"rms rel err {err}");

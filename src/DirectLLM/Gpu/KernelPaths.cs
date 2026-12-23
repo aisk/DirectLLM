@@ -51,6 +51,9 @@ internal sealed record KernelPaths
     /// <summary>How prefill cuts the routed pairs into the tiles of the expert GEMMs (selector <c>expert-tiles</c>).</summary>
     public ExpertTilePath ExpertTiles { get; init; } = ExpertTilePath.Mixed;
 
+    /// <summary>Split-K and blocks per stage of the dense int8 GEMMs (selector <c>int8-gemm-tiles</c>).</summary>
+    public Int8GemmTilePath Int8GemmTiles { get; init; }
+
     /// <summary>When the own attention path runs the tiled kernel (debug key <c>attn-tile</c>; off outside a load).</summary>
     public TiledAttentionMode TiledAttention { get; init; } = TiledAttentionMode.Off;
 

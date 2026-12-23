@@ -230,7 +230,7 @@ public class KernelVariantTests
         {
             Assert.All(s.DependsOn, id => Assert.InRange(order.IndexOf(id), 0, order.IndexOf(s.Id) - 1));
         }
-        Assert.Equal(["matvec-shape", "matvec-wave"], order.TakeLast(2));
+        Assert.Equal(["matvec-shape", "matvec-wave", "int8-gemm-tiles"], order.TakeLast(3));
     }
 
     [Fact]

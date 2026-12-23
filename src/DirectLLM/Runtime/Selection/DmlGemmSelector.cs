@@ -198,11 +198,10 @@ internal sealed class DmlGemmSelector : IKernelSelector
             GpuDevice d = context.Device;
             // The own Q4_0 path is the Q8_0 GEMM: int8 where the calibration chose it for that class (gemm-q8), as a
             // load runs it.
-            string q8 = context.Chosen?.Invoke(Int8GemmSelector.Block32Id) ?? Int8GemmSelector.Block32.Default(d.Caps);
             IKernelSelector self = q4 ? Q4 : Dense;
             _scratch = d.CreateBuffer(ScratchBytes, GpuBufferKind.Device, "calib-dmlgemm-scratch");
             _quant = d.CreateBuffer(GpuKernels.QuantizedActivationBytes(rows, nIn), GpuBufferKind.Device, "calib-dmlgemm-q8");
-            KernelPaths paths = self.Apply(Int8GemmSelector.Block32.Apply(context.BasePaths, d.Caps, q8), d.Caps, candidate);
+            KernelPaths paths = self.Apply(Int8GemmSelector.Block32.ApplyChosen(context.BasePaths, d.Caps, context.Chosen), d.Caps, candidate);
             _dml = paths.UsesDmlGemm ? new DmlGemm(d) : null;
             Kernels = new GpuKernels(d, paths)
             {

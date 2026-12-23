@@ -98,6 +98,40 @@ public abstract class Int8GemmChecks(DeviceFixture fixture, ITestOutputHelper ou
         }
     }
 
+    /// <summary>Every <see cref="Int8GemmTilePath"/> against the exact product on a shape where each takes another tile;
+    /// the long stages give the bits of the default.</summary>
+    [SkippableTheory]
+    [MemberData(nameof(Types))]
+    public void Int8GemmTilePathsMatchTheExactProduct(Enum typeArg)
+    {
+        GgmlType type = (GgmlType)typeArg;
+        GpuDevice gpu = Require();
+        using GpuBuffer scratch = gpu.CreateBuffer(8UL << 20, GpuBufferKind.Device, "gemm-scratch");
+        using GpuBuffer quant = gpu.CreateBuffer(4UL << 20, GpuBufferKind.Device, "gemm-q8");
+        var rng = new Random(81 + (int)type);
+        const int nIn = 3072, nOut = 300, m = 65; // 300: the last 44 columns run the narrow tile
+        byte[] w = QuantRandom.Weights(type, nIn, nOut, rng);
+        float[] x = GridFloats(m * nIn, rng, GpuKernels.ActivationBlock(type));
+        float[] expected = Reference(QuantRandom.Dequantize(type, w, nIn, nOut), x, m, nIn, nOut);
+        using GpuBuffer wb = Buffer<byte>(gpu, w, "w");
+        using GpuBuffer xb = Buffer<float>(gpu, x, "x");
+        using GpuBuffer yb = gpu.CreateBuffer((ulong)m * nOut * 4, GpuBufferKind.Device, "y");
+        var results = new Dictionary<Int8GemmTilePath, float[]>();
+        foreach (Int8GemmTilePath path in Enum.GetValues<Int8GemmTilePath>())
+        {
+            var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps) with { Int8GemmTiles = path, ComputeUnits = 1 })
+            {
+                GemmScratch = scratch, QuantScratch = quant,
+            };
+            kernels.Gemm(type, wb, nIn, nOut, xb, m, yb);
+            results[path] = Read(gpu, yb, m * nOut);
+            double err = ErrorMetrics.MaxRel(results[path], expected);
+            output.WriteLine($"{type} {path}: rel err {err:E2}");
+            Assert.True(err < 1e-5, $"{type} {path}: rel err {err}");
+        }
+        Assert.Equal(results[Int8GemmTilePath.Split16], results[Int8GemmTilePath.Split16LongStages]);
+    }
+
     /// <summary>On random activations the int8 GEMM stays within int8 rounding of the fp32 dequant GEMM.</summary>
     [SkippableTheory]
     [MemberData(nameof(Types))]
