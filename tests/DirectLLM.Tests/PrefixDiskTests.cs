@@ -155,6 +155,23 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Equal([256, 512], plan.Candidates.Select(c => c.Position));
     }
 
+    /// <summary>The status counts the bytes written today: 0 once the UTC day changed, before anything is written.</summary>
+    [Fact]
+    public void TheStatusForgetsYesterdaysWrites()
+    {
+        using DiskPrefixStore s = Open();
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 1, 23, 0, 0, TimeSpan.Zero));
+        s.Time = clock;
+        long first = s.Write(Job(s, Tokens(1, 1000), 1000, KvOnly));
+        Assert.True(first > 0);
+        Assert.Equal(first, s.Status.WrittenToday);
+        clock.Advance(TimeSpan.FromHours(2));
+        Assert.Equal(0, s.Status.WrittenToday);
+        long second = s.Write(Job(s, Tokens(2, 600), 600, KvOnly));
+        Assert.True(second > 0);
+        Assert.Equal(second, s.Status.WrittenToday);
+    }
+
     [Fact]
     public void AHybridRestoresAtAnAnchorAndAGrownConversationWritesOnlyItsNewBlocks()
     {

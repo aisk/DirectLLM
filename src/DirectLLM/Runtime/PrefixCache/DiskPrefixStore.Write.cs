@@ -152,10 +152,13 @@ internal sealed partial class DiskPrefixStore
         {
             return 0;
         }
-        DateOnly today = DateOnly.FromDateTime(Time.GetUtcNow().UtcDateTime);
+        DateOnly today = Today;
         if (today != _writeDay)
         {
-            (_writeDay, WrittenToday) = (today, 0);
+            lock (_sync)
+            {
+                (_writeDay, WrittenToday) = (today, 0);
+            }
         }
         long cap = Options.MaxWriteBytesPerDay ?? 2 * BudgetBytes;
         if (WrittenToday + estimate > cap && job.Trigger != DiskTriggers.StableHead)
@@ -201,7 +204,10 @@ internal sealed partial class DiskPrefixStore
             previousPosition = a.Position;
             files++;
         }
-        WrittenToday += written;
+        lock (_sync)
+        {
+            WrittenToday += written;
+        }
         if (written > 0)
         {
             string why = job.Trigger switch

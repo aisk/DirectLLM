@@ -89,7 +89,10 @@ internal sealed partial class DiskPrefixStore : IDisposable
 
     public long Misses { get; private set; }
 
+    /// <summary>Bytes written on <c>_writeDay</c>; the two change together under the lock.</summary>
     public long WrittenToday { get; private set; }
+
+    private DateOnly Today => DateOnly.FromDateTime(Time.GetUtcNow().UtcDateTime);
 
     /// <summary>Waits until the index is loaded (tests).</summary>
     public bool WaitReady(TimeSpan timeout) => _ready.Wait(timeout);
@@ -101,8 +104,10 @@ internal sealed partial class DiskPrefixStore : IDisposable
         {
             lock (_sync)
             {
+                // The count is reset by the first write of a day, which may come much later.
+                long writtenToday = _writeDay == Today ? WrittenToday : 0;
                 return new PrefixDiskStatus(Root, _index.Nodes.Count, _index.Nodes.Values.Sum(n => n.Bytes), BudgetBytes,
-                    ReadBytesPerSecond, Hits, Misses, WrittenToday, Ready);
+                    ReadBytesPerSecond, Hits, Misses, writtenToday, Ready);
             }
         }
     }
