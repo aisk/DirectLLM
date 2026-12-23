@@ -59,7 +59,7 @@ public abstract unsafe class Qwen35KernelChecks(DeviceFixture fixture, ITestOutp
         return o;
     }
 
-    public static TheoryData<int, int> RecurrentShapes => new() { { 128, 4 }, { 128, 8 }, { 64, 4 }, { 128, 1 } };
+    public static TheoryData<int, int> RecurrentShapes => new() { { 128, 8 }, { 128, 4 }, { 128, 2 }, { 128, 1 }, { 64, 8 }, { 64, 4 } };
 
     /// <summary>The recurrent kernel (decode and token-by-token prefill) against the double-precision recurrence
     /// over batches of 5, 1, 1 and 40 tokens, the state staying in VRAM between them; value heads over key heads

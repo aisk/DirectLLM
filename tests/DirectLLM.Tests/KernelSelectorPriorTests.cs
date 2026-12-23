@@ -23,13 +23,13 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
             KernelPaths[] paths = s.Candidates.Select(c => s.Apply(defaults, caps, c)).ToArray();
             Assert.Equal(paths.Length, paths.Distinct().Count());
         }
-        DebugOptions forced = DebugKeys.Apply(["kernel=wave-reduction:tree", "kernel=gemm-q6k:fp32", "kernel=gdn-lanes:lanes8",
+        DebugOptions forced = DebugKeys.Apply(["kernel=wave-reduction:tree", "kernel=gemm-q6k:fp32", "kernel=gdn-lanes:lanes2",
             "kernel=attn-tile-shape:fp32-half-tq", "kernel=weight-buffers:direct", "kernel=expert-tiles:mixed-small",
             "kernel=int8-gemm-tiles:split8"]);
         KernelPaths p = KernelChoices.Resolve(caps, "x", "x", forced, null, s => KernelSelectors.Stamp(s)).Paths;
         Assert.Equal(defaults with
         {
-            WaveReduction = WaveReduction.Tree, Int8Classes = Int8GemmClass.KQuant | Int8GemmClass.Block32, GdnLanes = 8,
+            WaveReduction = WaveReduction.Tree, Int8Classes = Int8GemmClass.KQuant | Int8GemmClass.Block32, GdnLanes = 2,
             AttnTileShape = AttnTileShape.Fp32HalfTq, WeightKind = GpuBufferKind.HostVisible,
             ExpertTiles = ExpertTilePath.MixedSmall, Int8GemmTiles = Int8GemmTilePath.Split8,
         }, p);
@@ -170,21 +170,20 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
     }
 
     [Fact]
-    public void GdnLanesKeepsFourAsDefaultAndPrior()
+    public void GdnLanesStartFromEightOnEveryClass()
     {
         var g = new GdnLanesSelector();
-        Assert.Equal("lanes4", g.Default(Rx6800));
-        Assert.Equal("lanes4", g.Prior(Rx6800));
+        Assert.All(new[] { Rx6800, new DeviceCaps() }, caps => Assert.Equal(("lanes8", "lanes8"), (g.Default(caps), g.Prior(caps))));
         Assert.Equal("lanes4", g.Safe);
         Assert.Equal([2, 4, 8], g.Candidates.Select(GdnLanesSelector.ToLanes));
-        Assert.Equal(4, KernelChoices.Resolve(Rx6800, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s)).Paths.GdnLanes);
-        Assert.Equal(8, KernelChoices.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gdn-lanes:lanes8"]), null,
+        Assert.Equal(8, KernelChoices.Resolve(Rx6800, "x", "x", new DebugOptions(), null, s => KernelSelectors.Stamp(s)).Paths.GdnLanes);
+        Assert.Equal(4, KernelChoices.Resolve(Rx6800, "x", "x", DebugKeys.Apply(["kernel=gdn-lanes:lanes4"]), null,
             s => KernelSelectors.Stamp(s)).Paths.GdnLanes);
-        Assert.Equal(4, KernelChoices.None.Paths.GdnLanes);
+        Assert.Equal(8, KernelChoices.None.Paths.GdnLanes);
     }
 
     /// <summary>split16 is the default everywhere and the class prior; the RX 6000 rows start from split16-long. That one is
-    /// timed on AMD, NVIDIA and Intel Xe, split8 (other last bits) not on AMD, and both can be forced wherever int8 dot
+    /// timed on AMD, NVIDIA and Intel Xe, split8 (other logits) not on AMD, and both can be forced wherever int8 dot
     /// products compile. Each takes another tile on the check's shape.</summary>
     [Fact]
     public void Int8GemmTilesAreTimedOnlyWhereTheyMayWin()

@@ -356,7 +356,7 @@ BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench --
 ```
 
 ## Kernel paths on the RX 6800: measured, today's choices kept
-**Decision.** On the RX 6800 every kernel-path selector keeps the choice the engine made before measured selection (design.md, "Kernel paths"): wave32 reductions, int8 prefill GEMMs for every weight class, 4 DeltaNet lanes (8 since the timing was corrected, below), staged weights, the own GEMMs over DirectML. `KernelChoices.Rx6800Int8Speedup`, the planner's prefill scale when fp32 GEMMs are chosen, stays 1.6.
+**Decision.** On the RX 6800 every kernel-path selector but `gdn-lanes` keeps the choice the engine made before measured selection (design.md, "Kernel paths"): wave32 reductions, int8 prefill GEMMs for every weight class, 8 DeltaNet lanes (4 until the timing was corrected, below), staged weights, the own GEMMs over DirectML. `KernelChoices.Rx6800Int8Speedup`, the planner's prefill scale when fp32 GEMMs are chosen, stays 1.6.
 
 **Measured** (`dllm calibrate --full --reset`, 2026-12-21, driver 32.0.21018.14, DirectML 1.15.2; another process held 4.5 GiB of VRAM, 11.8 GiB free):
 
@@ -382,14 +382,14 @@ BENCH_GEMM_TILE=32,64[,splitk] dotnet run -c Release --project tools/GpuBench --
 | decode at 2K | 69.1 ± 0.2 | 69.4 ± 0.6 (+0.4%) |
 | decode at 8K | 67.5 ± 0.1 | 67.8 ± 0.1 (+0.4%) |
 
-It rounds differently, and that changes the output visibly: the greedy text of Qwen3.5 and Qwen4 changes on a machine that calibrates to `lanes8`. On Qwen4-35B-A3B its logits are about as far from those of `lanes4` (KL mean 1.99e-2, top-1 93.94%) as `lanes4` is from llama.cpp. It is not less accurate; against llama.cpp's logits (about 3070 positions; those of the 9B from llama-perplexity on the CPU), KL mean / top-1:
+It rounds differently, and that changes the output visibly: the greedy text of Qwen3.5 and Qwen4 changes with it. On Qwen4-35B-A3B its logits are about as far from those of `lanes4` (KL mean 1.99e-2, top-1 93.94%) as `lanes4` is from llama.cpp. It is not less accurate; against llama.cpp's logits (about 3070 positions; those of the 9B from llama-perplexity on the CPU), KL mean / top-1:
 
 | Model | lanes4 | lanes8 | lanes2 |
 |---|---|---|---|
 | Qwen4-35B-A3B Q4_K_M | 1.966e-2 / 93.65% | 1.779e-2 / 94.17% | not measured |
 | Qwen3.5-9B Q4_K_M | 5.29e-3 / 95.89% | 5.14e-3 / 96.18% | 5.22e-3 / 95.73% |
 
-`lanes4` stays the default and the prior, so an uncalibrated machine and `calibration=off` write the text of before.
+`lanes8` is therefore the default and the prior on every device: faster on the RX 6800 and at least as accurate on both models. Other hardware has not measured it, but nothing known speaks against it: it holds half the state registers of `lanes4` per thread, assumes nothing about waves, and the calibration still times all three. `lanes4` stays the safe candidate; it and `lanes2` stay for GPUs where groupshared traffic costs more than registers.
 
 The cost-model calibration around it: Submit/fence round trip 57 µs (Submit call 9 µs), a dependent small kernel 3.7 µs, single-dispatch timestamp regions 1% off (under the 20% that makes the read probe repeat its windows), matvec 407 GB/s, fp32 GEMM 8.9 TFLOP/s. The whole command took 11.3 s with the shader cache warm and 17.8 s with it empty (kernel paths 6.7 s and 11.6 s; the cost model 3.7-5.5 s); a second `calibrate --full` 8.9 s (kernel paths 4.7 s). `dllm dev variants` (now `dllm dev kernels`) passed every runnable candidate on the RX 6800 and on WARP.
 

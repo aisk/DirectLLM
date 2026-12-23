@@ -46,7 +46,7 @@ internal sealed record KernelPaths
 
     /// <summary>Threads per state column of the recurrent delta-rule kernel (selector <c>gdn-lanes</c>). A head dim
     /// the value does not divide runs with 4.</summary>
-    public int GdnLanes { get; init; } = 4;
+    public int GdnLanes { get; init; } = 8;
 
     /// <summary>How prefill cuts the routed pairs into the tiles of the expert GEMMs (selector <c>expert-tiles</c>).</summary>
     public ExpertTilePath ExpertTiles { get; init; } = ExpertTilePath.Mixed;
@@ -98,7 +98,7 @@ internal sealed record KernelPaths
 
     /// <summary>The paths a device with <paramref name="caps"/> runs before any choice: the class's wave reduction prior,
     /// int8 GEMMs for every class where shader model 6.4 compiles, dot2 tiles where the device runs them, own GEMMs,
-    /// staging weight buffers, the fallback compute units and the default attention budget.</summary>
+    /// 8 DeltaNet lanes, staging weight buffers, the fallback compute units and the default attention budget.</summary>
     public static KernelPaths Defaults(DeviceCaps caps) => new()
     {
         WaveReduction = WaveReductions.Prior(caps),

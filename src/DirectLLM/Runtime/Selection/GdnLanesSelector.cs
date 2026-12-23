@@ -4,7 +4,7 @@ using static DirectLLM.Runtime.Selection.CheckData;
 namespace DirectLLM.Runtime.Selection;
 
 /// <summary>Threads per state column of the Gated DeltaNet recurrence (gdn_recurrent.hlsl LANES, Qwen3.5 and Qwen4):
-/// 2, 4 (the value fitted on the RX 6800, the safe candidate and the default) or 8. More lanes per column means
+/// 2, 4 (the safe candidate) or 8 (the default and prior: the fastest on the RX 6800). More lanes per column means
 /// fewer state registers per thread (D / LANES floats) and more groupshared traffic per token; which wins depends
 /// on the register file and the LDS rate, so it is timed. Every candidate reduces through groupshared memory and
 /// assumes nothing about waves.
@@ -45,9 +45,11 @@ internal sealed class GdnLanesSelector : IKernelSelector
 
     public string? Gate(DeviceCaps caps, string candidate) => null;
 
-    public string Default(DeviceCaps caps) => Lanes4;
+    public string Default(DeviceCaps caps) => Lanes8;
 
-    public string Prior(DeviceCaps caps) => Lanes4;
+    /// <summary>8 on every class: measured on the RX 6800 only, where it is faster in prefill and decode; it also holds
+    /// the fewest state registers per thread, and nothing known about another class speaks for fewer lanes.</summary>
+    public string Prior(DeviceCaps caps) => Default(caps);
 
     private const int HeadDim = 128;
 
