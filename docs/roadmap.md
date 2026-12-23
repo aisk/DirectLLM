@@ -36,6 +36,7 @@ Within a section, items are ordered by expected value. Known limits of what exis
 - **Prefill stream for hybrid models** (deferred): the CPU layers of a Qwen3.5 or Qwen4 partial offload prefill on the CPU (the stream took Qwen3-8B at `hog-vram=12G` from 51 to 411 tok/s). It helps only Qwen3.5-9B on cards of 6 GB or less; the 35B hybrids are MoE, where prefill-only slots play its part.
 - **Chunked DeltaNet prefill** for Qwen3.5 and Qwen4 (dropped on this hardware): the recurrence runs token by token within a batch (about 4-10% of the GPU time of Qwen3.5 prefill, 1.3% of Qwen4's wall time). Every known chunked kernel needs matrix units; only the reference exists ([`model-reference.md`](model-reference.md#chunked-form)).
 - **Prefetch on a fast NVMe SSD** is unmeasured (the dev machine has a SATA SSD).
+- **Disk to VRAM past the page cache** (unbuffered reads into staging buffers, or DirectStorage) is not built. `GpuBench disk-upload` compares both with today's paths; it needs a run here for correctness and reports from NVMe machines for the gain.
 
 ## Long context and sessions
 

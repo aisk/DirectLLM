@@ -42,7 +42,7 @@ Diagnostic keys are outside the search: `hog-vram`, `expert-arena`, `expert-slot
 
 **Order and budget.** One key at a time against the default, cheapest metric first (chat, `-Runs 3`). Confirm each `faster` at 5 runs. Then run the confirmed winners together as one arm B: keys interact, and only the combination that is itself `faster` moves on. Budget: about 20 comparisons per model; stop earlier when the remaining rows do not apply.
 
-**GPU microbenchmarks** (no model file needed, except by `gpu-upload` and `existing-heap`) explain a result and are wanted in every report from a GPU other than the RX 6800:
+**GPU microbenchmarks** (no model file needed, except by `gpu-upload` and `existing-heap`; `disk-upload` takes one for its sizes) explain a result and are wanted in every report from a GPU other than the RX 6800:
 
 ```
 dotnet run -c Release --project tools/GpuBench -- matvec gemm
@@ -53,14 +53,16 @@ dotnet run -c Release --project tools/GpuBench -- gpu-upload --file <a MoE model
 dotnet run -c Release --project tools/GpuBench -- predication --json .tune/predication.json
 dotnet run -c Release --project tools/GpuBench -- readback --json .tune/readback.json
 dotnet run -c Release --project tools/GpuBench -- existing-heap --file <a MoE model.gguf> --json .tune/existing-heap.json
+dotnet run -c Release --project tools/GpuBench -- disk-upload --file <a MoE model.gguf> --json .tune/disk-upload.json
 ```
 
-The last four are spikes for paths outside the engine's defaults. Each prints its verdict; one that passes its gate is a finding for the report, not a key to set:
+The last five are spikes for paths outside the engine's defaults. Each prints its verdict; one that passes its gate is a finding for the report, not a key to set:
 
 - `gpu-upload`: expert pages the CPU writes straight into VRAM (discrete cards with resizable BAR). Takes up to 12 GiB of VRAM. No gain on the RX 6800.
 - `predication`: several MoE layers per submission. No gain on the RX 6800, where it also exits with 1 because its indirect count fails a check.
 - `readback`: fewer copies, or none, to bring a decode layer's routing to the CPU. Gains on the RX 6800.
 - `existing-heap`: expert copies straight from system memory. Keeps 8 GiB of RAM free, and exits with 2 when it stops to protect the machine. Faster on the RX 6800, not built.
+- `disk-upload`: from the disk to VRAM without the page cache, by unbuffered reads into the staging buffers and by DirectStorage. Wanted most from machines whose models are on an NVMe drive. It writes one scratch file of 2 GiB beside the model (`--scratch <folder>` for another place, only on the drive letter of an internal disk; repeat it to test several volumes), keeps 20 GiB free and deletes the file at the end; after a crash, `--clean` or the next run deletes it. The model is only read. `--dry-run` shows the plan. Direct reads are correct and as fast as today's reader on the SATA disks of the RX 6800 machine. DirectStorage sometimes delivered zeros there on a busy machine when its staging size was set again; the tool now sets it once, and any wrong bytes from it are a finding: keep the lines printed under the mismatch.
 
 Save the output verbatim to `.tune/gpubench.txt`. A section that fails (out of memory, unsupported operator) is data too: keep its error line. The "What the GpuBench numbers decide" section of `docs/decisions.md` says what these numbers decide.
 
