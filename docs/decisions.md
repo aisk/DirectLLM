@@ -1166,6 +1166,19 @@ Plans: on the RX 6800 at `hog-vram=0`, 4G, 6G, 8G, 9G, 10G, 11G and 12G, Qwen3-3
 
 **What would change it.** A refit on another GPU (the attention shares, the expert rate and the two overlap shares are RX 6800 measurements; the GEMM rate follows the calibration); faster expert or mixer kernels, which shrink the GEMM time the uploads hide behind (the overlap is priced as a share of it, so the estimate follows, but the shares were fitted where the GEMMs were 85% of the wall time); a GPU without a separate copy engine, where `copy-queue=auto` still says on.
 
+**CPU experts at their own rate (2026-12-24).** Prefill's experts on the CPU are priced at 0.80 of their calibrated rate (`CostModel.CpuExpertFlops`, `CpuExpertShare`) instead of the batched matmul's, which runs other kernels. Warm segments reach 0.803 (Qwen3-30B-A3B) and 0.80 (Qwen3.5-35B-A3B) of it: the calibration gives each expert 16 rows, a batch's rows are skewed and leave single-row remainders. On the Ryzen 7 5700X, since the four-row kernels, that is 410 GFLOP/s against the matmul's 414, so its warm estimates hardly move; a CPU whose two rates differ gets its own.
+
+The first segment after a load was 20% and 37% over the measurement, and only it: the experts' pages are touched for the first time, 66 and 78 ps per byte read. That is a term of its own (`ColdTouchSecondsPerByte`, 52 ps per byte beside the read at the CPU's bandwidth), not a lower rate. It is an operating system and CPU cost that the calibration does not time, so other machines get the 5700X's figure, in that one segment.
+
+| `experts=cpu`, `prefill-miss=cpu` | Segment | Measured | Estimate before | After |
+|---|---|---|---|---|
+| Qwen3-30B-A3B (fitted) | 0+512 | 84.6 | +20% | +1% |
+| Qwen3-30B-A3B (fitted) | 576+1472 | 99.0 | 0% | 0% |
+| Qwen3.5-35B-A3B (check) | 0+512 | 116.2 | +37% | +3% |
+| Qwen3.5-35B-A3B (check) | 576+1472 | 156.3 | 0% | 0% |
+
+No plan changes: five models (Qwen4-35B-A3B with and without its MTP head) at 0 to 15.2 GiB of VRAM in half-GiB steps and 12 or 24 GiB of RAM, with the automatic, the agent's and a fixed 16K context (1152 plans). The other points of that day (`PrefillEstimateFitTests.Points`) stay as they were, up to 19% low on long segments.
+
 ## Expert copies on a copy queue, with route-ahead
 **Decision (2026-12-21).** `copy-queue=auto` (on for a discrete GPU, off for an integrated or software adapter, where the copy and the kernels share the memory or the engine and nothing measured shows a gain; an `AdapterDefaults` row may override) and `route-ahead=on` are the defaults: a pipelined prefill layer's expert uploads run on a D3D12 copy queue next to the compute queue, and in a super-batch a layer's first MoE block records the layer's other sub-batches' token mixers between submitting its routing readback and waiting for it ([design](design.md#moe-expert-cache)). The planner counts route-ahead's copy of the FFN input (one batch of the embedding width) with the sub-batches' hidden states when the experts go through the slot cache, one Qwen4-35B-A3B slot less on the golden machines. Pre-staging (worker threads copying layer L+1's uncached experts into staging buffers of their own while layer L runs) was built, measured and removed, and so was promoting the scan inserts a prompt's last super-batch hits again.
 

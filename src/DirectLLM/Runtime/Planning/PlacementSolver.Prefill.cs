@@ -81,6 +81,8 @@ internal static partial class PlacementSolver
         double calibrated = m.GpuGemmFlops > 0 ? m.GpuGemmFlops : CostModel.DefaultGpuGemmFlops;
         double gemm = m.GpuMatmulFlops * k.GemmScale;
         double cpuFlops = m.CpuPrefillFlops > 0 ? m.CpuPrefillFlops : CostModel.DefaultCpuPrefillFlops;
+        // The routed experts run Cpu.CpuExpertCompute, not the batched matmul: their own rate, where it was calibrated.
+        double cpuExpertFlops = m.CpuExpertFlops > 0 ? m.CpuExpertFlops * k.CpuExpertShare : cpuFlops;
         int count = p.GpuLayers, maxBatch = Math.Max(1, p.MaxBatch);
         int superBatch = p.SuperBatchTokens > maxBatch ? p.SuperBatchTokens : maxBatch;
         int layers = c.LayerCount, used = Math.Max(1, c.ExpertUsedCount), experts = Math.Max(1, c.ExpertCount);
@@ -204,8 +206,8 @@ internal static partial class PlacementSolver
                 return new PrefillTerms(0, 0, 0, s.StreamSeconds(n, p0));
             }
             double bytes = inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] + Touched(n) * inv.ExpertBytes[i];
-            double flops = n * 2 * (dense + used * expert);
-            return new PrefillTerms(0, 0, 0, bytes / m.CpuBandwidth + flops / cpuFlops + CpuAttentionSeconds(i, n, p0));
+            return new PrefillTerms(0, 0, 0, bytes / m.CpuBandwidth + n * 2 * dense / cpuFlops +
+                n * 2 * used * expert / cpuExpertFlops + CpuAttentionSeconds(i, n, p0));
         }
 
         PrefillTerms Terms(int tokens, int position, bool cold)
@@ -253,6 +255,16 @@ internal static partial class PlacementSolver
                     uploads /= k.ColdUploadShare;
                 }
                 first = false;
+                if (cold && g == position && c.IsMoe && m.CpuExpertFlops > 0)
+                {
+                    // The CPU's experts touch their pages of the mapped file for the first time.
+                    double mapped = 0;
+                    for (int i = 0; i < layers; i++)
+                    {
+                        mapped += i >= count || !gpuExperts ? Touched(group) * inv.ExpertBytes[i] : 0;
+                    }
+                    t += new PrefillTerms(0, 0, 0, mapped * k.ColdTouchSecondsPerByte);
+                }
                 // Route-ahead: in a super-batch of two or more sub-batches, the later sub-batches' token mixers run
                 // while the CPU resolves the first one's routes and the copy queue uploads its experts.
                 bool ahead = o.Debug.RouteAhead && p.ExpertCopyQueue && group > maxBatch && uploads > 0;
@@ -272,7 +284,7 @@ internal static partial class PlacementSolver
                         {
                             (_, double expert) = LayerParams(inv, i);
                             t += new PrefillTerms(0, 0, 0,
-                                n * 2 * used * expert / cpuFlops + Touched(n) * inv.ExpertBytes[i] / m.CpuBandwidth);
+                                n * 2 * used * expert / cpuExpertFlops + Touched(n) * inv.ExpertBytes[i] / m.CpuBandwidth);
                         }
                     }
                     if (mtp && !mtpGpu)
@@ -412,6 +424,18 @@ internal sealed record PrefillConstants
     /// of the file for the first time).</summary>
     public required double ColdUploadShare { get; init; }
 
+    /// <summary>Share of the calibrated CPU expert rate (<see cref="CostModel.CpuExpertFlops"/>) a prefill batch
+    /// reaches: the calibration gives every expert 16 rows, a batch's rows are skewed over the experts and leave
+    /// remainders that run one row at a time. 0.80 on both Qwen3-30B-A3B and Qwen3.5-35B-A3B at experts=cpu,
+    /// prefill-miss=cpu. The routing sets it, not the CPU, whose speed is in the calibrated rate.</summary>
+    public required double CpuExpertShare { get; init; }
+
+    /// <summary>Seconds per byte of the CPU's experts the first group after a load reads (the first touch of the
+    /// mapped file's pages, already in the page cache: 19 GB/s of page faults on a Ryzen 7 5700X with Windows 11).
+    /// Apart from the rate, so that later segments do not pay for it; not calibrated, so another CPU gets this figure,
+    /// and only in the first segment after a load.</summary>
+    public required double ColdTouchSecondsPerByte { get; init; }
+
     /// <summary>Seconds a MoE layer on the GPU costs per batch for reading its routes back (the GPU drains, the CPU
     /// sorts the tokens by expert and looks the experts up in the cache): with the expert rate, what makes a batch of
     /// 2048 15% faster than one of 512 under super-batches (Qwen3.5-35B-A3B 1178 vs 1025 tok/s at 2K-16K).</summary>
@@ -467,6 +491,8 @@ internal sealed record PrefillConstants
         RetainShare = 0.75,
         RetainExponent = 2.6,
         ColdUploadShare = 0.8,
+        CpuExpertShare = 0.8,
+        ColdTouchSecondsPerByte = 52e-12,
         RecurrentFlopsPerState = 120,
         RouteReadbackSeconds = 1e-3,
         CopyQueueOverlap = 0.24,

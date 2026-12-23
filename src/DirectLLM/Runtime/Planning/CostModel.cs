@@ -25,8 +25,9 @@ internal sealed record CostModel
 
     /// <summary>Throughput of the routed experts a prefill batch computes on the CPU (FLOP/s, Q4_K experts of
     /// 2048 x 768, 16 rows each, read from RAM, the configured threads): <see cref="Cpu.CpuExpertCompute"/> runs other
-    /// kernels than the matmul of <see cref="CpuPrefillFlops"/>. 0 = not measured. The estimates do not use it yet:
-    /// they price CPU experts at <see cref="CpuPrefillFlops"/> until the prefill constants are fitted again.</summary>
+    /// kernels than the matmul of <see cref="CpuPrefillFlops"/>. 0 = not measured (the prefill
+    /// estimate then takes the matmul's rate). The estimate uses <see cref="PrefillConstants.CpuExpertShare"/> of
+    /// it.</summary>
     public double CpuExpertFlops { get; init; }
 
     /// <summary>GPU GEMM throughput of a prefill batch (FLOP/s, Q4_K weights, 256 tokens); 0 = not measured

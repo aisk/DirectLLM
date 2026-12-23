@@ -34,7 +34,7 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
     public const double CleanTolerance = 0.15, SharedTolerance = 0.25, SpreadTolerance = 0.2;
 
     private const string Q8 = "Qwen3-8B-Q4_K_M", Q30 = "Qwen3-30B-A3B-Q4_K_M", Q35 = "Qwen3.5-35B-A3B-Q4_K_M",
-        Q4 = "Qwen4-35B-A3B-Q4_K_M";
+        Q4 = "Qwen4-35B-A3B-Q4_K_M", Q9 = "Qwen3.5-9B-Q4_K_M";
 
     private const TiledAttentionMode Tiled = TiledAttentionMode.Auto, Grouped = TiledAttentionMode.Off;
 
@@ -266,6 +266,105 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         new("h22 q4 6G b2048", Q4, 8192, 2048, 4096, Tiled, 1184, 0, 1024, 433, CopyQueue: true),
         new("h22 q4 6G b2048", Q4, 8192, 2048, 4096, Tiled, 1184, 1056, 2744, 997, CopyQueue: true),
     ];
+
+    /// <summary>Tolerance of <see cref="Points"/>.</summary>
+    public const double PointTolerance = 0.2;
+
+    /// <summary>The cost model of the calibration the <see cref="Points"/> ran with (RX 6800, Ryzen 7 5700X,
+    /// 2026-12-24).</summary>
+    private static readonly CostModel PointCost = new()
+    {
+        VramBandwidth = 406.26e9, CpuBandwidth = 36.09e9, UploadBandwidth = 10.988e9, CopyBandwidth = 14.12e9,
+        CpuPrefillFlops = 414.26e9, CpuExpertFlops = 512.64e9, GpuGemmFlops = 8.8717e12, SyncSeconds = 56.1e-6,
+        SubmitSeconds = 10.07e-6, DispatchSeconds = 3.71e-6, CpuCallSeconds = 65.1e-6, Calibrated = true, Key = "test",
+    };
+
+    /// <summary>One segment of the 2026-12-24 runs with the program's own plan. <paramref name="Slots"/>: the run's
+    /// expert slots; <paramref name="Batch"/>: its prefill batch where the plan of the whole card has another;
+    /// <paramref name="CpuExperts"/>: experts=cpu with prefill-miss=cpu; <paramref name="PrefillSlots"/>: experts=cpu
+    /// with its prefill slots; <paramref name="Fitted"/>: the constants were fitted to it, else it is a check.</summary>
+    internal sealed record Point(string Case, string Model, int Context, int Slots, int Position, int Tokens,
+        double Measured, int Batch = 0, bool CpuExperts = false, bool PrefillSlots = false, bool Fitted = false);
+
+    /// <summary>ctxbench on a clean card, medians of 2-3 interleaved runs: the defaults, <c>copies</c>
+    /// (decode-readback=copies), <c>6G</c> and <c>3G</c> (--vram-limit), <c>cpux</c> and <c>slots</c> (experts=cpu).
+    /// <c>old 12-23</c>: two Qwen4 segments of a build of the day before.</summary>
+    internal static readonly Point[] Points =
+    [
+        new("normal", Q30, 784, 4240, 0, 512, 314, Fitted: true),
+        new("normal", Q30, 16792, 4055, 0, 2048, 894),
+        new("normal", Q30, 16792, 4055, 2176, 14208, 684, Fitted: true),
+        new("copies", Q30, 2456, 4111, 640, 1408, 1659),
+        new("6G", Q30, 8480, 1329, 0, 512, 312, Batch: 1024),
+        new("6G", Q30, 8480, 1329, 576, 1472, 950, Batch: 1024),
+        new("6G", Q30, 8480, 1329, 2112, 6080, 989, Batch: 1024, Fitted: true),
+        new("3G", Q30, 4096, 447, 0, 512, 306, Batch: 512),
+        new("3G", Q30, 4096, 447, 576, 1472, 350, Batch: 512, Fitted: true),
+        new("cpux", Q30, 2264, 0, 0, 512, 84.6, CpuExperts: true, Fitted: true),
+        new("cpux", Q30, 2264, 0, 576, 1472, 99, CpuExperts: true, Fitted: true),
+        new("slots", Q30, 2264, 0, 576, 1472, 1482, PrefillSlots: true),
+        new("normal", Q8, 784, 0, 0, 512, 1122, Fitted: true),
+        new("normal", Q8, 16792, 0, 0, 2048, 1108, Fitted: true),
+        new("normal", Q8, 16792, 0, 2176, 14208, 639, Fitted: true),
+        new("normal", Q9, 784, 0, 0, 512, 1030, Fitted: true),
+        new("normal", Q9, 16792, 0, 0, 2048, 1176, Fitted: true),
+        new("normal", Q9, 16792, 0, 2176, 14208, 977),
+        new("normal", Q35, 784, 5905, 0, 512, 299),
+        new("normal", Q35, 16792, 5715, 0, 2048, 829, Fitted: true),
+        new("normal", Q35, 16792, 5715, 2176, 14208, 1385),
+        new("copies", Q35, 2456, 5735, 640, 1408, 1416),
+        new("6G", Q35, 8480, 1356, 0, 512, 281, Batch: 1024, Fitted: true),
+        new("6G", Q35, 8480, 1356, 576, 1472, 797, Batch: 1024, Fitted: true),
+        new("6G", Q35, 8480, 1356, 2112, 6080, 1309, Batch: 1024),
+        new("cpux", Q35, 2264, 0, 0, 512, 116.2, CpuExperts: true),
+        new("cpux", Q35, 2264, 0, 576, 1472, 156.3, CpuExperts: true),
+        new("slots", Q35, 2264, 0, 576, 1472, 1343, PrefillSlots: true),
+        new("normal", Q4, 784, 3403, 0, 512, 285),
+        new("old 12-23", Q4, 16600, 3159, 0, 2048, 730),
+        new("old 12-23", Q4, 16600, 3159, 2112, 14272, 1551),
+    ];
+
+    internal static double Estimate(Point s, PrefillConstants k)
+    {
+        ModelInventory inv = Inventory(s.Model);
+        HardwareInfo hw = Machine(15.2, 24, PointCost) with { DmlAttentionUnsupported = null };
+        var d = new DebugOptions { ExpertCopyQueue = true, RouteAhead = true, MaxExpertSlots = s.Slots };
+        if (s.CpuExperts || s.PrefillSlots)
+        {
+            d = d with { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = s.CpuExperts ? ExpertMissPolicy.Cpu : d.PrefillMissPolicy };
+        }
+        var o = new PlanOptions { ContextSize = s.Context, Debug = d };
+        o = o with { MaxBatch = s.Batch > 0 ? s.Batch : PlacementSolver.ChooseBatch(inv, hw, o) };
+        return PlacementSolver.PrefillOf(inv, PlacementSolver.Solve(inv, hw, o), o, k)
+            .TokensPerSecond(s.Tokens, s.Position, cold: s.Position == 0);
+    }
+
+    [SkippableFact]
+    public void EstimateIsWithinToleranceOfThePoints()
+    {
+        var table = new StringBuilder("| Case | Model | Segment | Measured | Estimate | Error | |\n|---|---|---|---|---|---|---|\n");
+        var failed = new List<string>();
+        var errors = new List<(bool Fitted, double Error)>();
+        foreach (Point s in Points)
+        {
+            double est = Estimate(s, PrefillConstants.Fitted), err = est / s.Measured - 1;
+            string row = string.Create(CultureInfo.InvariantCulture,
+                $"| {s.Case} | {s.Model} | {s.Position}+{s.Tokens} | {s.Measured:F0} | {est:F0} | {Math.Round(err * 100):+0;-0;0}% | {(s.Fitted ? "fitted" : "check")} |");
+            table.AppendLine(row);
+            errors.Add((s.Fitted, err));
+            if (Math.Abs(err) > PointTolerance)
+            {
+                failed.Add(row);
+            }
+        }
+        foreach (var half in errors.GroupBy(e => e.Fitted))
+        {
+            table.AppendLine(CultureInfo.InvariantCulture,
+                $"{(half.Key ? "fitted" : "check")}: rms {Math.Sqrt(half.Average(e => e.Error * e.Error)):P1}, mean {half.Average(e => e.Error):P1}");
+        }
+        output.WriteLine(table.ToString());
+        Assert.True(failed.Count == 0, $"{failed.Count} point(s) outside the tolerance:\n" + string.Join("\n", failed));
+    }
 
     private static readonly Dictionary<string, ModelInventory> Inventories = new();
 

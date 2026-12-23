@@ -520,6 +520,30 @@ public class PlannerTests
         }
     }
 
+    /// <summary>Prefill's CPU experts take their own calibrated rate where there is one, the matmul's otherwise, and
+    /// the first touch of their pages costs the first group after a load only.</summary>
+    [Fact]
+    public void CpuExpertsPrefillAtTheirOwnRate()
+    {
+        ModelInventory inv = Moe30B();
+        PlanOptions o = Ctx4K with
+        {
+            Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = ExpertMissPolicy.Cpu },
+        };
+        double Cpu(double flops, bool cold, double touch = 0)
+        {
+            HardwareInfo hw = Machine(15.2, 32, Measured with { CpuExpertFlops = flops });
+            return PlacementSolver.PrefillOf(inv, PlacementSolver.Solve(inv, hw, o), o,
+                PrefillConstants.Fitted with { ColdTouchSecondsPerByte = touch }).Terms(512, 0, cold).Cpu;
+        }
+        double share = PrefillConstants.Fitted.CpuExpertShare, same = Measured.CpuPrefillFlops / share;
+        Assert.Equal(Cpu(0, false), Cpu(same, false), 9);
+        Assert.True(Cpu(same / 2, false) > 1.3 * Cpu(same, false));
+        Assert.Equal(Cpu(same, false), Cpu(same, true), 9);
+        Assert.Equal(Cpu(same, false, 50e-12), Cpu(same, false), 9);
+        Assert.True(Cpu(same, true, 50e-12) > Cpu(same, false, 50e-12));
+    }
+
     [Fact]
     public void HitRateDependsOnPartitionMode()
     {
