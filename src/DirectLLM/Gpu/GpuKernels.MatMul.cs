@@ -229,6 +229,62 @@ internal sealed partial class GpuKernels
         _ => (16, 4, 4),
     };
 
+    /// <summary>The dense matvec shape of <paramref name="kind"/> (<see cref="KernelPaths.MatVecShape"/>): the built-in
+    /// one, changed for the quantized types only (F32, F16 and BF16 rows are 4-8 times the bytes and keep theirs). The
+    /// expert matvec keeps the built-in shapes.</summary>
+    internal static (int Tpr, int Nr, int Rpg) MatVecShape(MatVecShapeKind kind, GgmlType type, int units)
+    {
+        (int tpr, int nr, int rpg) = MatVecShape(type, units);
+        return type is GgmlType.F32 or GgmlType.F16 or GgmlType.BF16 ? (tpr, nr, rpg) : kind switch
+        {
+            MatVecShapeKind.Rows2 => (tpr, 2, rpg),
+            MatVecShapeKind.Lanes32 when tpr > 32 => (32, nr, 2),
+            MatVecShapeKind.Lanes16Rows2 => (16, 2, 4),
+            _ => (tpr, nr, rpg),
+        };
+    }
+
+    /// <summary>The defines of a matvec kernel besides its wave pin; <paramref name="fileKey"/> = file index | WTYPE
+    /// &lt;&lt; 8 (<see cref="MatVecFileKey"/>).</summary>
+    private static Dictionary<string, string> MatVecDefines(int fileKey, int tpr, int nr, int rpg, bool accumulate, bool rows)
+    {
+        Dictionary<string, string> d = Defines(("TPR", tpr), ("NR", nr), ("RPG", rpg), ("ACC", accumulate ? 1 : 0),
+            ("MC", rows ? 1 : 0));
+        if ((fileKey & 0xFF) == GenericMatVecFile)
+        {
+            d["WTYPE"] = (fileKey >> 8).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return d;
+    }
+
+    private static int MatVecFileKey(int file, int wtype) => file | (file == GenericMatVecFile ? wtype << 8 : 0);
+
+    /// <summary>The kernel a one-row <see cref="MatVec"/> of <paramref name="type"/> compiles on
+    /// <paramref name="kind"/> pinned to <paramref name="wave"/> lanes (0: unpinned), for
+    /// <see cref="ShaderCompiler.Precompile"/>.</summary>
+    internal static KernelSpec MatVecKernelSpec(GgmlType type, int nIn, MatVecShapeKind kind, int wave)
+    {
+        (int file, int unit, int wtype) = MatVecInfo(type);
+        (int tpr, int nr, int rpg) = MatVecShape(kind, type, nIn / unit);
+        Dictionary<string, string> defines = MatVecDefines(MatVecFileKey(file, wtype), tpr, nr, rpg, false, false);
+        if (wave != 0)
+        {
+            defines["WAVE"] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return new KernelSpec(MatVecFiles[file], defines, wave != 0 ? WaveReductions.Profile : "cs_6_0");
+    }
+
+    /// <summary>The dense matvec kernel of <see cref="KernelPaths.MatVecShape"/> (or <see cref="MatVecShapeOverride"/>)
+    /// and <see cref="KernelPaths.MatVecWave"/>, and the output rows of one of its thread groups.</summary>
+    private (ComputeKernel Kernel, int RowsPerGroup) MatVecKernel(int fileKey, GgmlType type, int unit, int nIn, int nOut,
+        bool accumulate, int m)
+    {
+        (int tpr, int nr, int rpg) = MatVecShapeOverride?.Invoke(type, nIn, nOut) ??
+                                     MatVecShape(Paths.MatVecShape, type, nIn / unit);
+        return (Kernel(KernelId.MatVec, fileKey, tpr, nr, rpg,
+            (accumulate ? 1 : 0) | (m > 1 ? 2 : 0) | Paths.MatVecWave << 8), rpg * nr);
+    }
+
     /// <summary>Most activation rows <see cref="MatMul"/> runs as matvecs (<see cref="MatVec"/> with
     /// <c>m</c> &gt; 1) instead of a GEMM: the rows of a speculative verify step (the sampled token and up to 3
     /// drafts), which then get the bits of one-token decode steps.</summary>
@@ -248,14 +304,8 @@ internal sealed partial class GpuKernels
         x.Require((ulong)m * (ulong)nIn * 4, "matvec x");
         y.Require((ulong)m * (ulong)nOut * 4, "matvec y");
         (int file, int unit, int wtype) = MatVecInfo(type);
-        (int tpr, int nr, int rpg) = MatVecShape(type, nIn / unit);
-        if (MatVecShapeOverride?.Invoke(type, nIn, nOut) is (int t, int n, int g))
-        {
-            (tpr, nr, rpg) = (t, n, g);
-        }
-        ComputeKernel kernel = Kernel(KernelId.MatVec, file | (file == GenericMatVecFile ? wtype << 8 : 0), tpr, nr, rpg,
-            (accumulate ? 1 : 0) | (m > 1 ? 2 : 0));
-        int rowsPerGroup = rpg * nr;
+        (ComputeKernel kernel, int rowsPerGroup) = MatVecKernel(MatVecFileKey(file, wtype), type, unit, nIn, nOut,
+            accumulate, m);
         uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup) * (uint)m;
         uint gx = Math.Min(total, 65535u);
         uint gy = (total + gx - 1) / gx;
@@ -479,6 +529,24 @@ internal sealed partial class GpuKernels
             Gemm(type, w, nIn, nOut, x, m, y, accumulate, dml);
         }
     }
+}
+
+/// <summary>How the dense quantized matvecs split rows over threads (selector <c>matvec-shape</c>): variations of
+/// GpuKernels.MatVecShape's built-in shapes.</summary>
+internal enum MatVecShapeKind
+{
+    /// <summary>The built-in shapes: 4 rows a thread, 64 threads per row group on long rows (fitted on the RX 6800).</summary>
+    Rows4,
+
+    /// <summary>The built-in thread counts with 2 rows a thread: fewer live registers, twice the activation loads.</summary>
+    Rows2,
+
+    /// <summary>At most 32 threads per row group, two row groups a thread group: one group of rows per 32-lane wave.</summary>
+    Lanes32,
+
+    /// <summary>16 threads per row group, 4 row groups, 2 rows a thread: one group of rows per SIMD16 thread, with the
+    /// registers of <see cref="Rows2"/>.</summary>
+    Lanes16Rows2,
 }
 
 /// <summary>The weight classes the int8 GEMMs are chosen for separately (<see cref="GpuKernels.ClassOf"/>).</summary>

@@ -422,7 +422,7 @@ internal sealed partial class GpuKernels
             {
                 if (grouped)
                 {
-                    _gpu.Dispatch(Kernel(KernelId.AttnGroup, hd, nHead / nKv, 1, WaveReductions.AttentionWave(WaveReduction)), (uint)nKv, (uint)chunks,
+                    _gpu.Dispatch(GroupedKernel(hd, nHead / nKv, sparse: true), (uint)nKv, (uint)chunks,
                         (uint)count,
                         [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks, Bits(scale),
                             (uint)selStride, 0u], inputs, [part]);

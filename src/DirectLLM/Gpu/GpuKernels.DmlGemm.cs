@@ -123,14 +123,8 @@ internal sealed partial class GpuKernels
         w.Require(Q4PlanarBytes(nIn, nOut), "planar Q4_0 weights");
         x.Require((ulong)m * (ulong)nIn * 4, "matvec x");
         y.Require((ulong)m * (ulong)nOut * 4, "matvec y");
-        (int tpr, int nr, int rpg) = MatVecShape(GgmlType.Q4_0, nIn / 32);
-        if (MatVecShapeOverride?.Invoke(GgmlType.Q4_0, nIn, nOut) is (int t, int n, int g))
-        {
-            (tpr, nr, rpg) = (t, n, g);
-        }
-        ComputeKernel kernel = Kernel(KernelId.MatVec, Q4PlanarMatVecFile, tpr, nr, rpg,
-            (accumulate ? 1 : 0) | (m > 1 ? 2 : 0));
-        int rowsPerGroup = rpg * nr;
+        (ComputeKernel kernel, int rowsPerGroup) = MatVecKernel(Q4PlanarMatVecFile, GgmlType.Q4_0, 32, nIn, nOut,
+            accumulate, m);
         uint total = (uint)((nOut + rowsPerGroup - 1) / rowsPerGroup) * (uint)m;
         uint gx = Math.Min(total, 65535u);
         uint gy = (total + gx - 1) / gx;

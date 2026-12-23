@@ -32,9 +32,10 @@ internal sealed partial class GpuKernels
     public AttnTileConfig TileConfig(int nHead, int nKv, int hd) =>
         Paths.AttnTileOverride ?? AttnTileConfig.For(hd, nHead / nKv, Paths.AttnTileShape);
 
-    /// <summary>The WAVE define of attn_tile.hlsl: the device's wave reduction size (32 or 64) as a pin, or 0. The
-    /// kernel has no wave intrinsics, so any pin is correct; it only fixes the occupancy and broadcast pattern.</summary>
-    private int TiledAttentionWave => WaveReduction == WaveReduction.Tree ? 0 : (int)WaveReduction;
+    /// <summary>The WAVE define of attn_tile.hlsl: <see cref="KernelPaths.AttentionWave"/>, else the device's wave
+    /// reduction size (32 or 64) as a pin, or 0. The kernel has no wave intrinsics, so any pin is correct; it only
+    /// fixes the occupancy and broadcast pattern.</summary>
+    private int TiledAttentionWave => Paths.AttentionWave ?? (int)WaveReduction;
 
     /// <summary>Chunking of the key range [0, <paramref name="lenMax"/>) for a tiled pass of <paramref name="n"/>
     /// tokens: chunks are multiples of 32 keys (whole tiles and mask words), at least <see cref="TiledMinChunk"/>
@@ -60,21 +61,7 @@ internal sealed partial class GpuKernels
     private ComputeKernel TileKernelBuild(int hd, int g, int wave, AttnTileConfig config)
     {
         Dictionary<string, string> defines = Defines([("HD", hd), ("G", g), .. config.Defines()]);
-        if (wave != 0)
-        {
-            try
-            {
-                return _gpu.GetKernel("attn_tile.hlsl",
-                    new Dictionary<string, string>(defines) { ["WAVE"] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                    profile: WaveReductions.Profile);
-            }
-            catch (Exception e) when (e is not DeviceRemovedException && !_gpu.IsLost)
-            {
-                Log?.Invoke($"warning: {_gpu.AdapterName} cannot run attn_tile.hlsl with [WaveSize({wave})] " +
-                            $"({e.Message.Split('\n')[0].Trim()}); using it unpinned");
-            }
-        }
-        return _gpu.GetKernel("attn_tile.hlsl", defines, profile: config.Profile);
+        return PinnedKernel("attn_tile.hlsl", defines, wave, config.Profile);
     }
 
     private ComputeKernel TileKernel(int hd, int g, AttnTileConfig config)

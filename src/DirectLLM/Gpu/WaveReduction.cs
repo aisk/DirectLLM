@@ -18,6 +18,41 @@ internal enum WaveReduction
     Wave64 = 64,
 }
 
+/// <summary>Wave sizes a kernel without wave intrinsics is pinned to with <c>[WaveSize]</c>, for speed only (selectors
+/// <c>matvec-wave</c>, <c>attn-wave</c>): the driver picks one per shader otherwise, by heuristics that know neither the
+/// kernel's register use nor its memory pattern.</summary>
+internal static class WavePins
+{
+    /// <summary>The sizes that are candidates somewhere (4 is WARP's only, 128 no desktop GPU's).</summary>
+    public static IReadOnlyList<int> Sizes { get; } = [8, 16, 32, 64];
+
+    /// <summary>Why <paramref name="caps"/> cannot pin <paramref name="lanes"/>, or null when it can.</summary>
+    public static string? Unsupported(DeviceCaps caps, int lanes) => caps.SupportsWaveSize(lanes) ? null
+        : $"{caps.AdapterName} cannot pin {lanes}-lane waves (shader model {DeviceCaps.ShaderModelText(caps.ShaderModel)}, " +
+          $"lanes {caps.WaveLaneCountMin}..{caps.WaveLaneCountMax}; [WaveSize] needs 6.6 and a lane range that contains it)";
+
+    /// <summary>Why timing a pin to <paramref name="lanes"/> is not worth it on <paramref name="caps"/> (or the device
+    /// cannot), null when it may win:
+    /// <list type="bullet">
+    /// <item>A device with one wave size (NVIDIA: 32, GCN: 64) already runs it.</item>
+    /// <item>Intel: 8 and 16. A hardware thread has 128 registers of 32 bytes on Xe-LP and Xe-HPG (64 floats a lane at
+    /// SIMD16, 128 at SIMD8) and of 64 bytes on Xe2 (128 at SIMD16), and these kernels hold about 100: SIMD32 would
+    /// have 32 or 64 a lane and spill.</item>
+    /// <item>AMD RDNA: 32 (the native size, half the registers of a wave64 in flight) and 64 (RDNA3 and 4 issue a
+    /// wave64's fp32 operations to both ALU sets, where a wave32 depends on the compiler pairing them).</item>
+    /// <item>Other classes: no known reason.</item>
+    /// </list></summary>
+    public static string? Gate(DeviceCaps caps, int lanes) => Unsupported(caps, lanes) ?? (
+        caps.WaveLaneCountMin == caps.WaveLaneCountMax ? $"every wave has {lanes} lanes on this device" :
+        caps.Class switch
+        {
+            GpuClass.AmdRdna => null,
+            GpuClass.IntelXe or GpuClass.Intel => lanes <= 16 ? null
+                : $"{lanes}-lane waves leave an Intel thread too few registers a lane for these kernels",
+            _ => $"no reason to expect a gain from pinning on {caps.Class}",
+        });
+}
+
 /// <summary>Which <see cref="WaveReduction"/> a device runs, and the choice used until a measurement makes one.</summary>
 internal static class WaveReductions
 {

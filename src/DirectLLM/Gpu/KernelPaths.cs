@@ -16,6 +16,18 @@ internal sealed record KernelPaths
     /// device runs (<see cref="WaveReductions.Unsupported"/>).</summary>
     public WaveReduction WaveReduction { get; init; }
 
+    /// <summary>Rows and threads per row group of the dense quantized matvecs (selector <c>matvec-shape</c>).</summary>
+    public MatVecShapeKind MatVecShape { get; init; }
+
+    /// <summary>The wave size the dense matvecs are pinned to (selector <c>matvec-wave</c>); 0: the driver's choice. Must
+    /// be one the device can pin (<see cref="WavePins.Unsupported"/>).</summary>
+    public int MatVecWave { get; init; }
+
+    /// <summary>The wave size attn_tile.hlsl and attn_group.hlsl are pinned to (selector <c>attn-wave</c>); null: the
+    /// size of <see cref="WaveReduction"/> (unpinned with the tree). A size other than 32 runs attn_group.hlsl's
+    /// groupshared path.</summary>
+    public int? AttentionWave { get; init; }
+
     /// <summary>The weight classes whose prefill GEMMs (of the <see cref="GpuKernels.SupportsInt8Gemm"/> types) run on
     /// int8 dot products (selectors <c>gemm-q4k</c>, <c>gemm-q6k</c>, <c>gemm-q8</c>; <c>kernel=gemm-*:fp32</c> clears
     /// every class). Any class needs shader model 6.4.</summary>

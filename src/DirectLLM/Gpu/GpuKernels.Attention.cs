@@ -130,6 +130,16 @@ internal sealed partial class GpuKernels
     /// off: per query head everywhere (for tests and A/B).</summary>
     public bool GroupedAttention { get; set; } = true;
 
+    /// <summary>attn_group.hlsl for the shape: with <see cref="KernelPaths.AttentionWave"/> null (or 32 where the wave
+    /// reduction is 32 lanes too) the form of <see cref="WaveReduction"/>, else its groupshared path pinned to that
+    /// size.</summary>
+    private ComputeKernel GroupedKernel(int hd, int g, bool sparse)
+    {
+        int wave = WaveReductions.AttentionWave(WaveReduction);
+        int pin = Paths.AttentionWave is int size && size != wave ? size : 0;
+        return Kernel(KernelId.AttnGroup, hd, g, sparse ? 1 : 0, pin != 0 ? 0 : wave, pin);
+    }
+
     /// <summary>Thread groups (KV heads x chunks) a grouped decode aims for: fewer leave the GPU's compute units
     /// idle while the key range is short.</summary>
     public const int GroupedDecodeGroups = 256;
@@ -280,7 +290,7 @@ internal sealed partial class GpuKernels
         using GpuDevice.TimingScope region = Region("attention");
         if (grouped)
         {
-            _gpu.Dispatch(Kernel(KernelId.AttnGroup, hd, nHead / nKv, 0, WaveReductions.AttentionWave(WaveReduction)), (uint)nKv, (uint)chunks, (uint)n,
+            _gpu.Dispatch(GroupedKernel(hd, nHead / nKv, sparse: false), (uint)nKv, (uint)chunks, (uint)n,
                 [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
                     BitConverter.SingleToUInt32Bits(scale), 0u, (uint)pos0],
                 [q, kCache, vCache], [part]);

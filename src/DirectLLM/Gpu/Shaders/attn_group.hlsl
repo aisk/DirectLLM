@@ -22,7 +22,8 @@
 // head and cell), against 0.8 for attn.hlsl SPARSE.
 // The cell splits (CS = 256 / HD) are added at the end; o and l rescale alike, so the order does not matter.
 // Keys past the chunk end repeat the last key and get p = 0.
-// Define HD (128 or 256), G (query heads per KV head: 4 or 8), SPARSE (0 or 1), WAVE (0 or 32).
+// Define HD (128 or 256), G (query heads per KV head: 4 or 8), SPARSE (0 or 1), WAVE (0 or 32), PIN (0, or with
+// WAVE = 0 a [WaveSize(PIN)] of 8, 16, 32 or 64 under cs_6_6, for speed only: the groupshared path runs).
 // Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of 32), n_chunks, scale (float bits), sel_stride (SPARSE),
 // pos0 (dense). Grid: (n_kv, n_chunks, n_tokens). Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16
 // [slots][kv_dim], t2 = V cache fp16, t3 = SEL uint [n][sel_stride], t4 = CNT uint [n] (SPARSE),
@@ -51,6 +52,12 @@
 #endif
 #if WAVE != 0 && WAVE != TC
 #error WAVE must be 0 or 32
+#endif
+#ifndef PIN
+#define PIN 0
+#endif
+#if PIN != 0 && (WAVE != 0 || (PIN != 8 && PIN != 16 && PIN != 32 && PIN != 64))
+#error PIN must be 0, 8, 16, 32 or 64, and 0 with WAVE
 #endif
 
 cbuffer Constants : register(b0)
@@ -131,6 +138,8 @@ float4 lo4(uint2 v)
 
 #if WAVE > 0
 [WaveSize(WAVE)]
+#elif PIN > 0
+[WaveSize(PIN)]
 #endif
 [numthreads(THREADS, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)

@@ -18,6 +18,8 @@
 //             TPR is a multiple of the wave size. 0 = groupshared tree (default).
 //   ACC       1 = accumulate: y[row] += result (fused residual add).
 //   MC        1 = aux activation rows, column-interleaved (matvec_cols.hlsl).
+//   WAVE      0 = the driver picks the wave size (default); 8, 16, 32 or 64 = [WaveSize(WAVE)] under cs_6_6. A pin
+//             for speed only: without USE_WAVE nothing here depends on the wave size.
 //
 // Constants: n_in, n_out, groups_x (rows are spread over a 2-D grid because a
 // dimension is limited to 65535 groups), aux (kernel specific).
@@ -37,6 +39,12 @@
 #endif
 #ifndef ACC
 #define ACC 0
+#endif
+#ifndef WAVE
+#define WAVE 0
+#endif
+#if WAVE != 0 && WAVE != 8 && WAVE != 16 && WAVE != 32 && WAVE != 64
+#error WAVE must be 0, 8, 16, 32 or 64
 #endif
 #define GROUP_SIZE (TPR * RPG)
 // Hooks for matvec_expert.hlsl: YB = byte offset of the output row block,
@@ -82,6 +90,9 @@ groupshared float partial[NR][GROUP_SIZE];
 groupshared float stage[NR][RPG * RSPLIT];
 #endif
 
+#if WAVE > 0
+[WaveSize(WAVE)]
+#endif
 [numthreads(GROUP_SIZE, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 {

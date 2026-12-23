@@ -24,12 +24,19 @@ internal sealed partial class GpuKernels
     }
 
     /// <summary>Kernels on <paramref name="gpu"/> running <paramref name="paths"/>. A wave reduction the device cannot
-    /// run, or int8 GEMMs below shader model 6.4, throw <see cref="NotSupportedException"/>.</summary>
+    /// run, a wave size it cannot pin, or int8 GEMMs below shader model 6.4, throw <see cref="NotSupportedException"/>.</summary>
     public GpuKernels(GpuDevice gpu, KernelPaths paths)
     {
         if (WaveReductions.Unsupported(gpu.Caps, paths.WaveReduction) is { } reason)
         {
             throw new NotSupportedException(reason);
+        }
+        foreach (int pin in (ReadOnlySpan<int>)[paths.MatVecWave, paths.AttentionWave ?? 0])
+        {
+            if (pin != 0 && WavePins.Unsupported(gpu.Caps, pin) is { } why)
+            {
+                throw new NotSupportedException(why);
+            }
         }
         if (paths.Int8Classes != Int8GemmClass.None && !gpu.SupportsInt8Dot)
         {
@@ -97,6 +104,35 @@ internal sealed partial class GpuKernels
         }
     }
 
+    /// <summary><paramref name="file"/> pinned to <paramref name="wave"/> lanes through the define
+    /// <paramref name="pin"/>, for a kernel whose result does not depend on the wave size; 0 leaves it unpinned. A pin
+    /// the driver rejects falls back to the unpinned kernel (the same result) and sets <see cref="PinRejected"/>.</summary>
+    private ComputeKernel PinnedKernel(string file, Dictionary<string, string> defines, int wave,
+        string profile = "cs_6_0", string pin = "WAVE")
+    {
+        if (wave != 0)
+        {
+            try
+            {
+                return _gpu.GetKernel(file, new Dictionary<string, string>(defines)
+                {
+                    [pin] = wave.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                }, profile: WaveReductions.Profile);
+            }
+            catch (Exception e) when (e is not DeviceRemovedException && !_gpu.IsLost)
+            {
+                PinRejected = true;
+                Log?.Invoke($"warning: {_gpu.AdapterName} cannot run {file} with [WaveSize({wave})] " +
+                            $"({e.Message.Split('\n')[0].Trim()}); using it unpinned");
+            }
+        }
+        return _gpu.GetKernel(file, defines, profile: profile);
+    }
+
+    /// <summary>Whether the driver rejected a pin of <see cref="PinnedKernel"/>: a selector's candidate that pins must
+    /// not be admitted on the unpinned kernel's result and time.</summary>
+    public bool PinRejected { get; private set; }
+
     /// <summary>Receives the kernels' warnings (a pinned wave reduction the driver rejected); null drops them.</summary>
     public Action<string>? Log { get; set; }
 
@@ -146,12 +182,9 @@ internal sealed partial class GpuKernels
 
     private ComputeKernel Build(KernelKey k) => k.Id switch
     {
-        // A = file index (MatVecInfo) | WTYPE << 8, B = TPR, C = NR, D = RPG, E = flags
-        KernelId.MatVec => (k.A & 0xFF) == GenericMatVecFile
-            ? _gpu.GetKernel(MatVecFiles[GenericMatVecFile], Defines(("WTYPE", k.A >> 8), ("TPR", k.B), ("NR", k.C),
-                ("RPG", k.D), ("ACC", k.E & 1), ("MC", k.E >> 1)))
-            : _gpu.GetKernel(MatVecFiles[k.A & 0xFF], Defines(("TPR", k.B), ("NR", k.C), ("RPG", k.D),
-                ("ACC", k.E & 1), ("MC", k.E >> 1))),
+        // A = file index (MatVecInfo) | WTYPE << 8, B = TPR, C = NR, D = RPG, E = flags | wave pin << 8
+        KernelId.MatVec => PinnedKernel(MatVecFiles[k.A & 0xFF],
+            MatVecDefines(k.A, k.B, k.C, k.D, (k.E & 1) != 0, (k.E & 2) != 0), k.E >> 8),
         KernelId.Gemm => _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
             ("ACC", k.D), ("SPLITK", k.E))),
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
@@ -164,8 +197,10 @@ internal sealed partial class GpuKernels
         KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", QkNormRopeDefines(k.A, k.B)),
         KernelId.Attn => _gpu.GetKernel("attn.hlsl", k.B != 0 ? Defines(("HD", k.A), ("SPARSE", 1)) : Defines(("HD", k.A))),
         KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
-        // D = WAVE (0 or 32)
-        KernelId.AttnGroup => WaveKernel("attn_group.hlsl", Defines(("HD", k.A), ("G", k.B), ("SPARSE", k.C)), k.D),
+        // D = WAVE (0 or 32), E = PIN (0 or a wave size, with WAVE 0)
+        KernelId.AttnGroup => k.E != 0
+            ? PinnedKernel("attn_group.hlsl", Defines(("HD", k.A), ("G", k.B), ("SPARSE", k.C)), k.E, pin: "PIN")
+            : WaveKernel("attn_group.hlsl", Defines(("HD", k.A), ("G", k.B), ("SPARSE", k.C)), k.D),
         // D = WAVE (0 or a pinned size), E = AttnTileConfig.Pack()
         KernelId.AttnTile => TileKernelBuild(k.A, k.B, k.C, AttnTileConfig.Unpack(k.D)),
         KernelId.SiluMul => _gpu.GetKernel("silu_mul.hlsl"),
