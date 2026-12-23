@@ -530,10 +530,10 @@ public class PlannerTests
         {
             Debug = Ctx4K.Debug with { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = ExpertMissPolicy.Cpu },
         };
-        double Cpu(double flops, bool cold, double touch = 0)
+        double Cpu(double flops, bool cold, double touch = 0, ExpertSource source = ExpertSource.Mmap)
         {
             HardwareInfo hw = Machine(15.2, 32, Measured with { CpuExpertFlops = flops });
-            return PlacementSolver.PrefillOf(inv, PlacementSolver.Solve(inv, hw, o), o,
+            return PlacementSolver.PrefillOf(inv, PlacementSolver.Solve(inv, hw, o) with { ExpertSource = source }, o,
                 PrefillConstants.Fitted with { ColdTouchSecondsPerByte = touch }).Terms(512, 0, cold).Cpu;
         }
         double share = PrefillConstants.Fitted.CpuExpertShare, same = Measured.CpuPrefillFlops / share;
@@ -542,6 +542,9 @@ public class PlannerTests
         Assert.Equal(Cpu(same, false), Cpu(same, true), 9);
         Assert.Equal(Cpu(same, false, 50e-12), Cpu(same, false), 9);
         Assert.True(Cpu(same, true, 50e-12) > Cpu(same, false, 50e-12));
+        // The touch is the mapped file's: it needs no calibrated expert rate, and the arena's reads do not pay it.
+        Assert.Equal(Cpu(same, true, 50e-12), Cpu(0, true, 50e-12), 9);
+        Assert.Equal(Cpu(same, false), Cpu(same, true, 50e-12, ExpertSource.Arena), 9);
     }
 
     [Fact]

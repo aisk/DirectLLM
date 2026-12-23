@@ -255,9 +255,9 @@ internal static partial class PlacementSolver
                     uploads /= k.ColdUploadShare;
                 }
                 first = false;
-                if (cold && g == position && c.IsMoe && m.CpuExpertFlops > 0)
+                if (cold && g == position && c.IsMoe && p.ExpertSource == Storage.ExpertSource.Mmap)
                 {
-                    // The CPU's experts touch their pages of the mapped file for the first time.
+                    // The CPU's experts touch their pages of the mapped file for the first time (the arena reads the file itself).
                     double mapped = 0;
                     for (int i = 0; i < layers; i++)
                     {

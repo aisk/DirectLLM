@@ -328,7 +328,11 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
     {
         ModelInventory inv = Inventory(s.Model);
         HardwareInfo hw = Machine(15.2, 24, PointCost) with { DmlAttentionUnsupported = null };
-        var d = new DebugOptions { ExpertCopyQueue = true, RouteAhead = true, MaxExpertSlots = s.Slots };
+        // The runs read the experts through the page cache (the CPU runs touched about 14 GB in 4 s, on a SATA SSD).
+        var d = new DebugOptions
+        {
+            ExpertCopyQueue = true, RouteAhead = true, MaxExpertSlots = s.Slots, ExpertSource = ExpertSource.Mmap,
+        };
         if (s.CpuExperts || s.PrefillSlots)
         {
             d = d with { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = s.CpuExperts ? ExpertMissPolicy.Cpu : d.PrefillMissPolicy };
