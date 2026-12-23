@@ -26,6 +26,7 @@ A tuning PR is **config-level**: it changes which value a piece of hardware gets
 | `prefill-miss` | cpu | chat prefill | same |
 | `expert-lru` | layer, global | chat decode | same |
 | `decode-copies` | inline | chat decode, ctx decode | same, with `copy-queue` on: a copy engine that contends with the kernels for VRAM bandwidth favours inline; the RX 6800 measured `queue` 4-12% faster (docs/decisions.md, "Decode copies on the copy queue") |
+| `decode-readback` | the path the calibration did not choose: `direct` or `copies` | chat decode, ctx decode | same, with `decode-miss` on `cpu`; matters most with many MoE layers and fast steps. The load prints a line when `direct` runs, or why it cannot |
 | `decode-admit` | off, 64, 512 | chat decode, ctx decode | same; uploads cheaper or dearer against a CPU miss than on the RX 6800 move the best half-life. Screen the values offline first (Tools below) |
 | `decode-uploads` | 0, 2 | chat decode | same |
 | `verify-miss` | upload | chat decode, both arms `--speculative auto` | a MoE model with an MTP layer whose plan keeps a VRAM expert cache |

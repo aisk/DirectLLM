@@ -812,7 +812,7 @@ dotnet run -c Release --project tools/GpuBench -- predication --json predication
 It exits with 1 when a check fails, as the indirect count does on the RX 6800.
 
 ## Decode readback: no copies beats fewer copies
-**Decision (2026-12-23).** Go for a cheaper readback of a MoE layer's routing in Cache-mode decode. Best is no copy at all: the slot map kernel writes what the CPU needs into write-back system memory. Fewer copies from one packed buffer are the next best. The engine change is separate work ([roadmap](roadmap.md#performance)); the spike stays in the tree (`GpuBench readback`).
+**Decision (2026-12-23, in the engine 2026-12-24).** In Cache-mode decode the slot map kernel writes what the CPU needs of a layer's routing into write-back system memory, with no copy (`decode-readback=direct`), where the calibration measures it faster. On the RX 6800 it does: +7.6% decode on Qwen3-30B-A3B and +6.2% on Qwen4-35B-A3B, the same text. The six copies stay the default, the prior and the fallback, because no document says how well other drivers run shader writes to such memory ([design](design.md#kernel-paths)). Fewer copies from one packed buffer are the next best and were not built. The spike stays in the tree (`GpuBench readback`).
 
 **Why.** By default a decode layer records six copies: ids, weights, normalized input, slot table, the residual (for the expert warmer or the lookahead) and the status word. In the spike they cost 17.8-20.2 µs a layer, 0.79-0.94 ms a step; the slot map dispatch, which stays, costs 6.5-7.0 µs more. The six transitions are not the cost: one barrier call for all of them saves about 1 µs.
 
@@ -828,12 +828,26 @@ It exits with 1 when a check fails, as the indirect count does on the RX 6800.
 | shader writes to write-combined memory | -64.2 to 3.2 | 8 | |
 | the same, read with streaming loads | -193.4 to -11.9 | 8 | |
 
-- Write-back memory saves 0.78-0.79 ms a step on the Qwen3 sizes and 0.64-0.66 on Qwen4's: projected on decode steps of 11.7 and 15 ms, 7.1-7.3% and 4.5-4.6%. No engine run has confirmed it.
+- Write-back memory saves 0.78-0.79 ms a step on the Qwen3 sizes and 0.64-0.66 on Qwen4's: projected on decode steps of 11.7 and 15 ms, 7.1-7.3% and 4.5-4.6%. The engine gains more (below).
 - Write-combined memory loses because the CPU reads it slowly: a hit layer's routing and residual of 32 KiB take 115 µs with plain loads, against 1.2 µs from write-back memory. This is the engine's `HostVisible` kind, so the direct path needs another buffer kind.
 - Every value the CPU read was right, in 200 rounds per buffer kind and in the chains. The debug layer is silent about both custom heaps; a buffer in a READBACK heap cannot have `AllowUnorderedAccess` (E_INVALIDARG).
 - The first run's Qwen3 chain without misses was noisy (p10 of one copy -6 µs); the second was not. Its medians are in the ranges above.
 
-**What would change it.** An engine run where decode does not gain, or a GPU that writes system memory slowly: there the packed copies are the choice, so both ways are worth a selectable path. The spike prints a verdict per way.
+**In the engine** (2026-12-24, same card and driver; the bench chat prompt of 497 tokens, 256 greedy tokens, `--speculative off --hot-experts off`, `expert-slots` pinned to 3850 and 3050 (the plan gives 3876-3883 and 3077, depending on the free VRAM), the same calibrated kernels in both arms; 7 interleaved rounds after a discarded one, the order swapped every round). Median tok/s and range:
+
+| Model | | `copies` | `direct` | medians | paired rounds: median, range |
+|---|---|---|---|---|---|
+| Qwen3-30B-A3B | decode | 84.3 (82.1-84.9) | 90.8 (90.2-91.2) | +7.6% | +7.5%, +7.2 to +11.0 |
+| | prefill | 302.7 (291.3-308.9) | 304.3 (278.5-310.8) | +0.5% | +0.9%, -9.8 to +6.6 |
+| Qwen4-35B-A3B | decode | 56.2 (55.5-56.6) | 59.7 (58.3-60.1) | +6.2% | +6.5%, +3.7 to +7.5 |
+| | prefill | 276.4 (269.5-277.3) | 274.0 (273.1-277.5) | -0.9% | -0.3%, -1.2 to +2.9 |
+
+- That is 0.84 ms a step on Qwen3 (17.5 µs a layer) and 1.04 ms on Qwen4 (26 µs). Prefill always copies, so its differences are noise.
+- The text of the 28 measured runs is the same per model, and so are 512 tokens with `decode-uploads=0`, also with `--speculative on` on Qwen4. With speculation the text depends on the number of cache slots, which follows the free VRAM (2766 to 2791 between runs): it decides which experts the CPU computes, with another rounding. So identity runs must pin `expert-slots`; without it two runs of `copies` differed too.
+- The selector chose `direct` in 4 of 4 calibrations, 61-68 µs a layer of its chain against 79-91.
+- The debug layer has nothing to say about either path.
+
+**What would change it.** A device where the check or a sequence word fails (it copies by itself), or one that writes system memory slowly: there the packed copies would be the choice. The spike prints a verdict per way.
 
 ```
 dotnet run -c Release --project tools/GpuBench -- readback --quick --debug-layer     # states and correctness, its times mean nothing
