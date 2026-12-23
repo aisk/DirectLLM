@@ -373,6 +373,7 @@ internal static partial class ModelBuilder
                 PrefillCacheSlots = placement.PrefillExpertSlots,
                 DecodeMissPolicy = po.DecodeMissPolicy,
                 PrefillMissPolicy = po.PrefillMissPolicy,
+                PrefillPassExperts = po.PrefillPassExperts,
                 VerifyMissPolicy = po.VerifyMissPolicy,
                 DecodeBound = po.DecodeBound,
                 CpuPolicyUploadsPerLayer = po.DecodeUploads,

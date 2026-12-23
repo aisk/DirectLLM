@@ -96,8 +96,12 @@ internal sealed record GpuMoeOptions
     public int UploadsPerSubmit { get; init; } = 2;
 
     /// <summary>A prefill layer with uploads records and submits its expert GEMMs after the hits and after every this
-    /// many uploaded experts, so the GPU computes while the CPU copies the rest (0: one pass after every upload).</summary>
-    public int PrefillPassExperts { get; init; } = 24;
+    /// many uploaded experts, so the GPU computes while the CPU copies the rest (0: one pass after the last upload).</summary>
+    public int PrefillPassExperts { get; init; } = DefaultPrefillPassExperts;
+
+    /// <summary>Fitted on the RX 6800 (Qwen4-35B-A3B, 2K to 16K: 8 experts a pass 1392 tok/s, 16 1459, 24 1473, 32
+    /// 1470).</summary>
+    public const int DefaultPrefillPassExperts = 24;
 
     /// <summary>A prefill layer's expert uploads run on the device's copy queue (<see cref="GpuDevice.QueueCopy"/>),
     /// concurrently with the compute queue's GEMMs and attention, instead of in line with them.</summary>

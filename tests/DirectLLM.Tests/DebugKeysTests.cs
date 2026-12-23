@@ -167,6 +167,8 @@ public class DebugKeysTests
         Assert.Null(DebugKeys.Apply(["route-trace=OFF"]).RouteTrace);
         Assert.Equal(Gpu.DecodeBound.HitNoWait, DebugKeys.Apply(["decode-bound=hit-nowait"]).DecodeBound);
         Assert.Equal((0, 128), (DebugKeys.Apply(["decode-uploads=0"]).DecodeUploads, DebugKeys.Apply(["decode-uploads-stop=128"]).DecodeUploadsStop));
+        Assert.Equal((24, 8, 0), (new DebugOptions().PrefillPassExperts, DebugKeys.Apply(["prefill-pass-experts=8"]).PrefillPassExperts,
+            DebugKeys.Apply(["prefill-pass-experts=0"]).PrefillPassExperts));
         Assert.Equal((128d, 0.25d), (new DebugOptions().DecodeAdmitHalfLife, new DebugOptions().DecodeAdmitPromptWeight));
         Assert.Equal(0d, DebugKeys.Apply(["decode-admit=off"]).DecodeAdmitHalfLife);
         Assert.Equal(128d, DebugKeys.Apply(["decode-admit=off", "decode-admit=on"]).DecodeAdmitHalfLife);

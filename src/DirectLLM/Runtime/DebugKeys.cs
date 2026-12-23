@@ -85,6 +85,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { SuperBatchTokens = Auto(v) ? null : v == "off" ? 0 : Int(v, 1) } },
         new("route-ahead", "on / off", "on", "in a super-batch, a layer's first MoE block records the layer's other token mixers right after submitting its routing, so the GPU runs them while the CPU resolves and uploads the experts")
             { Apply = (t, v) => t with { RouteAhead = Bool(v) } },
+        new("prefill-pass-experts", "N", GpuMoeOptions.DefaultPrefillPassExperts.ToString(CultureInfo.InvariantCulture), "a prefill layer that uploads experts records and submits its expert GEMMs after the cached ones and after every N uploaded ones, so the GPU computes while the CPU copies the next: fewer per pass start it earlier, more per pass mean fewer submissions and dispatches; 0 = one pass after the last upload")
+            { Apply = (t, v) => t with { PrefillPassExperts = Int(v, 0) } },
         new("copy-queue", "auto / on / off", "auto", "a prefill layer's expert uploads run on a D3D12 copy queue, concurrently with the compute queue's kernels, instead of in line with them; auto: the adapter's row in AdapterDefaults (src/DirectLLM/Gpu/AdapterDefaults.cs), else on for a discrete GPU and off for an integrated or software one")
             { Apply = (t, v) => t with { ExpertCopyQueue = Auto(v) ? null : Bool(v) } },
         new("decode-copies", "queue / inline", "queue", "with the copy queue on: the GPU copies of a Cache-mode decode's background uploads run on it, detached from the decode kernels (queue), or in line with them on the compute queue (inline)")

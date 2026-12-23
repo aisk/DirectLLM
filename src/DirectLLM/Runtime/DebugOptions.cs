@@ -107,6 +107,9 @@ internal sealed record DebugOptions
     /// records the layer's other token mixers while it waits for its routing.</summary>
     public bool RouteAhead { get; init; } = true;
 
+    /// <summary>Uploaded experts per GEMM pass of a prefill layer (<see cref="Gpu.GpuMoeOptions.PrefillPassExperts"/>).</summary>
+    public int PrefillPassExperts { get; init; } = Gpu.GpuMoeOptions.DefaultPrefillPassExperts;
+
     /// <summary>Prefill expert uploads on the GPU's copy queue (<see cref="Gpu.GpuMoeOptions.CopyQueue"/>); null:
     /// <see cref="Gpu.AdapterDefaults.CopyQueueFor"/>.</summary>
     public bool? ExpertCopyQueue { get; init; }
