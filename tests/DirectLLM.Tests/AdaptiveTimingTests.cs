@@ -98,7 +98,7 @@ public class AdaptiveTimingTests
     }
 
     [Fact]
-    public void CpuWorkDoesNotSettle()
+    public void CpuWorkAndRepetitionsDoNotSettle()
     {
         var clock = new ManualClock();
         int runs = 0;
@@ -112,7 +112,7 @@ public class AdaptiveTimingTests
             AdaptiveTiming.Statistic.Best, clock, settle: false);
         Assert.Equal(1 + 3, runs);
         runs = 0;
-        AdaptiveTiming.SecondsPerRep(_ => Work(), maxReps: 1, maxSamples: 3, AdaptiveTiming.Statistic.Best, clock, settle: false);
+        AdaptiveTiming.SecondsPerRep(_ => Work(), maxReps: 1, maxSamples: 3, AdaptiveTiming.Statistic.Best, clock);
         Assert.Equal(2 + 3, runs);
     }
 

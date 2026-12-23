@@ -40,6 +40,8 @@ internal sealed class ExpertTilesSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.1;
 
+    public int SettledLoops => 0;
+
     /// <summary>The workload's Q4_K experts run int8 or fp32 GEMMs as <c>gemm-q4k</c> chose, and the tile shapes cost
     /// differently on the two.</summary>
     public IReadOnlyList<string> DependsOn { get; } = [Int8GemmSelector.KQuantId];

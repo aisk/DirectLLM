@@ -1437,10 +1437,24 @@ The layer rebuild had these cases to recover; with nothing demoted after the loa
 **What would change it.** A demotion measured in an expert-cache page at its creation or regrowth: pages backed by 64 MiB heaps the same way (the kernels bind 16 pages as root descriptors, so a page stays one resource), with a probe that reads every heap. A driver where tiled buffers read slower: `TiledBuffers` off there.
 
 ## Calibration samples start after the compiles
-**Decision (2026-12-24).** `AdaptiveTiming` starts its 50 ms slice after the warm-up pass, and discards passes until the device has worked for 20 ms (`SettleSeconds`, measured seconds, at most a slice of wall clock) before the first sample. Work on the CPU alone does not settle. The cost model and every kernel selector share the loop, so the cost model's schema went up (`calibration v3`) and the loops' version (`AdaptiveTiming.Version`) entered the selectors' stamps: every machine measures again. The kernel store's schema stays, since a file of another schema is dropped with its blacklist, and a candidate that lost the device would run again. The calibration budget counts about 30 ms of settling per timed loop.
+**Decision (2026-12-24).** `AdaptiveTiming.SecondsPerPass` starts its 50 ms slice after the warm-up pass, and discards passes until the device has worked for 20 ms (`SettleSeconds`, measured seconds, at most a slice of wall clock) before the first sample. Work on the CPU alone does not settle, nor does `SecondsPerRep`, whose sizing repetition already follows the compiles. The cost model's schema went up, and the version of the timed loops (`AdaptiveTiming.Version`) entered the selectors' stamps: every machine measures again. The kernel store's schema stays, since a file of another schema is dropped with its blacklist, and a candidate that lost the device would run again. The calibration budget counts about 30 ms per settled loop.
 
-**Why.** The slice started before the warm-up pass, the one that compiles the pipelines of every unit but the first. With an empty shader cache the compiles used it up, and the loop stopped at its minimum of 3 samples, taken right after the GPU had idled. On the RX 6800 9 of 12 cold calibrations stored a matvec rate of 225-320 GB/s, the other 3 401-404, and all 18 warm ones 405-408; the GEMM and copy rates did not move. The low rate changes plans: under 300 GB/s decode submits fewer layers at a time, and Qwen3-30B-A3B on 12-15.2 GiB takes an 8K context instead of 16K. That the first passes read low because the GPU clocks down is inferred from the numbers, not measured.
+**Why.** The slice started before the warm-up pass, the one that compiles the pipelines of every unit but the first. With an empty shader cache the compiles used it up, and the loop stopped at its minimum of 3 samples, taken right after the GPU had idled. The low matvec rate changes plans: under 300 GB/s decode submits fewer layers at a time, and Qwen3-30B-A3B on 12-15.2 GiB takes an 8K context instead of 16K. That the first passes read low because the GPU clocks down is inferred from the numbers, not measured.
+
+**Evidence** (RX 6800, `dllm calibrate --full`, 5 cold runs with a new profile each and 5 warm ones, before at 5041112; medians, ranges in brackets):
+
+| | Before, cold | Before, warm | After, cold | After, warm |
+|---|---|---|---|---|
+| Matvec, GB/s | 310 (252-401) | 407 (406-408) | 403 (402-407) | 406 (405-406) |
+| Dependent small kernel, us | 3.7 (3.6-4.3) | 3.7 | 4.2 (3.8-4.3) | 3.7 |
+| Whole command, s | 28.8 (28.7-31.0) | 6.3 (6.3-6.4) | 30.3 (30.2-31.8) | 8.0 (8.0-8.1) |
+
+GEMM (8.9 TFLOP/s), copy (14.13 GB/s) and every selector's choice are the same in all 20 runs. The small kernel's time, from `SecondsPerRep`, still reads up to 0.6 us high in a cold run, as it did before.
+
+**Settling only where a compile can precede the samples.** The first version settled `SecondsPerRep` too. Its extra load moved `split16-long` of `int8-gemm-tiles` from 3180-3300 to about 3345 us in warm runs (the RX 6800 slows once loaded for some 0.2 s), across the 1.05 margin: 2 of 13 calibrations chose `split16`, which prefills 1-2% slower. Without it 13 of 13 keep `split16-long`.
 
 **The selectors.** Those with several units (`wave-reduction`, `weight-buffers`, `attn-wave`'s decode, the int8 and DirectML GEMM classes) had the same flaw; those with one unit started the slice after their compile, but sampled at once. The planar decode check of the DirectML GEMM classes had a loop of its own, the fastest of 3 from the first run, and now uses the shared one.
 
-**What would change it.** Cold calibrations that still store a lower rate than warm ones: the shader compiles of `KernelCalibration.PrecompileAsync` overlap the matvec, and could start after it.
+**A remeasure of every selector** takes one load with the shaders cached (13 s of a `dllm run`, the cost model included), two with an empty shader cache (31 and 7 s: the compiles use up the first load's budget and seven selectors wait).
+
+**What would change it.** A device whose cold rates still differ from its warm ones: the shader compiles of `KernelCalibration.PrecompileAsync` overlap the GPU measurements, and could start after them.

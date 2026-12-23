@@ -195,16 +195,17 @@ public class KernelSelectionTests : KernelSelectionHarness
         Assert.Empty(q.Timed);
     }
 
-    /// <summary>The budget counts the settling of every timed loop, the repeats of the prior and the safe candidate
+    /// <summary>The budget counts the settling of the loops that do, the repeats of the prior and the safe candidate
     /// included, and does not scale it with the device's slowness.</summary>
     [Fact]
     public void TheBudgetCountsTheSettling()
     {
         const double settle = AdaptiveTiming.SettleEstimateSeconds;
-        IKernelSelector s = new Fake("s", ["a", "b", "c"]) { Estimate = 0.1 }, gdn = new GdnLanesSelector();
+        IKernelSelector s = new Fake("s", ["a", "b", "c"]) { Estimate = 0.1 }, attn = new AttnWaveSelector(), gdn = new GdnLanesSelector();
         Assert.Equal(0.6 + 5 * settle, KernelCalibration.EstimateSeconds(s, 3, "b", 2), 9);
         Assert.Equal(0.6 + 4 * settle, KernelCalibration.EstimateSeconds(s, 3, "a", 2), 9);
-        Assert.Equal(3 * gdn.EstimatedSeconds + 5 * 2 * settle, KernelCalibration.EstimateSeconds(gdn, 3, "lanes8", 1), 9);
+        Assert.Equal(2 * attn.EstimatedSeconds + 3 * 2 * settle, KernelCalibration.EstimateSeconds(attn, 2, attn.Safe, 1), 9);
+        Assert.Equal(3 * gdn.EstimatedSeconds, KernelCalibration.EstimateSeconds(gdn, 3, "lanes8", 1), 9);
     }
 
     [Fact]

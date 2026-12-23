@@ -155,12 +155,12 @@ internal interface IKernelSelector
 
     /// <summary>Seconds one candidate's check and measurement take on a discrete card, with its share of making and
     /// uploading the workload the candidates share (the stage budget scales it by the device's measured slowness), without the
-    /// settling of its timed loops, which the budget adds (<see cref="TimedLoops"/>).</summary>
+    /// settling of its timed loops, which the budget adds (<see cref="SettledLoops"/>).</summary>
     double EstimatedSeconds { get; }
 
-    /// <summary>Timed loops (<see cref="AdaptiveTiming"/>) of one measurement, each of which settles the device
-    /// first.</summary>
-    int TimedLoops => 1;
+    /// <summary>Loops of one measurement that settle the device first (<see cref="AdaptiveTiming.SecondsPerPass"/>; not
+    /// <see cref="AdaptiveTiming.SecondsPerRep"/>).</summary>
+    int SettledLoops => 1;
 
     /// <summary>A candidate the last measurement under the same source stamp timed at less than this ratio to the
     /// prior (0.5: the prior was more than twice as fast) is not timed again by a fresh calibration of the same

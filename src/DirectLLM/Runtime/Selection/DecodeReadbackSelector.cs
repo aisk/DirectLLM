@@ -48,6 +48,8 @@ internal sealed unsafe class DecodeReadbackSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.1;
 
+    public int SettledLoops => 0;
+
     public static DecodeReadbackPath ToPath(string candidate) => candidate switch
     {
         Copies => DecodeReadbackPath.Copies,

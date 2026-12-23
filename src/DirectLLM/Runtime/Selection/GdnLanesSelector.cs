@@ -35,8 +35,7 @@ internal sealed class GdnLanesSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.05;
 
-    /// <summary>Prefill and decode.</summary>
-    public int TimedLoops => 2;
+    public int SettledLoops => 0;
 
     public static int ToLanes(string candidate) => candidate switch
     {

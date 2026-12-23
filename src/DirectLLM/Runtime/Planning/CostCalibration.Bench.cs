@@ -475,7 +475,7 @@ internal static unsafe partial class CostCalibration
                     mm.Run(wGu, x, 1, h);
                     mm.Run(wDown, h, 1, y);
                 }
-            }), 200, 3, AdaptiveTiming.Statistic.Best, settle: false); // mostly overhead: the 2.7 MB stay in L3 across repetitions
+            }), 200, 3, AdaptiveTiming.Statistic.Best); // mostly overhead: the 2.7 MB stay in L3 across repetitions
         }
         finally
         {

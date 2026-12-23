@@ -69,6 +69,8 @@ internal sealed class Int8GemmTilesSelector : IKernelSelector
 
     public double EstimatedSeconds => 0.2;
 
+    public int SettledLoops => 0;
+
     /// <summary>A class on fp32 GEMMs has no int8 tiles: its GEMMs are left out of the workload.</summary>
     public IReadOnlyList<string> DependsOn { get; } = [.. Classes.Select(c => c.Id)];
 

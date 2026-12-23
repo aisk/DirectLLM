@@ -240,13 +240,13 @@ internal static class KernelCalibration
     }
 
     /// <summary>Seconds of comparing <paramref name="candidates"/> of a selector: their checks and passes, slower on a
-    /// slow device, and the settling of every timed loop, which is bounded by time and not work. The prior, and the safe
+    /// slow device, and the settling of the loops that do, which is bounded by time and not work. The prior, and the safe
     /// candidate when it is another, are timed twice.</summary>
     internal static double EstimateSeconds(IKernelSelector s, int candidates, string prior, double slowness)
     {
         int measurements = candidates + (s.Safe == prior ? 1 : 2);
         return s.EstimatedSeconds * candidates * slowness +
-               measurements * s.TimedLoops * AdaptiveTiming.SettleEstimateSeconds;
+               measurements * s.SettledLoops * AdaptiveTiming.SettleEstimateSeconds;
     }
 
     /// <summary>The kernels a run compiles ahead (<see cref="ShaderCompiler.Precompile"/>): every runnable candidate

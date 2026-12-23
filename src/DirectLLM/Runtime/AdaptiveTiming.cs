@@ -78,17 +78,18 @@ internal static class AdaptiveTiming
                 return Faster(pass, time(0, units));
             }
         }
-        return Sample(() => time(0, units), settle ? 0 : SettleSeconds, maxSamples, statistic, clock ?? TimeProvider.System);
+        return Sample(() => time(0, units), settle, maxSamples, statistic, clock ?? TimeProvider.System);
     }
 
     /// <summary>Seconds of one repetition of a homogeneous workload: one repetition to warm up (discarded: it holds
     /// the first use's shader compiles and pipeline creation), a second one that sizes the passes (and is the result
     /// when it is slow), then passes of as many repetitions as fit a slice in <see cref="MinSamples"/> passes, at most
-    /// <paramref name="maxReps"/> (the fixed count a fast device runs), sampled as
-    /// <see cref="SecondsPerPass"/> does. <paramref name="time"/>(count) runs count repetitions and returns their
-    /// seconds.</summary>
+    /// <paramref name="maxReps"/> (the fixed count a fast device runs). They are samples from the first one: the sizing
+    /// repetition already follows the compiles, and settling on top (32 ms more load) made a calibration of the RX 6800
+    /// choose the slower of two int8 tiles in 2 of 13 runs. <paramref name="time"/>(count) runs count repetitions and
+    /// returns their seconds.</summary>
     public static double SecondsPerRep(Func<int, double> time, int maxReps, int maxSamples, Statistic statistic,
-        TimeProvider? clock = null, bool settle = true)
+        TimeProvider? clock = null)
     {
         double cold = time(1);
         double one = time(1);
@@ -97,16 +98,17 @@ internal static class AdaptiveTiming
             return Faster(cold, one);
         }
         int reps = one > 0 ? (int)Math.Clamp(SliceSeconds / MinSamples / one, 1, maxReps) : maxReps;
-        return Sample(() => time(reps), !settle ? SettleSeconds : one > 0 ? one : 0, maxSamples, statistic, clock ?? TimeProvider.System) / reps;
+        return Sample(() => time(reps), settle: false, maxSamples, statistic, clock ?? TimeProvider.System) / reps;
     }
 
-    /// <summary>The statistic of up to <paramref name="maxSamples"/> passes, taken once the device has worked for
-    /// <see cref="SettleSeconds"/>, <paramref name="worked"/> of them already. The settling counts measured seconds,
+    /// <summary>The statistic of up to <paramref name="maxSamples"/> passes, with <paramref name="settle"/> taken once the
+    /// device has worked for <see cref="SettleSeconds"/>. The settling counts measured seconds,
     /// not wall clock (gaps between submissions let a GPU idle), and gives up after a slice of wall clock.</summary>
-    private static double Sample(Func<double> pass, double worked, int maxSamples, Statistic statistic, TimeProvider clock)
+    private static double Sample(Func<double> pass, bool settle, int maxSamples, Statistic statistic, TimeProvider clock)
     {
         long start = clock.GetTimestamp();
-        while (worked < SettleSeconds && clock.GetElapsedTime(start).TotalSeconds < SliceSeconds)
+        double worked = 0;
+        while (settle && worked < SettleSeconds && clock.GetElapsedTime(start).TotalSeconds < SliceSeconds)
         {
             double t = pass();
             worked += t > 0 ? t : 0;

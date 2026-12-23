@@ -45,7 +45,7 @@ internal sealed class AttnWaveSelector : IKernelSelector
     public double EstimatedSeconds => 0.15;
 
     /// <summary>Prefill and decode.</summary>
-    public int TimedLoops => 2;
+    public int SettledLoops => 2;
 
     public IReadOnlyList<string> DependsOn { get; } = [WaveReductionSelector.SelectorId, AttnTileShapeSelector.SelectorId];
 

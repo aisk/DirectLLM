@@ -40,7 +40,7 @@ internal sealed class AttnTileShapeSelector : IKernelSelector
     public double EstimatedSeconds => 0.2;
 
     /// <summary>One per shape.</summary>
-    public int TimedLoops => WorkShapes.Length;
+    public int SettledLoops => WorkShapes.Length;
 
     public static AttnTileShape ToShape(string candidate) => candidate switch
     {

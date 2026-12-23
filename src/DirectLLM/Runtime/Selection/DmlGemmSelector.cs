@@ -79,7 +79,7 @@ internal sealed class DmlGemmSelector : IKernelSelector
     public double EstimatedSeconds => 1.5;
 
     /// <summary>The GEMMs, and for Q4_0 the decode of both weight layouts.</summary>
-    public int TimedLoops => _q4 ? 3 : 1;
+    public int SettledLoops => _q4 ? 3 : 1;
 
     /// <summary>The own Q4_0 baseline runs the int8 GEMMs where <c>gemm-q8</c> chose them.</summary>
     public IReadOnlyList<string> DependsOn => _q4 ? [Int8GemmSelector.Block32Id] : [];

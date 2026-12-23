@@ -46,7 +46,7 @@ internal sealed class AttnPrefillSelector : IKernelSelector
     public double EstimatedSeconds => 0.8;
 
     /// <summary>One per shape of <see cref="AttnTileShapeSelector"/>'s workload.</summary>
-    public int TimedLoops => AttnTileShapeSelector.WorkShapes.Length;
+    public int SettledLoops => AttnTileShapeSelector.WorkShapes.Length;
 
     public IReadOnlyList<string> DependsOn { get; } = [AttnTileShapeSelector.SelectorId, AttnWaveSelector.SelectorId];
 
