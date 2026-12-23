@@ -16,6 +16,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [DirectML: version, limits and pitfalls](#directml-version-limits-and-pitfalls)
 - [Matrix units: DirectML metacommands until LinAlg ships](#matrix-units-directml-metacommands-until-linalg-ships)
 - [Kernel paths on the RX 6800: measured, today's choices kept](#kernel-paths-on-the-rx-6800-measured-todays-choices-kept)
+- [Matvec shapes and wave pins as candidates for other GPUs](#matvec-shapes-and-wave-pins-as-candidates-for-other-gpus)
 - [Tiled prefill attention](#tiled-prefill-attention)
 - [Qwen4's sparse prefill attention stays per token](#qwen4s-sparse-prefill-attention-stays-per-token)
 - [Qwen4's QSA indexer: token tiles, queries in scalar registers, a two-read selection](#qwen4s-qsa-indexer-token-tiles-queries-in-scalar-registers-a-two-read-selection)
@@ -303,6 +304,23 @@ End to end on Qwen4-35B-A3B decode (`bench.ps1`, 5 runs each, 256 tokens): wave6
 **Why 1.6 stays.** The selector times the GEMMs alone, where int8 is 1.74x faster on Q4_K; whole prefills gain less, because attention, norms and the activations' quantization do not speed up: Qwen3-8B prefills 1082 tok/s on int8 and 691 on fp32 (1.57x, design.md). The scale predicts prefill time, so it keeps the end-to-end ratio. The measured GEMM ratio is recorded per adapter (`KernelChoice.SpeedOverSafe`) for when hardware reports show how it relates to prefill elsewhere.
 
 **Would change it.** A driver or DirectML update measures everything again; an RX 6800 result that picks another candidate there would first need an end-to-end A/B. The `bench.ps1` A/B against the engine before the selectors showed no change on Qwen3-8B (prefill 1032 / 1059 tok/s, decode 78.0 / 78.0), Qwen3-30B-A3B (304 / 307, 66.5 / 66.4) or Qwen4-35B-A3B (260 / 258, 42.1 / 42.3), with the same greedy output.
+
+## Matvec shapes and wave pins as candidates for other GPUs
+**Decision (2026-12-23).** The dense matvecs and the attention kernels have candidates for hardware unlike RDNA2 (`matvec-shape`, `matvec-wave`, `attn-wave`; [design.md](design.md#kernel-paths)). The defaults and priors are the choices of before on every device. A candidate is timed only on the vendors with a reason below; `kernel=` forces it wherever the device can run it.
+
+**Not measured.** No candidate has run on the hardware it is for, and none had run on the RX 6800 or WARP when this was written: they compile (DXC), nothing more.
+
+**Why, per vendor.**
+- *Wave sizes.* `[WaveSize(N)]` needs shader model 6.6 and wave ops; a pipeline whose size is outside the reported lane range fails to create ([spec](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_WaveSize.html)).
+- *Intel, 8 and 16 lanes.* A hardware thread has 128 registers, of 256 bits on Xe-LP and Xe-HPG (sub-groups of 8, 16 or 32) and of 512 bits on Xe2 (16 or 32) ([Intel](https://www.intel.com/content/www/us/en/docs/oneapi/optimization-guide-gpu/2025-2/intel-xe-gpu-architecture.html)): 128 floats a lane at SIMD8, 64 at SIMD16 on the first two, 128 at SIMD16 on Xe2. A thread of the 4-row Q4_K matvec holds 112 dwords of weights and activations before anything else, so SIMD32 is not a candidate. llama.cpp's Vulkan backend asks for 16 in its matvecs on Intel.
+- *Intel, 2 rows a thread* (`rows2`, `lanes16-rows2`): 24 dwords fewer, for the same reason.
+- *NVIDIA.* One wave size (32), so no pins. `lanes32`: a 64-thread row group is two warps that meet at each reduction barrier. `rows2`: fewer registers a thread allow more warps in flight; llama.cpp runs K-quant matvecs with 2 rows there.
+- *AMD RDNA, 32 and 64 lanes.* Wave32 is the native size. RDNA3 and 4 use their second ALU set in wave32 only for instruction pairs the compiler finds, while a wave64 fills it with its other half ([Chips and Cheese](https://chipsandcheese.com/p/microbenchmarking-amds-rdna-3-graphics-architecture/comments), a comment thread, not AMD's documentation). `DeviceCaps` cannot tell RDNA2 from RDNA3, so the RX 6800 times them too: about 10 more kernels to compile in its first calibration.
+- *No other matvec shape on AMD.* On the RX 6800 one row a thread halves the Q4_K bandwidth, and 32 threads per row tie on long Q4_K rows and lose on Q8_0 ([Decode matvec](#decode-matvec-gguf-blocks-in-vram-several-rows-per-thread)).
+
+**Left out.** The expert matvecs keep the built-in shapes; so does the planner, whose matvec bandwidth is measured on the defaults, so a plan is the same before and after the calibration.
+
+**Would change it.** Hardware reports: a candidate that wins nowhere is deleted, one that wins on a class becomes its prior.
 
 ## Tiled prefill attention
 **Decision (2026-12-21).** Prefill attention runs `attn_tile.hlsl` by default (`attn-tile=auto`): one thread group per KV head, key chunk and tile of query tokens, so the tile's rows share every staged K/V tile. Auto takes it for a whole batch of at least 64 rows over 2048 keys where the grouped kernel covers the shape, and from 16 rows where only the per-head kernel does (Qwen3-0.6B's groups of 2); the batch's slices take 4x the grouped kernel's work budget. Its scores use packed fp16 dot products where the device has shader model 6.4 and native 16-bit ops, and its tile shape is the `attn-tile-shape` kernel path. Decode keeps the grouped and per-head kernels. The design is in [design.md](design.md#device-and-submission) ("Attention").
