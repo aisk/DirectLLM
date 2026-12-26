@@ -184,8 +184,9 @@ public class KernelVariantTests
         Assert.Equal(["rows4"], Automatic(shape, Gcn));
         Assert.Equal(["rows4"], Automatic(shape, Warp));
         Assert.Equal(["rows4", "rows2", "lanes32"], Automatic(shape, Nvidia));
-        Assert.Equal(["rows4", "rows2", "lanes16-rows2"], Automatic(shape, Alchemist));
-        Assert.Equal(["rows4", "rows2", "lanes16-rows2"], Automatic(shape, Xe2));
+        Assert.Equal(["rows4", "rows2", "lanes16-rows2", "sliced"], Automatic(shape, Alchemist));
+        Assert.Equal(["rows4", "rows2", "lanes16-rows2", "sliced"], Automatic(shape, Xe2));
+        Assert.Equal(["rows4", "rows2", "lanes16-rows2", "sliced"], Automatic(shape, OldIntel));
 
         var wave = new MatVecWaveSelector();
         Assert.Equal(["driver", "wave32", "wave64"], Automatic(wave, Rdna));
@@ -266,6 +267,11 @@ public class KernelVariantTests
         Assert.Equal((32, 4, 2), Shape(MatVecShapeKind.Lanes32, GgmlType.Q4_K, 64));
         Assert.Equal((16, 2, 4), Shape(MatVecShapeKind.Lanes16Rows2, GgmlType.Q4_K, 64));
         Assert.Equal((16, 4, 4), Shape(MatVecShapeKind.Lanes32, GgmlType.Q4_K, 16)); // already a wave's rows
+        Assert.Equal((16, 4, 4), Shape(MatVecShapeKind.Sliced, GgmlType.Q4_K, 64));
+        Assert.Equal((64, 4, 1), Shape(MatVecShapeKind.Sliced, GgmlType.Q8_0, 128)); // only Q4_K has sliced rows
+        Assert.Equal("matvec_q4_k_sliced.hlsl", GpuKernels.MatVecKernelSpec(GgmlType.Q4_K, 4096, MatVecShapeKind.Sliced, 0).File);
+        Assert.Equal(GpuKernels.MatVecKernelSpec(GgmlType.Q6_K, 4096, MatVecShapeKind.Rows4, 0),
+            GpuKernels.MatVecKernelSpec(GgmlType.Q6_K, 4096, MatVecShapeKind.Sliced, 0));
         foreach (MatVecShapeKind kind in Enum.GetValues<MatVecShapeKind>())
         {
             Assert.Equal((128, 1, 1), Shape(kind, GgmlType.F16, 128));
@@ -279,7 +285,7 @@ public class KernelVariantTests
         var compiler = new ShaderCompiler(cacheDirectory: "");
         foreach (GgmlType type in QuantTypes)
         {
-            foreach (MatVecShapeKind kind in new[] { MatVecShapeKind.Rows2, MatVecShapeKind.Lanes32, MatVecShapeKind.Lanes16Rows2 })
+            foreach (MatVecShapeKind kind in new[] { MatVecShapeKind.Rows2, MatVecShapeKind.Lanes32, MatVecShapeKind.Lanes16Rows2, MatVecShapeKind.Sliced })
             {
                 KernelSpec k = GpuKernels.MatVecKernelSpec(type, 4096, kind, 0);
                 Assert.Equal((4, 2, 1), Bindings(compiler.CompileShader(k.File, k.EntryPoint, k.Profile, k.Defines)));
@@ -312,6 +318,7 @@ public class KernelVariantTests
                 pinned.AddRange(new AttnWaveSelector().Kernels(caps, $"wave{wave}"));
             }
             pinned.AddRange(QuantTypes.Select(t => GpuKernels.MatVecKernelSpec(t, 4096, MatVecShapeKind.Rows4, wave)));
+            pinned.Add(GpuKernels.MatVecKernelSpec(GgmlType.Q4_K, 4096, MatVecShapeKind.Sliced, wave));
             pinned.AddRange(Enum.GetValues<MatVecShapeKind>().Select(kind =>
                 GpuKernels.MatVecQ4PlanarKernelSpec(4096, kind, wave)));
             pinned.Add(GpuKernels.PinnedSpec("attn_group.hlsl",

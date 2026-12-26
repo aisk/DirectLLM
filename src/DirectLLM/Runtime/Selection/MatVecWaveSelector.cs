@@ -30,7 +30,7 @@ internal sealed class MatVecWaveSelector : IKernelSelector
 
     public string Safe => Driver;
 
-    public IReadOnlyList<string> ShaderFiles { get; } = ["matvec_q4_k.hlsl", "matvec_q8_0.hlsl"];
+    public IReadOnlyList<string> ShaderFiles { get; } = ["matvec_q4_k.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k_sliced.hlsl"];
 
     public double Margin => 1.05;
 

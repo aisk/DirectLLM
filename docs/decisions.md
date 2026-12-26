@@ -425,7 +425,7 @@ The tests now compare a continued session bit for bit with a replay of the same 
 ## Matvec shapes and wave pins as candidates for other GPUs
 **Decision (2026-12-23).** The dense matvecs and the attention kernels have candidates for hardware unlike RDNA2 (`matvec-shape`, `matvec-wave`, `attn-wave`; [design.md](design.md#kernel-paths)). The defaults and priors are the choices of before on every device. A candidate is timed only on the vendors with a reason below; `kernel=` forces it wherever the device can run it.
 
-**Not measured.** No candidate has run on the hardware it is for, and none had run on the RX 6800 or WARP when this was written: they compile (DXC), nothing more. Since then the matvec shapes were timed on one Intel GPU, which kept `rows4` ([UHD 630](#intel-uhd-graphics-630-correct-slower-than-its-cpu)).
+**Not measured.** No candidate has run on the hardware it is for, and none had run on the RX 6800 or WARP when this was written: they compile (DXC), nothing more. Since then the matvec shapes were timed on one Intel GPU, which kept `rows4` until `sliced` was added for it ([UHD 630](#intel-uhd-graphics-630-correct-slower-than-its-cpu)).
 
 **Why, per vendor.**
 - *Wave sizes.* `[WaveSize(N)]` needs shader model 6.6 and wave ops; a pipeline whose size is outside the reported lane range fails to create ([spec](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_WaveSize.html)).
@@ -491,7 +491,7 @@ The tests now compare a continued session bit for bit with a replay of the same 
 **What would change it.** Reports from faster integrated GPUs: the timed choice, the reserve and whether a slot cache ever pays on UMA.
 
 ## Intel UHD Graphics 630: correct, slower than its CPU
-**Result (2026-12-26).** The first report from an integrated GPU. The engine computes correctly on it, and `--device auto` picks the CPU, which is faster. Nothing is tuned for it beyond its class: Intel below shader model 6.6 is `GpuClass.Intel`, not `IntelXe`, and starts on fp32 GEMMs.
+**Result (2026-12-26).** The first report from an integrated GPU. The engine computes correctly on it, and `--device auto` picks the CPU, which is faster. Two things are tuned for it: its class (Intel below shader model 6.6 is `GpuClass.Intel`, not `IntelXe`, and starts on fp32 GEMMs) and the `sliced` Q4_K matvec below.
 
 **Machine.** i3-8100 (4 cores, no SMT), UHD Graphics 630 (8086:3e91), driver 31.0.101.2115 (2022), 16 + 4 GB DDR4-2400, Windows 11 build 26300. It reports shader model 6.5, lanes 16..16, 368 lanes, cache-coherent UMA. Engine 8a94fac.
 
@@ -511,9 +511,23 @@ The tests now compare a continued session bit for bit with a replay of the same 
 | `attn-prefill` | dml | own 4.28x |
 | `attn-tile-shape` | fp32-half-tq | fp32 1.10x, dot2 1.55x |
 | `dml-gemm`, `dml-gemm-q4` | own | dml 1.87x, 1.86x |
-| `matvec-shape` | rows4 | lanes16-rows2 0.97x (inside the margin), rows2 1.11x |
+| `matvec-shape` | rows4 (before `sliced`) | lanes16-rows2 0.97x (inside the margin), rows2 1.11x |
 
 DirectML attention wins by far here and loses on the RX 6800; why is not known. `matvec-wave` and `attn-wave` have no candidate without shader model 6.6.
+
+**Q4_K decode: load less at a time.** `GpuBench mvslice` (4096 x 12288, two matrices, median of 5 rounds, GB/s of weights):
+
+| | Q4_K | Q6_K | Q8_0 |
+|---|---|---|---|
+| weight loads only | 16.7 | 16.8 | 16.2 |
+| loads and decoding | 16.6 | 16.7 | 15.8 |
+| `rows4` | 7.5 | 12.5 | 15.6 |
+| sliced rows, best shape | 15.1 | 11.7 | 14.2 |
+| the same on fp16 activations | 13.1 | 11.6 | 13.9 |
+
+Neither memory nor decoding limits Q4_K: its row code does. `rows4` loads a whole unit first, about 112 dwords a lane, where a Gen9 thread has 64 at SIMD16; that it spills fits these numbers but was not observed directly. The sliced rows load 16 bytes a row, use them and go on. They are the candidate `sliced` of `matvec-shape`, for Q4_K only, because the other two types lose. One row a thread is slow where several threads share a row (4 rows reuse each activation they load), and fp16 activations are slower on Q4_K and cost accuracy (3e-4 against 1e-7).
+
+The calibration chooses `sliced` (1.19x over the three types). Qwen3-8B Q4_K_M, 32 greedy tokens, two alternating runs: decode 1.68 and 1.79 tok/s on `rows4`, 3.01 and 3.10 on `sliced`, 3.78 and 3.74 on the CPU; the text of `rows4` and `sliced` is the same. The CPU stays ahead, so `auto` still picks it. The planner's matvec rate is measured on `rows4` and so understates this GPU on Q4_K.
 
 **Correctness.** All GPU tests that are not `Slow` ran. No kernel or logit comparison failed; five tests failed on assumptions about dedicated video memory (since fixed or skipped on UMA). Tests that need llama.cpp's tools or models absent there were skipped. On three greedy prompts the text equalled the CPU's once and parted midway twice.
 

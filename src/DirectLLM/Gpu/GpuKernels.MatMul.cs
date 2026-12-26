@@ -166,7 +166,10 @@ internal sealed partial class GpuKernels
 
     private static readonly string[] MatVecFiles =
         ["matvec_f32.hlsl", "matvec_f16.hlsl", "matvec_q8_0.hlsl", "matvec_q4_k.hlsl", "matvec_q6_k.hlsl", "matvec_q5_k.hlsl",
-            "matvec_wtype.hlsl", "matvec_bf16.hlsl", "matvec_q4_0p.hlsl"];
+            "matvec_wtype.hlsl", "matvec_bf16.hlsl", "matvec_q4_0p.hlsl", "matvec_q4_k_sliced.hlsl"];
+
+    /// <summary>The matvec file of Q4_K and the one <see cref="MatVecShapeKind.Sliced"/> runs in its place.</summary>
+    private const int Q4KMatVecFile = 3, Q4KSlicedMatVecFile = 9;
 
     /// <summary>The matvec file of planar Q4_0 weights (<see cref="MatVecQ4Planar"/>).</summary>
     private const int Q4PlanarMatVecFile = 8;
@@ -182,7 +185,7 @@ internal sealed partial class GpuKernels
         GgmlType.F16 => (1, 32, 1),
         GgmlType.BF16 => (7, 32, 30),
         GgmlType.Q8_0 => (2, 32, 8),
-        GgmlType.Q4_K => (3, 64, 12),
+        GgmlType.Q4_K => (Q4KMatVecFile, 64, 12),
         GgmlType.Q6_K => (4, 64, 14),
         GgmlType.Q5_K => (5, 64, 13),
         GgmlType.Q4_0 => (-1, 32, 2), // expert kernels only
@@ -240,6 +243,7 @@ internal sealed partial class GpuKernels
             MatVecShapeKind.Rows2 => (tpr, 2, rpg),
             MatVecShapeKind.Lanes32 when tpr > 32 => (32, nr, 2),
             MatVecShapeKind.Lanes16Rows2 => (16, 2, 4),
+            MatVecShapeKind.Sliced when type == GgmlType.Q4_K => (16, 4, 4),
             _ => (tpr, nr, rpg),
         };
     }
@@ -256,6 +260,10 @@ internal sealed partial class GpuKernels
         }
         return d;
     }
+
+    /// <summary>The file key a dense matvec compiles on <paramref name="kind"/>.</summary>
+    private static int DenseFileKey(int fileKey, MatVecShapeKind kind) =>
+        kind == MatVecShapeKind.Sliced && fileKey == Q4KMatVecFile ? Q4KSlicedMatVecFile : fileKey;
 
     private static int MatVecFileKey(int file, int wtype) => file | (file == GenericMatVecFile ? wtype << 8 : 0);
 
@@ -275,6 +283,7 @@ internal sealed partial class GpuKernels
     private static KernelSpec MatVecKernelSpec(int fileKey, GgmlType type, int unit, int nIn, MatVecShapeKind kind, int wave)
     {
         (int tpr, int nr, int rpg) = MatVecShape(kind, type, nIn / unit);
+        fileKey = DenseFileKey(fileKey, kind);
         return PinnedSpec(MatVecFiles[fileKey & 0xFF], MatVecDefines(fileKey, tpr, nr, rpg, false, false), wave);
     }
 
@@ -285,7 +294,7 @@ internal sealed partial class GpuKernels
     {
         (int tpr, int nr, int rpg) = MatVecShapeOverride?.Invoke(type, nIn, nOut) ??
                                      MatVecShape(Paths.MatVecShape, type, nIn / unit);
-        return (Kernel(KernelId.MatVec, fileKey, tpr, nr, rpg,
+        return (Kernel(KernelId.MatVec, DenseFileKey(fileKey, Paths.MatVecShape), tpr, nr, rpg,
             (accumulate ? 1 : 0) | (m > 1 ? 2 : 0) | Paths.MatVecWave << 8), rpg * nr);
     }
 
@@ -554,6 +563,10 @@ internal enum MatVecShapeKind
     /// <summary>16 threads per row group, 4 row groups, 2 rows a thread: one group of rows per SIMD16 thread, with the
     /// registers of <see cref="Rows2"/>.</summary>
     Lanes16Rows2,
+
+    /// <summary>Q4_K in matvec_q4_k_sliced.hlsl, which loads a unit in small pieces, with 16 threads per row group, 4 row
+    /// groups and 4 rows a thread; the other types as <see cref="Rows4"/>.</summary>
+    Sliced,
 }
 
 /// <summary>The weight classes the int8 GEMMs are chosen for separately (<see cref="GpuKernels.ClassOf"/>).</summary>
