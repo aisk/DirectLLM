@@ -32,6 +32,8 @@ using DirectLLM.Gpu;
 //   [disk-upload --file MODEL.gguf --scratch DIR --debug-layer --quick --dry-run --self-test --json PATH]
 // Where a dense matvec's time goes, and rows with few live registers for GPUs with small register files (MatVecBench.cs):
 //   [mvslice --types Q4_K,Q6_K,Q8_0 --rounds 3 --only TEXT]
+// The fp32 GEMM tiles against one without groupshared memory, for GPUs with 16 lanes a wave (GemmWaveBench.cs):
+//   [gemmwave --types Q4_K,Q8_0 --ms 16,256 --rounds 3]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
 if (args.Contains("predication"))
 {
@@ -56,6 +58,11 @@ if (args.Contains("existing-heap"))
 if (args.Contains("disk-upload"))
 {
     Environment.ExitCode = DiskUploadBench.Run(args);
+    return;
+}
+if (args.Contains("gemmwave"))
+{
+    Environment.ExitCode = GemmWaveBench.Run(args);
     return;
 }
 if (args.Contains("mvslice"))
