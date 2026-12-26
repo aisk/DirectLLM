@@ -3,7 +3,8 @@ using DirectLLM.Runtime;
 namespace DirectLLM.TestSupport;
 
 /// <summary>Makes every GPU plan of this async flow see the same memory: a DXGI budget of
-/// <paramref name="budgetGiB"/>, nothing of it used, and the whole card physically free. A plan and a later load then
+/// <paramref name="budgetGiB"/>, nothing of it used, and the whole card physically free; on a
+/// UMA adapter, whose GPU memory comes out of the free RAM, also half the RAM free. A plan and a later load then
 /// agree whatever other processes (another test run, a benchmark) allocate in between. Dispose to restore the live
 /// probe.</summary>
 public sealed class FixedVram : IDisposable
@@ -19,6 +20,7 @@ public sealed class FixedVram : IDisposable
             VramBudget = budget,
             VramUsage = 0,
             AdapterDedicatedUsed = hw.AdapterDedicatedUsed is null ? null : 0,
+            RamAvailable = hw.Uma ? hw.RamTotal / 2 : hw.RamAvailable,
         };
     }
 

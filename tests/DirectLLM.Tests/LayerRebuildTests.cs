@@ -149,7 +149,7 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
     [SkippableFact]
     public void PressureRebuildsAtTheNextTurnAndMemoryBringsTheLayersBack()
     {
-        gpu.Require();
+        Skip.If(gpu.Require().IsUma, "the scripted pressure is on dedicated video memory; a UMA re-plan follows the free RAM");
         using var vram = new FixedVram();
         string path = TestModels.Require(TestModels.Qwen3_06B);
         ulong total = 16 * GiB;

@@ -21,8 +21,10 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         using var probe = new ResidencyProbe(device);
         double[] bw = probe.MeasureReadBandwidth([a, b, small]);
         output.WriteLine(string.Join(" ", bw.Select(x => $"{x / 1e9:F0} GB/s")));
-        Assert.True(bw[0] > ResidencyProbe.MaxSystemMemoryBandwidth, $"{bw[0] / 1e9:F0} GB/s");
-        Assert.True(bw[1] > ResidencyProbe.MaxSystemMemoryBandwidth, $"{bw[1] / 1e9:F0} GB/s");
+        // An integrated GPU's device memory is system memory: only that the probe reads it at all.
+        double floor = device.IsUma ? 0 : ResidencyProbe.MaxSystemMemoryBandwidth;
+        Assert.True(bw[0] > floor, $"{bw[0] / 1e9:F0} GB/s");
+        Assert.True(bw[1] > floor, $"{bw[1] / 1e9:F0} GB/s");
         Assert.True(bw[2] > 0);
     }
 
@@ -39,7 +41,8 @@ public class MemoryGovernorGpuTests(GpuFixture fixture, ITestOutputHelper output
         Assert.Equal(device.DedicatedVideoMemory, s.AdapterDedicatedTotal);
         if (s.AdapterDedicatedUsed is { } used)
         {
-            Assert.InRange(used, 1UL, device.DedicatedVideoMemory);
+            // An integrated GPU's buffers are shared memory: its small dedicated segment may be unused.
+            Assert.InRange(used, device.IsUma ? 0UL : 1UL, device.DedicatedVideoMemory);
             Assert.NotNull(s.PhysicalFree);
         }
         if (s.KmtDemoted is not null)
