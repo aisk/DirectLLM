@@ -104,6 +104,7 @@ public class WaveReductionTests
         Assert.Equal(GpuClass.AmdGcn, Caps(DeviceCaps.Amd, 64, 64).Class);
         Assert.Equal(GpuClass.Nvidia, Caps(DeviceCaps.Nvidia, 32, 32).Class);
         Assert.Equal(GpuClass.IntelXe, Caps(DeviceCaps.Intel, 8, 32).Class);
+        Assert.Equal(GpuClass.Intel, (Caps(DeviceCaps.Intel, 16, 16) with { ShaderModel = ShaderModel.Model6_5 }).Class); // UHD Graphics 630
         Assert.Equal(GpuClass.Unknown, Caps(0x1234, 32, 32).Class);
         Assert.Null(Caps(DeviceCaps.Nvidia, 32, 32, total: 32).DerivedComputeUnits); // no whole unit: not plausible
         Assert.Equal(20, Caps(DeviceCaps.Nvidia, 32, 32, total: 2560).DerivedComputeUnits); // GTX 1080: 20 SMs

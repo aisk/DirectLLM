@@ -71,6 +71,14 @@ public class KernelSelectorPriorTests : KernelSelectionHarness
             DeviceCaps sm62 = Rx6800 with { ShaderModel = ShaderModel.Model6_2 };
             Assert.Contains("shader model 6.4", s.Gate(sm62, "int8"));
             Assert.Equal("fp32", s.Default(sm62));
+            // Intel before Xe emulates dot4add: measured slower on a UHD Graphics 630.
+            DeviceCaps uhd630 = Rx6800 with
+            {
+                VendorId = DeviceCaps.Intel, WaveLaneCountMin = 16, WaveLaneCountMax = 16, ShaderModel = ShaderModel.Model6_5,
+            };
+            Assert.Equal("int8", s.Default(uhd630));
+            Assert.Equal("fp32", s.Prior(uhd630));
+            Assert.Equal("int8", s.Prior(uhd630 with { ShaderModel = ShaderModel.Model6_6 }));
             Assert.All(s.Types, t => Assert.Equal(s.Class, GpuKernels.ClassOf(t)));
         }
         Assert.Equal(Int8GemmClass.None, GpuKernels.ClassOf(Gguf.GgmlType.F16));

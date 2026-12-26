@@ -25,7 +25,8 @@ internal enum GpuClass
     /// <summary>Intel with SIMD8/16/32 chosen per shader by the driver (Xe, Arc, their integrated parts).</summary>
     IntelXe,
 
-    /// <summary>Intel parts older than Xe, or that report no lane range.</summary>
+    /// <summary>Intel parts older than Xe (Gen9 to Gen11, which emulate the packed int8 dot product), taken to be
+    /// those below shader model 6.6, or that report no lane range.</summary>
     Intel,
 
     Qualcomm,
@@ -138,12 +139,14 @@ internal sealed record DeviceCaps
         _ => WaveLaneCountMax,
     };
 
-    /// <summary>The hardware class of this adapter, from the vendor id and the lane range.</summary>
+    /// <summary>The hardware class of this adapter, from the vendor id, the lane range and, on Intel, the shader
+    /// model.</summary>
     public GpuClass Class => Software || VendorId == Microsoft ? GpuClass.Software : VendorId switch
     {
         Amd => WaveLaneCountMin is > 0 and <= 32 ? GpuClass.AmdRdna : GpuClass.AmdGcn,
         Nvidia => GpuClass.Nvidia,
-        Intel => WaveLaneCountMin is > 0 and <= 16 ? GpuClass.IntelXe : GpuClass.Intel,
+        // The lane range does not tell them apart: a UHD Graphics 630 (Gen9.5) reports 16..16 and shader model 6.5.
+        Intel => WaveLaneCountMin is > 0 and <= 16 && ShaderModel >= ShaderModel.Model6_6 ? GpuClass.IntelXe : GpuClass.Intel,
         Qualcomm => GpuClass.Qualcomm,
         _ => GpuClass.Unknown,
     };
