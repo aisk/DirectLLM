@@ -491,7 +491,7 @@ The tests now compare a continued session bit for bit with a replay of the same 
 **What would change it.** Reports from faster integrated GPUs: the timed choice, the reserve and whether a slot cache ever pays on UMA.
 
 ## Intel UHD Graphics 630: correct, slower than its CPU
-**Result (2026-12-26).** The first report from an integrated GPU. The engine computes correctly on it, and `--device auto` picks the CPU, which is faster. Two things are tuned for it: its class (Intel below shader model 6.6 is `GpuClass.Intel`, not `IntelXe`, and starts on fp32 GEMMs) and the `sliced` Q4_K matvec below.
+**Result (2026-12-26).** The first report from an integrated GPU. The engine computes correctly on it, and `--device auto` picks the CPU, which is faster. Three things are tuned for it: its class (Intel below shader model 6.6 is `GpuClass.Intel`, not `IntelXe`, and starts on fp32 GEMMs) and the `sliced` Q4_K matvec and `wave16` GEMM below.
 
 **Machine.** i3-8100 (4 cores, no SMT), UHD Graphics 630 (8086:3e91), driver 31.0.101.2115 (2022), 16 + 4 GB DDR4-2400, Windows 11 build 26300. It reports shader model 6.5, lanes 16..16, 368 lanes, cache-coherent UMA. Engine 8a94fac.
 
@@ -528,6 +528,27 @@ DirectML attention wins by far here and loses on the RX 6800; why is not known. 
 Neither memory nor decoding limits Q4_K: its row code does. `rows4` loads a whole unit first, about 112 dwords a lane, where a Gen9 thread has 64 at SIMD16; that it spills fits these numbers but was not observed directly. The sliced rows load 16 bytes a row, use them and go on. They are the candidate `sliced` of `matvec-shape`, for Q4_K only, because the other two types lose. One row a thread is slow where several threads share a row (4 rows reuse each activation they load), and fp16 activations are slower on Q4_K and cost accuracy (3e-4 against 1e-7).
 
 The calibration chooses `sliced` (1.19x over the three types). Qwen3-8B Q4_K_M, 32 greedy tokens, two alternating runs: decode 1.68 and 1.79 tok/s on `rows4`, 3.01 and 3.10 on `sliced`, 3.78 and 3.74 on the CPU; the text of `rows4` and `sliced` is the same. The CPU stays ahead, so `auto` still picks it. The planner's matvec rate is measured on `rows4` and so understates this GPU on Q4_K.
+
+**Prefill: operands in registers.** gemm.hlsl stages its tiles in groupshared memory. On this GPU the 128 x 128 tile holds 80 floats a lane where 64 fit, and the smaller tiles do 1-2 FMAs per groupshared read. `wave16` (`fp32-gemm-tiles`, gemm_wave16.hlsl) makes a group of one 16-lane wave: each lane keeps 16 weights of its own row and reads the activations of the others with `WaveReadLaneAt`. `GpuBench gemmwave`, 4096 x 4096, medians of 3 rounds, GFLOP/s, against the better of the 64 x 64 and 128 x 128 tiles:
+
+| Rows | Q4_K | Q5_K | Q8_0 | Q6_K |
+|---|---|---|---|---|
+| 32 | 201 against 54 | 156 against 64 | 163 against 66 | 84 against 63 |
+| 256 | 217 against 140 | 145 against 129 | 176 against 127 | 80 against 127 |
+
+So Q6_K takes the path up to 32 rows only. 16 rows a group is best: 8 dequantize twice as often, 20 and more are slower (registers, by the same count). The first version used the tiles' dequantizer, which reads a block's header for every 8 values; Q6_K ran at 66 with it.
+
+The calibration chooses `wave16` (1.85x). Prefill in tok/s, alternating runs with someone using the PC, so the spread is wide:
+
+| | tiles | `wave16` | CPU |
+|---|---|---|---|
+| Qwen3-8B Q4_K_M, 14 tokens | 3.0, 3.1 | 7.3, 7.6 | 5.5, 8.6 |
+| Qwen3-8B Q4_K_M, 177 tokens | 3.1, 3.4 | 6.9, 10.3 | 14.0, 16.0 |
+| Qwen3-0.6B Q8_0, 505 tokens | 68, 74, 86 | 98, 112, 118 | 66, 93, 116 |
+
+The CPU stays ahead on the 8B model and `auto` keeps it. Its GEMM rate in the calibration (0.14 TFLOP/s) is timed on small experts and understates its dense Q4_K prefill, so it does not tell which device prefills faster.
+
+**Would change it.** Another GPU with 16 lanes a wave. Where a wave has a range of sizes (Arc, Xe2), `wave16` would need a `[WaveSize(16)]` pin, and those parts run int8 GEMMs by default; 32-lane GPUs would need another kernel.
 
 **Correctness.** All GPU tests that are not `Slow` ran. No kernel or logit comparison failed; five tests failed on assumptions about dedicated video memory (since fixed or skipped on UMA). Tests that need llama.cpp's tools or models absent there were skipped. On three greedy prompts the text equalled the CPU's once and parted midway twice.
 

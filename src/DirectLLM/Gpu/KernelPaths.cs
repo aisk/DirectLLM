@@ -54,6 +54,10 @@ internal sealed record KernelPaths
     /// <summary>Split-K and blocks per stage of the dense int8 GEMMs (selector <c>int8-gemm-tiles</c>).</summary>
     public Int8GemmTilePath Int8GemmTiles { get; init; }
 
+    /// <summary>How the dense fp32 GEMMs of quantized weights hold their operands (selector <c>fp32-gemm-tiles</c>).
+    /// <see cref="Fp32GemmTilePath.Wave16"/> only on a device whose waves have exactly 16 lanes.</summary>
+    public Fp32GemmTilePath Fp32GemmTiles { get; init; }
+
     /// <summary>When the own attention path runs the tiled kernel (debug key <c>attn-tile</c>; off outside a load).</summary>
     public TiledAttentionMode TiledAttention { get; init; } = TiledAttentionMode.Off;
 

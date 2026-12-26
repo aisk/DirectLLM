@@ -101,10 +101,15 @@ internal sealed record KernelChoices
     /// <summary>The factor on the cost model's GEMM rate (<see cref="CostModel.GpuGemmFlops"/>, timed on the fp32
     /// kernel) for the K-quant prefill GEMMs (the bulk of a Q4_K_M model) of this load. The planner's prefill fit
     /// (<see cref="PrefillConstants.GemmScale"/>) was made on the RX 6800 running int8, so int8 is 1 and fp32
-    /// 1 / <see cref="Rx6800Int8Speedup"/>. The measured speed-up (<see cref="KernelChoice.SpeedOverSafe"/>) is not
+    /// 1 / <see cref="Rx6800Int8Speedup"/>, times <see cref="Wave16Speedup"/> on that path. The measured speed-up (<see cref="KernelChoice.SpeedOverSafe"/>) is not
     /// used yet: until hardware reports show how it relates to prefill elsewhere, a plan must not change between a
     /// load before and one after the calibration.</summary>
-    public double GemmPathScale => Paths.Int8Classes.HasFlag(Int8GemmClass.KQuant) ? 1 : 1 / Rx6800Int8Speedup;
+    public double GemmPathScale => Paths.Int8Classes.HasFlag(Int8GemmClass.KQuant) ? 1
+        : (Paths.Fp32GemmTiles == Fp32GemmTilePath.Wave16 ? Wave16Speedup : 1) / Rx6800Int8Speedup;
+
+    /// <summary>The Q4_K rate of <see cref="Fp32GemmTilePath.Wave16"/> over the tiles <see cref="CostModel.GpuGemmFlops"/> is
+    /// timed on: 1.56 on a UHD Graphics 630 (GpuBench gemmwave, 256 and 512 rows), the one device measured.</summary>
+    public const double Wave16Speedup = 1.5;
 
     /// <summary>The gemm-q4k workload's int8 speed-up over fp32 on the RX 6800, which the planner's prefill fit holds.
     /// Estimated from the prefill rates (Qwen3-8B 1082 tok/s int8 against 691 fp32, attention included) until a

@@ -105,7 +105,7 @@ public abstract class KernelSelectorParityChecks(DeviceFixture fixture, ITestOut
         string model = selector switch
         {
             GdnLanesSelector.SelectorId or ExpertTilesSelector.SelectorId => SyntheticModels.Qwen35Moe,
-            Int8GemmTilesSelector.SelectorId or Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or MatVecShapeSelector.SelectorId or
+            Int8GemmTilesSelector.SelectorId or Fp32GemmTilesSelector.SelectorId or Int8GemmSelector.KQuantId or Int8GemmSelector.Q6KId or MatVecShapeSelector.SelectorId or
                 MatVecWaveSelector.SelectorId or DmlGemmSelector.DenseId or DmlGemmSelector.Q4Id =>
                 SyntheticModels.Qwen3QuantMix,
             DecodeReadbackSelector.SelectorId => SyntheticModels.Qwen3Moe,

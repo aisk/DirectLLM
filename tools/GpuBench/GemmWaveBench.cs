@@ -93,7 +93,12 @@ internal static class GemmWaveBench
                 ["WTYPE"] = $"{(int)type}", ["BM"] = $"{bm}", ["BN"] = $"{bn}", ["ACC"] = "0", ["SPLITK"] = "0",
             }, bm, bn);
         }
-        foreach (int mr in lanes16 ? new[] { 4, 8, 16, 20, 24, 32 } : [])
+        foreach (int mr in lanes16 ? new[] { 8, 16 } : [])
+        {
+            yield return new Arm($"engine wave {mr}x16", "gemm_wave16.hlsl",
+                new Dictionary<string, string> { ["WTYPE"] = $"{(int)type}", ["MR"] = $"{mr}", ["ACC"] = "0" }, mr, 16);
+        }
+        foreach (int mr in lanes16 && (type is GgmlType.Q4_K or GgmlType.Q8_0) ? new[] { 8, 16 } : [])
         {
             yield return new Arm($"wave {mr}x16", "gemm_wave.hlsl",
                 new Dictionary<string, string> { ["WTYPE"] = $"{(int)type}", ["MR"] = $"{mr}" }, mr, 16);

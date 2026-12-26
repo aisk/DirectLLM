@@ -170,6 +170,7 @@ internal sealed partial class GpuKernels
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
         QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnGroup, VitNorm, VitBias, VitAttn, VitQ8,
         QuantQ8, GemmQ8, GemmExpertQ8, Lora, AttnTile, MoeSwigluTile, MoeMapReadback,
+        GemmWave16,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -194,6 +195,7 @@ internal sealed partial class GpuKernels
             MatVecDefines(k.A, k.B, k.C, k.D, (k.E & 1) != 0, (k.E & 2) != 0), k.E >> 8),
         KernelId.Gemm => _gpu.GetKernel("gemm.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),
             ("ACC", k.D), ("SPLITK", k.E))),
+        KernelId.GemmWave16 => _gpu.GetKernel(WaveGemmFile, WaveGemmDefines(k.A, k.B != 0)),
         KernelId.GemmReduce => _gpu.GetKernel("gemm_reduce.hlsl", Defines(("ACC", k.A))),
         KernelId.QuantQ8 => _gpu.GetKernel("quant_q8_1.hlsl", Defines(("QK", k.A))),
         KernelId.GemmQ8 => _gpu.GetKernel("gemm_q8.hlsl", Defines(("WTYPE", k.A), ("BM", k.B), ("BN", k.C),

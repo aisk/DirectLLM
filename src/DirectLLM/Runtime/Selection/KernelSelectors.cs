@@ -13,14 +13,14 @@ internal sealed record KernelForce(string Selector, string Candidate);
 internal static class KernelSelectors
 {
     /// <summary>Every selector. One whose measurement uses another's choice comes after it
-    /// (<see cref="IKernelSelector.DependsOn"/>). The matvec selectors, int8-gemm-tiles and decode-readback come last: they
+    /// (<see cref="IKernelSelector.DependsOn"/>). The matvec selectors, the GEMM tiles and decode-readback come last: they
     /// must not take the first load's budget from the established ones.</summary>
     public static IReadOnlyList<IKernelSelector> All { get; } =
         [new WaveReductionSelector(), Int8GemmSelector.KQuant, Int8GemmSelector.Q6K, Int8GemmSelector.Block32,
             new ExpertTilesSelector(), new WeightBufferSelector(), new GdnLanesSelector(), new AttnTileShapeSelector(),
             new AttnWaveSelector(), new AttnPrefillSelector(), DmlGemmSelector.Dense, DmlGemmSelector.Q4,
             new MatVecShapeSelector(), new MatVecWaveSelector(), new Int8GemmTilesSelector(),
-            new DecodeReadbackSelector()];
+            new Fp32GemmTilesSelector(), new DecodeReadbackSelector()];
 
     public static IKernelSelector? Find(string id, IReadOnlyList<IKernelSelector>? selectors = null) =>
         (selectors ?? All).FirstOrDefault(s => s.Id == id);

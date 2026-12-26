@@ -44,6 +44,43 @@ public abstract class KernelVariantChecks(DeviceFixture fixture, ITestOutputHelp
     public void MatVecWavePinsMatchTheReference(string candidate) =>
         CheckMatVec(Forced(fixture.Require(), MatVecWaveSelector.SelectorId, candidate), candidate);
 
+    /// <summary>The fp32 GEMMs of every type of the wave path (and F16, which stays on the tiles), on row and column
+    /// counts below, at and past a group's 16, with guard values behind Y.</summary>
+    [SkippableTheory]
+    [MemberData(nameof(CandidatesOf), Fp32GemmTilesSelector.SelectorId)]
+    public void Fp32GemmTilesMatchTheReference(string candidate)
+    {
+        GpuDevice gpu = fixture.Require();
+        GpuKernels kernels = Forced(gpu, Fp32GemmTilesSelector.SelectorId, candidate,
+            KernelPaths.Defaults(gpu.Caps) with { Int8Classes = Int8GemmClass.None });
+        foreach (GgmlType type in GpuKernels.WaveGemmTypes.Append(GgmlType.F16))
+        {
+            var rng = new Random(90 + (int)type);
+            foreach ((int nIn, int nOut, int m) in new[] { (256, 5, 5), (1024, 64, 16), (2048, 131, 33), (4096, 1000, 70) })
+            {
+                byte[] w = type == GgmlType.F16
+                    ? System.Runtime.InteropServices.MemoryMarshal.AsBytes(
+                        QuantRandom.Floats(nIn * nOut, rng).Select(v => (Half)v).ToArray().AsSpan()).ToArray()
+                    : QuantRandom.Weights(type, nIn, nOut, rng);
+                float[] x = QuantRandom.Floats(m * nIn, rng);
+                float[] y0 = [.. QuantRandom.Floats(m * nOut, rng), 1f, 2f, 3f, 4f];
+                double[] expected = Reference.Gemm(type, w, x, m, nIn, nOut);
+                using GpuBuffer wb = GpuTestData.Buffer<byte>(gpu, w, "w");
+                using GpuBuffer xb = GpuTestData.Buffer<float>(gpu, x, "x");
+                using GpuBuffer yb = GpuTestData.Buffer<float>(gpu, y0, "y");
+                kernels.Gemm(type, wb, nIn, nOut, xb, m, yb, accumulate: true);
+                float[] added = GpuTestData.Read(gpu, yb, y0.Length);
+                kernels.Gemm(type, wb, nIn, nOut, xb, m, yb);
+                float[] stored = GpuTestData.Read(gpu, yb, y0.Length);
+                double e1 = CheckData.RelError(stored.AsSpan(0, m * nOut), expected);
+                double e2 = CheckData.RelError(added.AsSpan(0, m * nOut), expected.Select((e, i) => e + y0[i]).ToArray());
+                Assert.True(e1 < 2e-5 && e2 < 2e-5, $"{candidate} {type} {nIn}x{nOut} m={m}: {e1:E1} stored, {e2:E1} accumulated");
+                Assert.Equal([1f, 2f, 3f, 4f], stored[^4..]);
+                Assert.Equal([1f, 2f, 3f, 4f], added[^4..]);
+            }
+        }
+    }
+
     /// <summary>The quantized types in GGUF layout, then planar Q4_0, whose matvec takes the same shapes and pins.</summary>
     private void CheckMatVec(GpuKernels kernels, string candidate)
     {
@@ -231,7 +268,7 @@ public class KernelVariantTests
         {
             Assert.All(s.DependsOn, id => Assert.InRange(order.IndexOf(id), 0, order.IndexOf(s.Id) - 1));
         }
-        Assert.Equal(["matvec-shape", "matvec-wave", "int8-gemm-tiles", "decode-readback"], order.TakeLast(4));
+        Assert.Equal(["matvec-shape", "matvec-wave", "int8-gemm-tiles", "fp32-gemm-tiles", "decode-readback"], order.TakeLast(5));
     }
 
     [Fact]
@@ -256,6 +293,35 @@ public class KernelVariantTests
         Assert.Contains("lanes 32..64",
             Assert.Throws<ArgumentException>(() => Force(Rdna, "kernel=matvec-wave:wave16")).Message);
         Assert.Throws<ArgumentException>(() => Force(OldIntel, "kernel=attn-wave:wave16"));
+    }
+
+    /// <summary>wave16 gives wrong products on any wave size but 16, so not even the debug key reaches it elsewhere.</summary>
+    [Fact]
+    public void TheWaveGemmRunsOnlyOnWavesOfExactly16Lanes()
+    {
+        IKernelSelector s = new Fp32GemmTilesSelector();
+        DeviceCaps uhd = Caps(DeviceCaps.Intel, 16, 16, ShaderModel.Model6_5);
+        Assert.Equal(["groupshared", "wave16"], Automatic(s, uhd));
+        foreach (DeviceCaps caps in new[] { Rdna, Gcn, Nvidia, Alchemist, Xe2, Warp, OldIntel, uhd with { WaveOps = false } })
+        {
+            Assert.Equal(["groupshared"], Automatic(s, caps));
+            Assert.NotNull(s.ForceGate(caps, "wave16"));
+        }
+        KernelChoices Forced(DeviceCaps caps) => KernelChoices.Resolve(caps, "x", "x",
+            DebugKeys.Apply(["kernel=fp32-gemm-tiles:wave16", "kernel=gemm-*:fp32"]), null, k => KernelSelectors.Stamp(k));
+        KernelChoices forced = Forced(uhd);
+        Assert.Equal(Fp32GemmTilePath.Wave16, forced.Paths.Fp32GemmTiles);
+        Assert.Equal(KernelChoices.Wave16Speedup / KernelChoices.Rx6800Int8Speedup, forced.GemmPathScale, 9);
+        Assert.Throws<ArgumentException>(() => Forced(Nvidia));
+        string? Nothing(string choice) => s.NothingToTime(new CalibrationContext(null) { Chosen = _ => choice });
+        Assert.NotNull(Nothing("int8"));
+        Assert.Null(Nothing("fp32"));
+        var compiler = new ShaderCompiler(cacheDirectory: "");
+        Assert.Equal(8, s.Kernels(uhd, "wave16").Count());
+        Assert.True(GpuKernels.TakesWaveGemm(GgmlType.Q6_K, 32) && GpuKernels.TakesWaveGemm(GgmlType.Q4_K, 512));
+        Assert.False(GpuKernels.TakesWaveGemm(GgmlType.Q6_K, 33) || GpuKernels.TakesWaveGemm(GgmlType.F16, 16));
+        Assert.All(s.Kernels(uhd, "wave16"), k => Assert.Equal((4, 2, 1),
+            compiler.CompileShader(k.File, k.EntryPoint, k.Profile, k.Defines) is var c ? (c.ConstantCount, c.SrvCount, c.UavCount) : default));
     }
 
     [Fact]

@@ -357,6 +357,13 @@ internal sealed partial class GpuKernels
         GpuBufferRange xq = default;
         uint dsOff = 0;
         bool int8 = SupportsInt8Gemm(type) && QuantizeActivations(x, m, nIn, type, out xq, out dsOff);
+        if (!int8 && Paths.Fp32GemmTiles == Fp32GemmTilePath.Wave16 && GemmTileOverride is null && TakesWaveGemm(type, m))
+        {
+            using GpuDevice.TimingScope region = Region("gemm", type);
+            _gpu.Dispatch(Kernel(KernelId.GemmWave16, wtype, accumulate ? 1 : 0), (uint)((nOut + 15) / 16),
+                (uint)((m + WaveGemmRows - 1) / WaveGemmRows), 1, [(uint)m, (uint)nOut, (uint)nIn, 0u], [w, x], [y]);
+            return;
+        }
         ulong splitBytes = GemmScratch?.Length ?? 0;
         GemmTile tile = GemmTileOverride?.Invoke(m, nOut, nIn) ??
                         (int8 ? Int8GemmTiles.Choose(Paths.Int8GemmTiles, type, m, nOut, nIn, ComputeUnits, splitBytes)
@@ -444,6 +451,31 @@ internal sealed partial class GpuKernels
                 [w.Slice(rows, w.Length - rows), input], [to.Slice((ulong)head * 4, to.Length - (ulong)head * 4)]);
         }
     }
+
+    private const string WaveGemmFile = "gemm_wave16.hlsl";
+
+    /// <summary>Rows of X one group of gemm_wave16.hlsl computes: 16 fit an Intel lane's registers, 20 and more spill (UHD
+    /// Graphics 630, GpuBench gemmwave).</summary>
+    private const int WaveGemmRows = 16;
+
+    /// <summary>The weight types <see cref="Fp32GemmTilePath.Wave16"/> covers: those its known-answer check runs. The
+    /// others stay on gemm.hlsl.</summary>
+    internal static IReadOnlyList<GgmlType> WaveGemmTypes { get; } =
+        [GgmlType.Q4_K, GgmlType.Q5_K, GgmlType.Q6_K, GgmlType.Q8_0];
+
+    /// <summary>Whether a GEMM of <paramref name="m"/> rows runs on gemm_wave16.hlsl on that path. Q6_K up to 32 rows only:
+    /// each group unpacks its weights anew, which costs most for Q6_K, and from there the tiles win (UHD Graphics 630,
+    /// GFLOP/s: 84 against 63 at 32 rows, 80 against 127 at 256).</summary>
+    internal static bool TakesWaveGemm(GgmlType type, int m) =>
+        WaveGemmTypes.Contains(type) && (type != GgmlType.Q6_K || m <= 32);
+
+    private static Dictionary<string, string> WaveGemmDefines(int wtype, bool accumulate) =>
+        Defines(("WTYPE", wtype), ("ACC", accumulate ? 1 : 0), ("MR", WaveGemmRows));
+
+    /// <summary>The kernel <see cref="Gemm"/> compiles for <paramref name="type"/> on
+    /// <see cref="Fp32GemmTilePath.Wave16"/>.</summary>
+    internal static KernelSpec WaveGemmSpec(GgmlType type, bool accumulate) =>
+        new(WaveGemmFile, WaveGemmDefines(MatVecInfo(type).WType, accumulate));
 
     /// <summary>Tuning hook (GpuBench): false runs an int8 GEMM's last tile of at most 64 columns as a full
     /// tile.</summary>
@@ -567,6 +599,17 @@ internal enum MatVecShapeKind
     /// <summary>Q4_K in matvec_q4_k_sliced.hlsl, which loads a unit in small pieces, with 16 threads per row group, 4 row
     /// groups and 4 rows a thread; the other types as <see cref="Rows4"/>.</summary>
     Sliced,
+}
+
+/// <summary>How the dense fp32 GEMMs of quantized weights hold their operands (selector <c>fp32-gemm-tiles</c>).</summary>
+internal enum Fp32GemmTilePath
+{
+    /// <summary>gemm.hlsl: groups of 256 threads that stage tiles of both operands in groupshared memory.</summary>
+    Groupshared,
+
+    /// <summary>gemm_wave16.hlsl: groups of one wave of exactly 16 lanes that read each other's registers. Wrong on any
+    /// other wave size.</summary>
+    Wave16,
 }
 
 /// <summary>The weight classes the int8 GEMMs are chosen for separately (<see cref="GpuKernels.ClassOf"/>).</summary>
