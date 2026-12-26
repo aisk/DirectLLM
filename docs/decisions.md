@@ -23,6 +23,7 @@ which things happened; open work is in [`roadmap.md`](roadmap.md).
 - [Qwen4's sparse prefill attention stays per token](#qwen4s-sparse-prefill-attention-stays-per-token)
 - [Qwen4's QSA indexer: token tiles, queries in scalar registers, a two-read selection](#qwen4s-qsa-indexer-token-tiles-queries-in-scalar-registers-a-two-read-selection)
 - [Integrated GPUs: one memory pool, weights read in place](#integrated-gpus-one-memory-pool-weights-read-in-place)
+- [Intel UHD Graphics 630: correct, slower than its CPU](#intel-uhd-graphics-630-correct-slower-than-its-cpu)
 
 **Engine, hosts and the app**
 
@@ -424,7 +425,7 @@ The tests now compare a continued session bit for bit with a replay of the same 
 ## Matvec shapes and wave pins as candidates for other GPUs
 **Decision (2026-12-23).** The dense matvecs and the attention kernels have candidates for hardware unlike RDNA2 (`matvec-shape`, `matvec-wave`, `attn-wave`; [design.md](design.md#kernel-paths)). The defaults and priors are the choices of before on every device. A candidate is timed only on the vendors with a reason below; `kernel=` forces it wherever the device can run it.
 
-**Not measured.** No candidate has run on the hardware it is for, and none had run on the RX 6800 or WARP when this was written: they compile (DXC), nothing more.
+**Not measured.** No candidate has run on the hardware it is for, and none had run on the RX 6800 or WARP when this was written: they compile (DXC), nothing more. Since then the matvec shapes were timed on one Intel GPU, which kept `rows4` ([UHD 630](#intel-uhd-graphics-630-correct-slower-than-its-cpu)).
 
 **Why, per vendor.**
 - *Wave sizes.* `[WaveSize(N)]` needs shader model 6.6 and wave ops; a pipeline whose size is outside the reported lane range fails to create ([spec](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_WaveSize.html)).
@@ -485,9 +486,38 @@ The tests now compare a continued session bit for bit with a replay of the same 
 
 **Why.** An integrated GPU's "video memory" is system RAM, so planning VRAM and RAM apart counted the same bytes twice, and the staging path copied every weight from RAM to RAM twice (into the staging buffer, then into the buffer). A decode matvec may read host weights in place on a discrete card only at PCIe speed ([Uploads](#uploads-and-weights-in-system-memory)); on UMA that argument does not apply. A reserve keeps the host side and other programs alive; a fixed 4 GiB would leave an 8 GB laptop with no GPU pool, hence the quarter-of-RAM cap and the 1 GiB floor.
 
-**Evidence.** None from a real integrated GPU yet: the paths run on WARP (UMA and cache coherent), where direct weight buffers give the logits of staged ones bit for bit, with and without unbuffered reads (`DirectWeightChecks`), and the planner's UMA rules are covered by unit tests and golden plans. A driver may place a custom heap where the GPU reads it slower, which is why `direct` is timed (a load plus 64 decode matvec passes) rather than assumed.
+**Evidence.** One integrated GPU, a UHD Graphics 630 ([below](#intel-uhd-graphics-630-correct-slower-than-its-cpu)): the calibration chose `direct` there, 1.07x as fast as staging, and `DirectWeightChecks` passes. Before that report the paths had run only on WARP (UMA and cache coherent), where direct weight buffers give the logits of staged ones bit for bit, with and without unbuffered reads (`DirectWeightChecks`), and the planner's UMA rules are covered by unit tests and golden plans. A driver may place a custom heap where the GPU reads it slower, which is why `direct` is timed (a load plus 64 decode matvec passes) rather than assumed.
 
-**What would change it.** A hardware report from an integrated GPU (the roadmap's first kernel-path item): the timed choice, the reserve and whether a slot cache ever pays on UMA.
+**What would change it.** Reports from faster integrated GPUs: the timed choice, the reserve and whether a slot cache ever pays on UMA.
+
+## Intel UHD Graphics 630: correct, slower than its CPU
+**Result (2026-12-26).** The first report from an integrated GPU. The engine computes correctly on it, and `--device auto` picks the CPU, which is faster. Nothing is tuned for it beyond its class: Intel below shader model 6.6 is `GpuClass.Intel`, not `IntelXe`, and starts on fp32 GEMMs.
+
+**Machine.** i3-8100 (4 cores, no SMT), UHD Graphics 630 (8086:3e91), driver 31.0.101.2115 (2022), 16 + 4 GB DDR4-2400, Windows 11 build 26300. It reports shader model 6.5, lanes 16..16, 368 lanes, cache-coherent UMA. Engine 8a94fac.
+
+**Speed.** Qwen3-0.6B Q8_0, 517 prompt tokens, 96 greedy tokens, three alternating runs after a warm-up:
+
+| | CPU | UHD 630 |
+|---|---|---|
+| prefill, tok/s | 118.2, 118.4, 119.0 | 85.1, 85.4, 85.5 |
+| decode, tok/s | 17.4, 21.9, 21.7 | 17.5, 17.4, 17.4 |
+
+**Calibration.** One `dllm calibrate --full` (287 s), other programs open: matvec 7.5 GB/s against the CPU's 14.0, GEMM 0.13 TFLOP/s against 0.14. The choices:
+
+| Selector | Chosen | Against |
+|---|---|---|
+| `gemm-q4k`, `gemm-q6k`, `gemm-q8` | fp32 | int8 takes 1.40x, 1.53x, 1.32x the time |
+| `weight-buffers` | direct | staging 1.07x |
+| `attn-prefill` | dml | own 4.28x |
+| `attn-tile-shape` | fp32-half-tq | fp32 1.10x, dot2 1.55x |
+| `dml-gemm`, `dml-gemm-q4` | own | dml 1.87x, 1.86x |
+| `matvec-shape` | rows4 | lanes16-rows2 0.97x (inside the margin), rows2 1.11x |
+
+DirectML attention wins by far here and loses on the RX 6800; why is not known. `matvec-wave` and `attn-wave` have no candidate without shader model 6.6.
+
+**Correctness.** All GPU tests that are not `Slow` ran. No kernel or logit comparison failed; five tests failed on assumptions about dedicated video memory (since fixed or skipped on UMA). Tests that need llama.cpp's tools or models absent there were skipped. On three greedy prompts the text equalled the CPU's once and parted midway twice.
+
+**Open: a crash.** The test process aborted twice (`ucrtbase.dll`, 0xc0000409, parameter 7) minutes into the kernel tests, in different tests, each of which passes in a process of its own; split into groups, all pass. The driver's shader compiler and running out of memory are both possible: one group of expert kernels peaked at 4.6 GB of private memory. Neither is shown.
 
 # Engine, hosts and the app
 
