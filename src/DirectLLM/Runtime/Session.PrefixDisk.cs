@@ -385,6 +385,13 @@ public sealed partial class Session
         return r.Refusal is null ? null : r.Position > 0 ? $"only {r.Position} tokens of it: {r.Refusal}" : r.Refusal;
     }
 
+    /// <summary>Where the next prompt of the live conversation likely resumes, as <see cref="SessionSnapshot.ResumeLength"/>.</summary>
+    private int LiveResumeLength()
+    {
+        int want = _livePromptLength > 0 ? Math.Clamp(_livePromptLength - RecurrentCheckpointTail, 0, _kv.Length) : _kv.Length;
+        return Math.Max(_kv.SettledLength(want), LiveAnchorAt(want)?.Position ?? 0);
+    }
+
     /// <summary>The current state up to its restore point (the rule of <see cref="JobFor"/>), written from the cache. On a
     /// hybrid model the cache is cut to that point for the states there, once all rows are written: a refusal leaves it
     /// whole.</summary>
@@ -403,8 +410,7 @@ public sealed partial class Session
         {
             return Refused("its first rows left the sliding window");
         }
-        int want = _livePromptLength > 0 ? Math.Clamp(_livePromptLength - RecurrentCheckpointTail, 0, _kv.Length) : _kv.Length;
-        int length = Math.Max(_kv.SettledLength(want), LiveAnchorAt(want)?.Position ?? 0);
+        int length = LiveResumeLength();
         if (length < disk.Options.MinDiskTokens)
         {
             return Refused($"{length} tokens can be restored, under {disk.Options.MinDiskTokens}") with { NotWorth = true };

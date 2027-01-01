@@ -363,7 +363,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         (HashSet<(DiskNodeKind, int, int)> Files, long Bytes, int Reused) none = Run(null);
         Assert.NotEmpty(none.Files);
         Assert.Equal(256, none.Reused);
-        foreach (string how in new[] { "budget", "full queue", "pressure", "resize" })
+        foreach (string how in new[] { "budget", "pressure", "resize with a full queue" })
         {
             (HashSet<(DiskNodeKind, int, int)> Files, long Bytes, int Reused) small = Run(how);
             Assert.Equal(none.Files, small.Files);
@@ -379,7 +379,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             using Engine engine = Engine.Load(SyntheticModels.All["qwen35moe"](),
                 o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Replaced | DiskTriggers.Evicted } });
             DiskPrefixStore disk = SpillScenarios.Disk(dir, engine);
-            disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(250), MaxQueuedBytes = how == "full queue" ? 0 : 1L << 30 };
+            disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(250), MaxQueuedBytes = how?.EndsWith("full queue") == true ? 0 : 1L << 30 };
             PrefixStore store = engine.PrefixStore!;
             store.BudgetBytes = budget ? 1L << 30 : 0;
             using Session s = engine.CreateSession();
@@ -389,7 +389,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             if (budget)
             {
                 Assert.Equal((1, 0L), (store.Count, disk.BytesWritten));
-                if (how is "budget" or "full queue")
+                if (how == "budget")
                 {
                     store.BudgetBytes = store.Entries[0].Snapshot.Bytes * 6 / 5;
                 }
@@ -398,9 +398,9 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             {
                 s.Sync(LongPrompts.Random(engine, 3 + i, 200), out _);
             }
-            if (budget && how is "pressure" or "resize")
+            if (budget && how != "budget")
             {
-                Assert.Equal(budget ? 3 : 0, store.Count);
+                Assert.Equal(3, store.Count);
                 if (how == "pressure")
                 {
                     store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
@@ -452,17 +452,19 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     }
 
     /// <summary>A short conversation that is read again after its eviction came back: the next eviction writes it. Another one
-    /// with the same beginning did not.</summary>
+    /// with the same beginning did not. The same for conversations dropped without a RAM budget.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnEvictedConversationThatIsReadAgainCameBack(bool same)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public void AConversationThatIsReadAgainCameBack(bool same, bool parked)
     {
-        using Engine engine = Load("qwen3", with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted } });
+        using Engine engine = Load("qwen3", with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted | DiskTriggers.Replaced } });
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
         disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(1000) };
         PrefixStore store = engine.PrefixStore!;
-        store.BudgetBytes = 1L << 30;
+        store.BudgetBytes = parked ? 1L << 30 : 0;
         using Session s = engine.CreateSession();
         int[] a = LongPrompts.Random(engine, 1, 256), b = LongPrompts.Random(engine, 2, 256);
         s.Sync(a, out _);
@@ -514,12 +516,10 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         output.WriteLine($"{disk.BytesWritten >> 10} KiB for 21 switches");
     }
 
-    /// <summary>RAM is short when a request parks: what it evicts and the conversation it replaces share one deadline.
-    /// When the client leaves, the entries not evicted yet stay.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ARequestWaitsOnceForAllItsWrites(bool cancel)
+    /// <summary>RAM is short when a request parks. The client leaves during the first write: the entries not evicted yet stay.
+    /// The next request has a deadline of its own, which what it evicts and the conversation it replaces share.</summary>
+    [Fact]
+    public void ARequestWaitsOnceForAllItsWrites()
     {
         using Engine engine = Load("qwen3", with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted | DiskTriggers.Replaced } });
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
@@ -545,19 +545,12 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         using var cts = new CancellationTokenSource();
         disk.FileWrittenForTest = _ =>
         {
-            clock.Advance(TimeSpan.FromSeconds(0.7)); // of 1 s
-            if (cancel)
-            {
-                cts.Cancel();
-            }
+            clock.Advance(TimeSpan.FromSeconds(1.2)); // of 1 s
+            cts.Cancel();
         };
         int[] next = LongPrompts.Random(engine, 9, 200);
-        if (cancel)
-        {
-            Assert.ThrowsAny<OperationCanceledException>(() => s.Sync(next, out _, cts.Token));
-            Assert.Equal((2, 1, 200), (store.Count, disk.Nodes.Count, s.Kv.Length));
-            return;
-        }
+        Assert.ThrowsAny<OperationCanceledException>(() => s.Sync(next, out _, cts.Token));
+        Assert.Equal((2, 1, 200), (store.Count, disk.Nodes.Count, s.Kv.Length));
         s.Sync(next, out _);
         Assert.Equal((0, 2), (store.Count, disk.Nodes.Count));
         Assert.Single(_log, l => l.Contains("evicted from RAM are not on disk: the request waited 1 s for other writes"));
@@ -938,12 +931,9 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     /// check, and stays held when the disk does not take it, a request arrives or a reply runs. A request does not wait for
     /// it.</summary>
     [Theory]
-    [InlineData("request")]
-    [InlineData("refused")]
-    [InlineData("error")]
-    [InlineData("arrival")]
-    [InlineData("turn")]
-    public void AHoldEndsAfterHalfAnHour(string what)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHoldEndsAfterHalfAnHour(bool arrival)
     {
         using Engine engine = Load(with: o => o with { KvFirst = true });
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
@@ -967,56 +957,49 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal(a.Length, s.HeldTokens);
         clock.Advance(TimeSpan.FromMinutes(2));
         int reused;
-        switch (what)
+        if (arrival)
         {
-            case "refused":
-                DiskTierOptions options = disk.Options;
-                disk.Options = options with { MinDiskTokens = 2048 };
-                Idle();
-                Idle(); // not tried again at once
-                Assert.Single(_log, l => l.Contains("still holding 260 tokens") && l.Contains("under 2048"));
-                Assert.Equal(a.Length, s.HeldTokens);
-                disk.Options = options;
+            using var cts = new CancellationTokenSource();
+            disk.FileWrittenForTest = _ => cts.Cancel();
+            Idle(cts.Token);
+            disk.FileWrittenForTest = null;
+            Assert.True(s.HeldTokens >= a.Length - 4);
+            Idle();
+        }
+        else
+        {
+            // A request.
+            s.Sync([.. b, 9], out reused);
+            Assert.Equal((b.Length, PrefixSource.Live), (reused, s.LastPrefixSource));
+            Assert.Equal((a.Length, 0), (s.HeldTokens, disk.Nodes.Count));
+
+            // A reply under way.
+            using (IEnumerator<TokenPiece> reply = s.Generate([.. b, 9, 9], SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 4 }).GetEnumerator())
+            {
+                clock.Advance(TimeSpan.FromMinutes(-31)); // the request itself does not end it
+                reply.MoveNext();
                 clock.Advance(TimeSpan.FromMinutes(31));
                 Idle();
-                break;
-            case "error":
-                disk.FileWrittenForTest = _ => throw new InvalidOperationException("a state a test made up");
-                Idle();
-                disk.FileWrittenForTest = null;
-                Assert.True(s.HeldTokens >= a.Length - 4);
-                clock.Advance(TimeSpan.FromMinutes(31));
-                Idle();
-                break;
-            case "arrival":
-                using (var cts = new CancellationTokenSource())
-                {
-                    disk.FileWrittenForTest = _ => cts.Cancel();
-                    Idle(cts.Token);
-                    disk.FileWrittenForTest = null;
-                }
-                Assert.True(s.HeldTokens >= a.Length - 4);
-                Idle();
-                break;
-            case "turn":
-                using (IEnumerator<TokenPiece> reply = s.Generate([.. b, 9], SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 4 }).GetEnumerator())
-                {
-                    clock.Advance(TimeSpan.FromMinutes(-31)); // the request itself does not end it
-                    reply.MoveNext();
-                    clock.Advance(TimeSpan.FromMinutes(31));
-                    Idle();
-                    Assert.Equal(a.Length, s.HeldTokens);
-                }
-                Idle();
-                break;
-            case "request":
-                s.Sync([.. b, 9], out reused);
-                Assert.Equal((b.Length, PrefixSource.Live), (reused, s.LastPrefixSource));
                 Assert.Equal((a.Length, 0), (s.HeldTokens, disk.Nodes.Count));
-                Idle();
-                break;
-            default:
-                throw new ArgumentException(what);
+            }
+
+            // The disk refuses it.
+            DiskTierOptions options = disk.Options;
+            disk.Options = options with { MinDiskTokens = 2048 };
+            Idle();
+            Idle(); // not tried again at once
+            Assert.Single(_log, l => l.Contains("still holding 260 tokens") && l.Contains("under 2048"));
+            Assert.Equal(a.Length, s.HeldTokens);
+            disk.Options = options;
+            clock.Advance(TimeSpan.FromMinutes(31));
+
+            // The write fails.
+            disk.FileWrittenForTest = _ => throw new InvalidOperationException("a state a test made up");
+            Idle();
+            disk.FileWrittenForTest = null;
+            Assert.True(s.HeldTokens >= a.Length - 4);
+            clock.Advance(TimeSpan.FromMinutes(31));
+            Idle();
         }
         Assert.Equal(0, s.HeldTokens);
         Assert.True(s.Kv.Length >= b.Length); // the other conversation is the current one
@@ -1052,8 +1035,8 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal((1, 0, 0), (engine.Recoveries, s.LastStats.ReusedTokens, s.HeldTokens));
     }
 
-    /// <summary>A device loss met by the writes after a reply is no failed write: the reply is whole, and the next request
-    /// recovers.</summary>
+    /// <summary>The writes after a reply start once its last piece, half a character here, went out. A device loss they meet is
+    /// no failed write: the reply is whole, and the next request recovers.</summary>
     [Fact]
     public void ALossInTheWritesAfterAReplyIsRecorded()
     {
@@ -1062,13 +1045,30 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = 0 }; // the rows are written at once
         int[] prompt = [.. LongPrompts.SystemBlock(engine, 1, PrefixAnchor.MinPosition + 50), .. LongPrompts.Random(engine, 2, 20)];
         using Session s = engine.CreateSession();
-        disk.FileWrittenForTest = _ => throw new Gpu.DeviceRemovedException("lost by a test");
-        int[] reply = HeldScenarios.Generate(s, prompt, 4);
+        DiskTierOptions options = disk.Options, none = options with { MaxWriteBytesPerDay = 1 };
+        disk.Options = none;
+        IEnumerable<TokenPiece> Reply(int seed) =>
+            s.Generate(prompt, new SamplingOptions { Seed = seed, Temperature = 1e6f }, new GenerationOptions { MaxTokens = 4 });
+        int seed = Enumerable.Range(0, 200).First(i => Reply(i).Last().Token == -1);
+        disk.Options = options;
+        _log.Clear();
+        var reply = new List<int>();
+        bool? whole = null;
+        disk.FileWrittenForTest = _ =>
+        {
+            whole = reply.Contains(-1);
+            throw new Gpu.DeviceRemovedException("lost by a test");
+        };
+        foreach (TokenPiece p in Reply(seed))
+        {
+            reply.Add(p.Token);
+        }
         disk.FileWrittenForTest = null;
-        Assert.Equal(4, reply.Length);
+        disk.Options = none;
+        Assert.Equal((5, true), (reply.Count, whole));
         Assert.True(engine.IsDeviceLost);
         Assert.DoesNotContain(_log, l => l.Contains("not written to disk"));
-        Assert.Equal(reply, HeldScenarios.Generate(s, prompt, 4));
+        Assert.Equal(reply, Reply(seed).Select(p => p.Token));
         Assert.Equal(1, engine.Recoveries);
     }
 

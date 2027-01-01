@@ -127,6 +127,10 @@ public sealed partial class Engine
         long freed = critical ? DiskStore?.DropQueued() ?? 0 : 0;
         if (store.Count == 0)
         {
+            if (freed > 0)
+            {
+                Session.ReleaseHostMemory();
+            }
             return (ulong)freed;
         }
         var evicted = new List<PrefixCache.Eviction>();

@@ -224,9 +224,9 @@ public sealed partial class Session
             target.Returned = true;
             QueueReturnedTo(target, first);
         }
-        if (!_returned && cachePrompt && _prompt is { } whole && store.ContinuesEvicted(result, n, whole.HashAt))
+        if (!_returned && cachePrompt && _prompt is { } whole && store.ContinuesGone(result, n, whole.HashAt))
         {
-            _returned = true; // read again after an eviction
+            _returned = true; // read again after it was evicted or dropped
         }
         if (result < PrefixStore.EvictedPrefix && cachePrompt)
         {
@@ -329,6 +329,10 @@ public sealed partial class Session
             return true;
         }
         refused.Add($"not written to disk ({notWritten})");
+        if (mayDrop)
+        {
+            store.RememberGone(_kv.History(_kv.Length), _kv.HasMedia ? _kv.MediaKey : null, LiveResumeLength());
+        }
         _engine.Log($"prefix-cache: {(mayDrop ? "dropped" : "still holding")} {lost} tokens: {string.Join("; ", refused)}");
         return false;
     }

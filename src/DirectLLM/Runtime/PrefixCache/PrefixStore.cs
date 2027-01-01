@@ -57,7 +57,8 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 {
     private readonly List<PrefixEntry> _entries = new();
     private readonly Dictionary<UInt128, PrefixAnchor> _anchors = new();
-    private readonly Queue<(UInt128 Hash, int Length, int Resume, UInt128 ResumeHash)> _evicted = new();
+    private readonly Queue<(UInt128 Hash, int Length)> _evicted = new();
+    private readonly Queue<(UInt128 Hash, int Resume)> _gone = new();
     private readonly LinkedList<UInt128> _wanted = new();
     private long _nextId = 1;
     private long _clock;
@@ -127,6 +128,9 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 
     /// <summary>Evicted conversations remembered for <see cref="WasEvicted"/>.</summary>
     private const int EvictedKept = 16;
+
+    /// <summary>Conversations remembered for <see cref="ContinuesGone"/>: more than the sub-agents between two turns.</summary>
+    private const int GoneKept = 64;
 
     /// <summary>Wanted positions remembered (<see cref="Want"/>).</summary>
     private const int WantedKept = 64;
@@ -322,7 +326,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         }
         int[] head = prompt.Take(EvictedPrefix).ToArray();
         UInt128 hash = Chain.At(head, mediaKey, [EvictedPrefix])[0];
-        foreach ((UInt128 h, int length, _, _) in _evicted)
+        foreach ((UInt128 h, int length) in _evicted)
         {
             if (h == hash)
             {
@@ -333,10 +337,25 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     }
 
     /// <summary>Whether a prompt of <paramref name="length"/> tokens with the chain hashes <paramref name="hashAt"/> goes on
-    /// with an evicted conversation from where its next turn resumes (<see cref="SessionSnapshot.ResumeLength"/>), past the
+    /// with an evicted or dropped conversation from where its next turn resumes (<see cref="RememberGone"/>), past the
     /// <paramref name="kept"/> tokens that are still there.</summary>
-    public bool ContinuesEvicted(int kept, int length, Func<int, UInt128> hashAt) =>
-        _evicted.Any(e => e.Resume > kept && e.Resume <= length && hashAt(e.Resume) == e.ResumeHash);
+    public bool ContinuesGone(int kept, int length, Func<int, UInt128> hashAt) =>
+        _gone.Any(e => e.Resume > kept && e.Resume <= length && hashAt(e.Resume) == e.Hash);
+
+    /// <summary>Remembers a conversation that is kept nowhere in memory any more by the hash at <paramref name="resume"/>, where
+    /// its next turn resumes (<see cref="SessionSnapshot.ResumeLength"/>).</summary>
+    public void RememberGone(ReadOnlySpan<int> tokens, Func<int, ulong>? mediaKey, int resume)
+    {
+        if (resume <= 0)
+        {
+            return;
+        }
+        _gone.Enqueue((Chain.At(tokens, mediaKey, [resume])[0], resume));
+        while (_gone.Count > GoneKept)
+        {
+            _gone.Dequeue();
+        }
+    }
 
     /// <summary>Whether <paramref name="newer"/> makes <paramref name="older"/> useless: its tokens start with all of
     /// the older's, and it can resume at the older's prompt (less <paramref name="slack"/>), where the older's
@@ -479,13 +498,12 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         {
             SessionSnapshot s = e.Snapshot;
             Func<int, ulong>? key = s.Main.Keys is null ? null : s.MediaKey;
-            int resume = s.ResumeLength;
-            UInt128[] boundaries = Chain.Boundaries(s.Tokens, key);
-            _evicted.Enqueue((Chain.At(boundaries, s.Tokens, key, EvictedPrefix), s.Length, resume, Chain.At(boundaries, s.Tokens, key, resume)));
+            _evicted.Enqueue((Chain.At(s.Tokens[..EvictedPrefix], key, [EvictedPrefix])[0], s.Length));
             while (_evicted.Count > EvictedKept)
             {
                 _evicted.Dequeue();
             }
+            RememberGone(s.Tokens, key, s.ResumeLength);
         }
     }
 }

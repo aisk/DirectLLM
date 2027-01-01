@@ -708,107 +708,129 @@ public sealed partial class Session : IDisposable
         // The cache length plain decoding would leave behind when the loop stops here (the reply's tokens are all
         // evaluated, except one that stopped it); a speculative step may have evaluated more.
         int keep = prompt.Count;
+        bool ended = false;
         try
         {
-            for (int n = 0; ; n++)
+            try
             {
-                ct.ThrowIfCancellationRequested();
-                if (options.MaxTokens is int max && n >= max)
+                for (int n = 0; ; n++)
                 {
-                    stats.FinishReason = FinishReason.Length;
-                    break;
+                    ct.ThrowIfCancellationRequested();
+                    if (options.MaxTokens is int max && n >= max)
+                    {
+                        stats.FinishReason = FinishReason.Length;
+                        break;
+                    }
+                    if (!decoder.TryTakeDecided(out int token))
+                    {
+                        token = sampler.Sample(logits);
+                        sampler.Accept(token);
+                    }
+                    if (tok.IsEog(token))
+                    {
+                        stats.FinishReason = FinishReason.Stop;
+                        break;
+                    }
+                    stats.GeneratedTokens++;
+                    // Plain decoding has evaluated every token before this one.
+                    keep = prompt.Count + stats.GeneratedTokens - 1;
+                    yield return reply.Push(token, out bool stop);
+                    if (stop)
+                    {
+                        stats.FinishReason = FinishReason.Stop;
+                        break;
+                    }
+                    if (keep >= _kv.Capacity)
+                    {
+                        stats.FinishReason = FinishReason.Length;
+                        break;
+                    }
+                    keep++;
+                    if (decoder.HasDecided)
+                    {
+                        continue; // a speculative step evaluated this token, and decided the next one
+                    }
+                    try
+                    {
+                        if (FailKvGrowthAtForTest is int failAt && keep >= failAt)
+                        {
+                            throw new ContextOverflowException($"The KV cache cannot grow past {keep - 1} tokens ({keep} needed): " +
+                                "no video memory is left for it (a failure injected by a test).");
+                        }
+                        logits = decoder.Step(token, sampler, stats, ct) ?? logits;
+                    }
+                    catch (ContextOverflowException e)
+                    {
+                        // The KV cache could not grow (no VRAM left to take back) before the end of the context, which the
+                        // check above handles: an error, never a length stop that would pass a cut reply off as a limit
+                        // reached. The cache keeps everything before this token (a growth fails before anything is recorded).
+                        _engine.LogWarning(e.Message);
+                        throw new ContextOverflowException(
+                            $"The reply stopped after {stats.GeneratedTokens} tokens, with the conversation at {keep - 1} of " +
+                            $"{_kv.Capacity} tokens: {e.Message}");
+                    }
+                    RecordDecodeStep(stats, sw, experts);
                 }
-                if (!decoder.TryTakeDecided(out int token))
-                {
-                    token = sampler.Sample(logits);
-                    sampler.Accept(token);
-                }
-                if (tok.IsEog(token))
-                {
-                    stats.FinishReason = FinishReason.Stop;
-                    break;
-                }
-                stats.GeneratedTokens++;
-                // Plain decoding has evaluated every token before this one.
-                keep = prompt.Count + stats.GeneratedTokens - 1;
-                yield return reply.Push(token, out bool stop);
-                if (stop)
-                {
-                    stats.FinishReason = FinishReason.Stop;
-                    break;
-                }
-                if (keep >= _kv.Capacity)
-                {
-                    stats.FinishReason = FinishReason.Length;
-                    break;
-                }
-                keep++;
-                if (decoder.HasDecided)
-                {
-                    continue; // a speculative step evaluated this token, and decided the next one
-                }
+            }
+            finally
+            {
                 try
                 {
-                    if (FailKvGrowthAtForTest is int failAt && keep >= failAt)
-                    {
-                        throw new ContextOverflowException($"The KV cache cannot grow past {keep - 1} tokens ({keep} needed): " +
-                            "no video memory is left for it (a failure injected by a test).");
-                    }
-                    logits = decoder.Step(token, sampler, stats, ct) ?? logits;
+                    decoder.End(keep);
                 }
-                catch (ContextOverflowException e)
+                catch (Exception e)
                 {
-                    // The KV cache could not grow (no VRAM left to take back) before the end of the context, which the
-                    // check above handles: an error, never a length stop that would pass a cut reply off as a limit
-                    // reached. The cache keeps everything before this token (a growth fails before anything is recorded).
-                    _engine.LogWarning(e.Message);
-                    throw new ContextOverflowException(
-                        $"The reply stopped after {stats.GeneratedTokens} tokens, with the conversation at {keep - 1} of " +
-                        $"{_kv.Capacity} tokens: {e.Message}");
+                    EndTurn(e);
+                    ended = true;
+                    throw;
                 }
-                RecordDecodeStep(stats, sw, experts);
-            }
-        }
-        finally
-        {
-            try
-            {
-                decoder.End(keep);
-            }
-            catch (Exception e)
-            {
-                EndTurn(e);
-                throw;
-            }
-            Exception? failure = null;
-            try
-            {
                 // Under the gate: the next turn's layer rebuild check reads what RecordDecode writes.
                 using (_engine.Gate.Enter())
                 {
                     _engine.RecordDecode(stats);
-                    if (!ct.IsCancellationRequested)
-                    {
-                        QueueTurnWrites(options.CachePrompt);
-                    }
                 }
             }
-            catch (Gpu.DeviceRemovedException e)
+            if (reply.Flush() is { } tail)
             {
-                failure = e; // the reply is whole; the next request recovers the device
-            }
-            catch (Exception e) when (e is IOException or OutOfMemoryException or InvalidOperationException)
-            {
-                _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
-            }
-            finally
-            {
-                EndTurn(failure);
+                yield return tail;
             }
         }
-        if (reply.Flush() is { } tail)
+        finally
         {
-            yield return tail;
+            // After the last piece: a write to disk may take seconds.
+            if (!ended)
+            {
+                FinishTurn(options.CachePrompt, ct);
+            }
+        }
+    }
+
+    /// <summary>After a reply: the writes of the disk tier (<see cref="QueueTurnWrites"/>), then the end of the turn.</summary>
+    private void FinishTurn(bool cachePrompt, CancellationToken ct)
+    {
+        Exception? failure = null;
+        try
+        {
+            using (_engine.Gate.Enter())
+            {
+                // Not when another session's request replaced the model since the last token.
+                if (!ct.IsCancellationRequested && !_disposed && _generation == _engine.Generation)
+                {
+                    QueueTurnWrites(cachePrompt);
+                }
+            }
+        }
+        catch (Gpu.DeviceRemovedException e)
+        {
+            failure = e; // the reply is whole; the next request recovers the device
+        }
+        catch (Exception e) when (e is IOException or OutOfMemoryException or InvalidOperationException)
+        {
+            _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
+        }
+        finally
+        {
+            EndTurn(failure);
         }
     }
 
