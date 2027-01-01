@@ -86,9 +86,9 @@ public unsafe class QsaKvStateTests
         };
         byte[] block = new byte[DiskFormat.BlockBytes(layouts, null)];
         DiskFormat.PackBlock(cache.Layers, layouts, 0, state.Length, block);
-        var read = new DiskFormat.Assembly(layouts, state.Length);
+        var read = new DiskFormat.Assembly(layouts, 0, state.Length);
         DiskFormat.UnpackBlock(block, layouts, read, 0, state.Length);
-        return read.States(state.Length, null)[0];
+        return read.States(state.Length)[0];
     }
 
     /// <summary>A block cut from a range of rows is the one cut from the whole state; rows the range does not hold, or a

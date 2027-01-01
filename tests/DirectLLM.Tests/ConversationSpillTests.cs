@@ -351,20 +351,124 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal((7UL, 0UL), (s.Kv.MediaKey(Start), s.Kv.MediaKey(Start + Grid * Grid)));
     }
 
-    /// <summary>Without the RAM to assemble it the conversation is read again.</summary>
+    private static void Flip(DiskPrefixStore disk, DiskNode n)
+    {
+        using FileStream f = File.Open(Path.Combine(disk.Folder, n.RelativePath), FileMode.Open);
+        f.Position = n.Bytes - n.BlockBytes + 10; // its last block
+        int b = f.ReadByte();
+        f.Position--;
+        f.WriteByte((byte)(b ^ 1));
+    }
+
+    /// <summary>A file of the second turn is bad: the rows before it are kept (on a hybrid model up to the first turn's anchor),
+    /// the rest is read again, and the answer is the same.</summary>
+    [Theory]
+    [InlineData("qwen3", 256)]
+    [InlineData("qwen35moe", 256)]
+    public void ABadFileKeepsWhatCameBeforeIt(string model, int kept)
+    {
+        using Engine engine = Load(model);
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 80);
+        int[] a2 = [.. a[..256], .. LongPrompts.Random(engine, 3, 200)];
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        float[] expected = (float[])s.Sync(a2, out _).Clone();
+        s.Sync(b, out _);
+        Flip(disk, disk.Nodes.Where(n => n.Kind == DiskNodeKind.Extent).MaxBy(n => n.End)!);
+        Assert.Equal(expected, s.Sync(a2, out int reused));
+        Assert.Equal((PrefixSource.Disk, kept), (s.LastPrefixSource, reused));
+        Assert.Contains(_log, l => l.Contains($"{kept} of 452 tokens restored, the rest is read again"));
+    }
+
+    /// <summary>The client leaves between two extents of a restore: the cache is empty and the next request works.</summary>
+    [Theory]
+    [InlineData("qwen3")]
+    [InlineData("qwen35moe")]
+    public void ACancelledRestoreLeavesAnEmptyCache(string model)
+    {
+        using Engine engine = Load(model);
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 80);
+        int[] a2 = [.. a[..256], .. LongPrompts.Random(engine, 3, 200)];
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        float[] expected = (float[])s.Sync(a2, out _).Clone();
+        s.Sync(b, out _);
+        using var cts = new CancellationTokenSource();
+        disk.LoadedForTest = _ => cts.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => s.Sync(a2, out _, cts.Token));
+        disk.LoadedForTest = null;
+        Assert.Equal(0, s.Kv.Length);
+        Assert.Equal(expected, s.Sync(a2, out int reused));
+        Assert.Equal((PrefixSource.Disk, 452), (s.LastPrefixSource, reused));
+    }
+
+    /// <summary>A first file that is missing costs the live conversation nothing.</summary>
+    [Fact]
+    public void AMissingFirstFileLeavesTheLiveState()
+    {
+        using Engine engine = Load("qwen3");
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 260), b = [.. a[..40], .. LongPrompts.Random(engine, 2, 80)];
+        using Session s = engine.CreateSession();
+        float[] expected = (float[])s.Sync(a, out _).Clone();
+        s.Sync(b, out _);
+        File.Delete(Path.Combine(disk.Folder, Assert.Single(disk.Nodes).RelativePath));
+        Assert.Equal(expected, s.Sync(a, out int reused));
+        Assert.Equal((PrefixSource.Live, 40), (s.LastPrefixSource, reused));
+    }
+
+    /// <summary>A hybrid conversation is cut to its restore point for the states there only once its rows are written: after a
+    /// refusal the reply is still live.</summary>
+    [Fact]
+    public void ARefusedWriteKeepsTheReply()
+    {
+        var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(50));
+        using Engine engine = Load(with: o => o with { KvFirst = true });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        PrefixStore old = engine.PrefixStore!;
+        engine.PrefixStore = new PrefixStore(0, old.Options) { Chain = old.Chain, AnchorFloorBytes = old.AnchorFloorBytes, Time = clock };
+        disk.Options = disk.Options with { MaxWriteBytesPerDay = 1 << 10 };
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue;
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 60);
+        HeldScenarios.Generate(s, a, 8);
+        int whole = s.Kv.Length;
+        Assert.True(whole > a.Length);
+        s.Sync(b, out _);
+        Assert.Equal(whole, s.HeldTokens);
+        clock.Advance(TimeSpan.FromMinutes(31));
+        using (engine.Gate.Enter())
+        {
+            s.ExpireHold(default);
+        }
+        Assert.Contains(_log, l => l.Contains("still holding") && l.Contains("today"));
+        Assert.Equal(whole, s.HeldTokens);
+        Assert.Empty(disk.Nodes);
+    }
+
+    /// <summary>Without the RAM for the rows on their way the conversation is read again, and none is written that could not
+    /// come back.</summary>
     [Fact]
     public void ARestoreWithoutRamReadsThePromptAgain()
     {
         using Engine engine = Load();
-        SpillScenarios.Disk(_dir, engine);
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
         int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 60);
         using Session s = engine.CreateSession();
         float[] expected = (float[])s.Sync(a, out _).Clone();
         s.Sync(b, out _);
-        s.RamForTest = 1 << 20;
+        s.RamForTest = 0;
         Assert.Equal(expected, s.Sync(a, out int reused));
         Assert.Equal((0, PrefixSource.None), (reused, s.LastPrefixSource));
         Assert.Contains(_log, l => l.StartsWith("prefix-cache: not restored from disk (it takes ", StringComparison.Ordinal));
+        long written = disk.BytesWritten;
+        s.Sync(b, out _);
+        Assert.Equal(written, disk.BytesWritten);
+        Assert.Contains(_log, l => l.Contains("dropped") && l.Contains("not written to disk (it takes "));
     }
 
     /// <summary>The device goes while a conversation is written: the error reaches the request as from any other work, and the

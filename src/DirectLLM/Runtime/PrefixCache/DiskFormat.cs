@@ -56,6 +56,22 @@ internal static class DiskFormat
         _ => 0,
     };
 
+    /// <summary>Blocks in a new extent when each takes <paramref name="blockBytes"/>.</summary>
+    public static int ExtentBlocks(long blockBytes) =>
+        (int)Math.Clamp(MaxExtentBytes / Math.Max(1, blockBytes), 1, MaxExtentBlocks);
+
+    /// <summary>Host bytes that a spill and a restore of a prefix of any length take at most: the rows of two extents (one
+    /// and the shorter last one, before the first is collected), a file buffer, and the recurrent states with theirs.</summary>
+    public static long WindowBytes(KvRowLayout[] layers, KvRowLayout[]? draft)
+    {
+        long block = Pad(BlockBytes(layers, draft));
+        return (2 * ExtentBlocks(block) + 1) * block + 2 * StateBytes(layers);
+    }
+
+    /// <summary>Bytes of the recurrent states at one position.</summary>
+    public static long StateBytes(KvRowLayout[] layers) =>
+        layers.Where(l => l.Kind == KvLayerKind.Recurrent).Sum(l => 4L * l.StateFloats);
+
     /// <summary>Copies the rows of positions [<paramref name="start"/>, start + <paramref name="rows"/>) of
     /// <paramref name="states"/> (one per layer, whole or a range that holds them) into a block
     /// (<paramref name="block"/>, <see cref="BlockBytes"/> long, zeroed beyond the rows).</summary>
@@ -110,10 +126,11 @@ internal static class DiskFormat
     }
 
     /// <summary>Copies a block's rows of positions [<paramref name="start"/>, start + <paramref name="rows"/>) into
-    /// the destination arrays of each layer (<see cref="Assembly"/>).</summary>
+    /// the destination arrays of each layer (<see cref="Assembly"/>, whose range holds them).</summary>
     public static void UnpackBlock(ReadOnlySpan<byte> block, KvRowLayout[] layers, Assembly into, int start, int rows)
     {
         int at = 0;
+        start -= into.Start;
         for (int i = 0; i < layers.Length; i++)
         {
             KvRowLayout l = layers[i];
@@ -149,13 +166,15 @@ internal static class DiskFormat
         }
     }
 
-    /// <summary>The destination of a read: per layer the rows of [0, length) (null for layers without rows).</summary>
+    /// <summary>The destination of a read: per layer the rows of [start, end) (null for layers without rows), start at a
+    /// block's first position. It takes the arrays of an earlier range, which is lost, where the sizes match.</summary>
     internal sealed class Assembly
     {
-        public Assembly(KvRowLayout[] layers, int length)
+        public Assembly(KvRowLayout[] layers, int start, int end, Assembly? reuse = null)
         {
             Layers = layers;
-            Length = length;
+            (Start, End) = (start, end);
+            int length = end - start;
             K = new byte[]?[layers.Length];
             V = new byte[]?[layers.Length];
             Raw = new ushort[]?[layers.Length];
@@ -167,43 +186,46 @@ internal static class DiskFormat
                 {
                     continue;
                 }
-                K[i] = GC.AllocateUninitializedArray<byte>(checked(length * l.KRowBytes));
-                V[i] = GC.AllocateUninitializedArray<byte>(checked(length * l.VRowBytes));
+                K[i] = KvLayerState.Room(reuse?.K[i], (long)length * l.KRowBytes);
+                V[i] = KvLayerState.Room(reuse?.V[i], (long)length * l.VRowBytes);
                 if (l.Kind == KvLayerKind.Qsa)
                 {
-                    Raw[i] = new ushort[checked(length * l.IndexRowElements)];
-                    Pooled[i] = new ushort[PoolElements(length, l)];
+                    Raw[i] = KvLayerState.Room(reuse?.Raw[i], (long)length * l.IndexRowElements);
+                    Pooled[i] = KvLayerState.Room(reuse?.Pooled[i], PoolElements(length, l));
                 }
             }
         }
 
         public KvRowLayout[] Layers { get; }
-        public int Length { get; }
+        public int Start { get; }
+        public int End { get; }
         public byte[]?[] K { get; }
         public byte[]?[] V { get; }
         public ushort[]?[] Raw { get; }
         public ushort[]?[] Pooled { get; }
 
-        /// <summary>The layer states of [0, <paramref name="length"/>) (at most <see cref="Length"/>): rows from the
-        /// assembly, recurrent states from <paramref name="recurrent"/> (per layer, null for the others).</summary>
-        public KvLayerState[] States(int length, IReadOnlyList<float[]?>? recurrent)
+        /// <summary>The layers' rows of [<see cref="Start"/>, <paramref name="end"/>) (at most <see cref="End"/>); a
+        /// recurrent layer has none.</summary>
+        public KvLayerState[] States(int end)
         {
+            int length = end - Start;
             var states = new KvLayerState[Layers.Length];
             for (int i = 0; i < Layers.Length; i++)
             {
                 KvRowLayout l = Layers[i];
                 states[i] = l.Kind switch
                 {
-                    KvLayerKind.Kv => new KvLayerState { Length = length, K = Cut(K[i]!, length * l.KRowBytes), V = Cut(V[i]!, length * l.VRowBytes) },
+                    KvLayerKind.Kv => new KvLayerState { Start = Start, Length = end, K = Cut(K[i]!, length * l.KRowBytes), V = Cut(V[i]!, length * l.VRowBytes) },
                     KvLayerKind.Qsa => new KvLayerState
                     {
-                        Length = length,
+                        Start = Start,
+                        Length = end,
                         K = Cut(K[i]!, length * l.KRowBytes),
                         V = Cut(V[i]!, length * l.VRowBytes),
                         IndexRaw = Cut(Raw[i]!, length * l.IndexRowElements),
                         IndexPooled = Cut(Pooled[i]!, PoolElements(length, l)),
                     },
-                    _ => new KvLayerState { Length = length, State = recurrent?[i] },
+                    _ => new KvLayerState { Start = Start, Length = end },
                 };
             }
             return states;

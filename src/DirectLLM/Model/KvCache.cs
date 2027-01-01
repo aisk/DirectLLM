@@ -480,15 +480,7 @@ internal sealed class KvCache : IDisposable
                 $"A cache of {state.Layers.Length} layers from {state.FirstLayer}, {state.Length} positions does not " +
                 $"fit one of {_layers.Length} layers from {FirstLayer}, {Capacity} positions");
         }
-        // Not Clear(): a GPU layer would record the zeroing of its state in the open list, before which no upload may
-        // run. Each layer's Load replaces its whole state; the others drop their rows, so Reserve counts from 0.
-        Length = 0;
-        _loaded = 0;
-        foreach (IKvLayer l in _layers.Where(l => l.Origin > 0))
-        {
-            l.Truncate(0);
-        }
-        Reserve(state.Length);
+        BeginLoad(state.Length);
         for (int i = 0; i < _layers.Length; i++)
         {
             _layers[i].Load(state.Layers[i]);
@@ -504,6 +496,22 @@ internal sealed class KvCache : IDisposable
             StagePositions(state.Length, media, 0);
         }
         Length = state.Length;
+    }
+
+    /// <summary>Forgets every position and makes room for <paramref name="positions"/>, which <see cref="LoadRows"/> and
+    /// <see cref="Adopt"/> bring. Until then a recurrent layer still holds its old state: when they do not get there, the
+    /// caller clears the cache.</summary>
+    public void BeginLoad(int positions)
+    {
+        // Not Clear(): a GPU layer would record the zeroing of its state in the open list, before which no upload may
+        // run, and the expert cache would grow into what Reserve takes again.
+        (Length, _loaded, Speculating) = (0, 0, false);
+        (_rope, _next, _keys) = (null, null, null);
+        foreach (IKvLayer l in _layers.Where(l => l.Origin > 0))
+        {
+            l.Truncate(0);
+        }
+        Reserve(positions);
     }
 
     private static T[]? Resized<T>(T[]? source, int count, int capacity)
@@ -560,8 +568,8 @@ internal sealed class KvCache : IDisposable
     /// <summary>The end of the rows <see cref="LoadRows"/> wrote that <see cref="Adopt"/> has not made positions yet.</summary>
     private int _loaded;
 
-    /// <summary>Writes a range <see cref="SaveRows"/> copied from a cache of the same layers into this empty one, which
-    /// <see cref="Reserve"/> has given room for it (the cache cannot grow between the first range and
+    /// <summary>Writes a range <see cref="SaveRows"/> copied from a cache of the same layers into this empty one, after the
+    /// ranges before it. <see cref="BeginLoad"/> has made room for it (the cache cannot grow between the first range and
     /// <see cref="Adopt"/>). The rows count once <see cref="Adopt"/> says how many there are; when a range fails, those
     /// before it are forgotten too. GPU layers upload: the caller submits the open list first.</summary>
     public void LoadRows(IReadOnlyList<KvLayerState> rows)
@@ -588,6 +596,11 @@ internal sealed class KvCache : IDisposable
             if (log.Length > Allocated)
             {
                 throw new ArgumentOutOfRangeException(nameof(log), $"{log.Length} positions, room for {Allocated}");
+            }
+            int rows = log.Length;
+            if (_layers.Any(l => !l.IsRecurrent && l.RestorableLength(rows) != rows))
+            {
+                throw new InvalidOperationException($"a sliding-window layer dropped rows that {log.Length} positions need");
             }
             for (int i = 0; i < _layers.Length; i++)
             {

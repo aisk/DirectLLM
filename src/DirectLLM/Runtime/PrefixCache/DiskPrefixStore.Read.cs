@@ -4,24 +4,27 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DirectLLM.Runtime.PrefixCache;
 
+/// <summary>Takes the rows of one extent, per layer of the conversation and of its draft head (null: not there), in the order
+/// of their positions. They are overwritten after the call.</summary>
+internal delegate void DiskRowSink(KvLayerState[] main, KvLayerState[]? draft);
+
 // DiskPrefixStore: the reads of a restore: extents and anchors, checked block by block.
 internal sealed partial class DiskPrefixStore
 {
     /// <summary>Reads the files of <paramref name="target"/> (docs/design-prefix-cache.md, "Restore from disk"): the
     /// anchor first on a hybrid model, then the extents in chain order, checking every header and block, until
-    /// <paramref name="deadlineSeconds"/>. A failure or the deadline shortens the restore: a KV-only model keeps every
-    /// whole block read; a hybrid one falls back to the highest of <paramref name="fallbacks"/> (lower anchors) whose
-    /// rows arrived, else nothing. A bad file is deleted.</summary>
+    /// <paramref name="deadlineSeconds"/> of reading. Each extent's checked rows go to <paramref name="load"/> before the next
+    /// one is read, so host memory holds at most two of them. A failure or the deadline shortens the restore: a KV-only model
+    /// keeps every whole block read; a hybrid one falls back to the highest of <paramref name="fallbacks"/> (lower anchors) whose
+    /// rows arrived, else nothing. A bad file is deleted. <paramref name="ct"/> ends the read with an exception.</summary>
     public DiskReadResult Read(DiskCandidate target, IReadOnlyList<DiskCandidate> fallbacks, KvRowLayout[] layouts,
-        KvRowLayout[]? draftLayouts, double deadlineSeconds)
+        KvRowLayout[]? draftLayouts, double deadlineSeconds, DiskRowSink load, CancellationToken ct = default)
     {
-        var sw = Stopwatch.StartNew();
+        var sw = new Stopwatch(); // stands still while rows load
+        sw.Start();
         bool recurrent = target.Anchor is not null;
-        var result = new DiskReadResult { Main = new DiskFormat.Assembly(layouts, target.Position) };
-        if (draftLayouts is { Length: > 0 })
-        {
-            result.Draft = new DiskFormat.Assembly(draftLayouts, target.Position);
-        }
+        var result = new DiskReadResult();
+        DiskFormat.Assembly? main = null, draft = null;
         using var buffer = new DiskFiles.Buffer();
         float[]?[]? states = null;
         if (recurrent)
@@ -29,7 +32,7 @@ internal sealed partial class DiskPrefixStore
             states = ReadAnchor(target.Anchor!, layouts, buffer, result);
         }
         bool stop = recurrent && states is null && fallbacks.Count == 0;
-        bool draftOk = result.Draft is not null;
+        bool draftOk = draftLayouts is { Length: > 0 };
         var used = new List<DiskNode>();
         var failed = new HashSet<DiskNode>();
 
@@ -53,6 +56,8 @@ internal sealed partial class DiskPrefixStore
                 {
                     break;
                 }
+                bool ended = false;
+                int arrived = reached;
                 try
                 {
                     using SafeFileHandle h = DiskFiles.OpenRead(Path.Combine(Folder, extent.RelativePath));
@@ -68,17 +73,18 @@ internal sealed partial class DiskPrefixStore
                     }
                     draftOk &= x.DraftLayers is not null && draftLayouts is not null && x.DraftLayers.SequenceEqual(draftLayouts);
                     long mainBytes = DiskFormat.BlockBytes(x.Layers, null);
-                    for (int i = 0; i < blocks; i++)
+                    int whole = Math.Max(0, from - x.First) / DiskFormat.BlockTokens;
+                    int first = x.First + whole * DiskFormat.BlockTokens, end = Math.Min(pieceEnd, to);
+                    main = new DiskFormat.Assembly(layouts, first, end, main);
+                    draft = draftOk ? new DiskFormat.Assembly(draftLayouts!, first, end, draft) : null;
+                    for (int i = whole; i < blocks; i++)
                     {
+                        ct.ThrowIfCancellationRequested();
                         int start = x.First + i * DiskFormat.BlockTokens;
                         int rows = Math.Min(x.TokensOf(i), to - start);
                         if (rows <= 0)
                         {
                             break;
-                        }
-                        if (start + rows <= from)
-                        {
-                            continue;
                         }
                         Span<byte> block = buffer.Get(x.PaddedBlockBytes);
                         DiskFiles.ReadExactly(h, block, x.OffsetOf(i));
@@ -87,13 +93,13 @@ internal sealed partial class DiskPrefixStore
                         {
                             throw new InvalidDataException($"block {i} checksum");
                         }
-                        DiskFormat.UnpackBlock(block[..(int)mainBytes], x.Layers, result.Main, start, rows);
+                        DiskFormat.UnpackBlock(block[..(int)mainBytes], x.Layers, main, start, rows);
                         if (draftOk)
                         {
-                            DiskFormat.UnpackBlock(block[(int)mainBytes..(int)x.BlockBytes], x.DraftLayers!, result.Draft!, start, rows);
+                            DiskFormat.UnpackBlock(block[(int)mainBytes..(int)x.BlockBytes], x.DraftLayers!, draft!, start, rows);
                         }
-                        reached = start + rows;
-                        if (sw.Elapsed.TotalSeconds > deadlineSeconds && reached < to)
+                        arrived = start + rows;
+                        if (sw.Elapsed.TotalSeconds > deadlineSeconds && arrived < to)
                         {
                             result.Deadline = true;
                             stop = true;
@@ -106,6 +112,18 @@ internal sealed partial class DiskPrefixStore
                 {
                     failed.Add(extent);
                     Invalid(extent, e is FileNotFoundException or DirectoryNotFoundException ? "missing" : e.Message, result);
+                    ended = true;
+                }
+                if (arrived > reached)
+                {
+                    sw.Stop();
+                    load(main!.States(arrived), draft?.States(arrived));
+                    LoadedForTest?.Invoke(arrived);
+                    sw.Start();
+                    reached = arrived;
+                }
+                if (ended)
+                {
                     break;
                 }
             }
@@ -147,6 +165,7 @@ internal sealed partial class DiskPrefixStore
                 }
             }
         }
+        result.Rows = reached;
         result.HasDraft = draftOk && result.Position > 0;
         result.Seconds = sw.Elapsed.TotalSeconds;
         if (result.Position > 0)
@@ -179,6 +198,9 @@ internal sealed partial class DiskPrefixStore
         }
         return result;
     }
+
+    /// <summary>Called with the end of every range of rows that was loaded (tests).</summary>
+    internal Action<int>? LoadedForTest { get; set; }
 
     private float[]?[]? ReadAnchor(DiskNode anchor, KvRowLayout[] layouts, DiskFiles.Buffer buffer, DiskReadResult result)
     {

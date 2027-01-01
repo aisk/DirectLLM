@@ -3,10 +3,10 @@ namespace DirectLLM.Runtime.PrefixCache;
 /// <summary>What a restore read from disk.</summary>
 internal sealed class DiskReadResult
 {
-    public required DiskFormat.Assembly Main { get; init; }
+    /// <summary>The end of the rows that were read, from 0 on without a gap.</summary>
+    public int Rows { get; set; }
 
-    public DiskFormat.Assembly? Draft { get; set; }
-
+    /// <summary>Whether the draft head's rows came with all of them.</summary>
     public bool HasDraft { get; set; }
 
     /// <summary>The position the rows and states restore to (0: nothing).</summary>
@@ -19,6 +19,7 @@ internal sealed class DiskReadResult
 
     public long Bytes { get; set; }
 
+    /// <summary>Reading, without the time the rows took to load.</summary>
     public double Seconds { get; set; }
 
     public bool Deadline { get; set; }

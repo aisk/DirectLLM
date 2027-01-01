@@ -111,18 +111,52 @@ public sealed class PrefixDiskTests : IDisposable
         return p => s.Chain.At(b, prompt, null, p);
     }
 
-    private static DiskReadResult ReadBest(DiskPrefixStore s, int[] prompt, KvRowLayout[] layouts, double deadline = 100)
+    private DiskReadResult ReadBest(DiskPrefixStore s, int[] prompt, KvRowLayout[] layouts, double deadline = 100,
+        CancellationToken ct = default)
     {
         bool recurrent = layouts.Any(l => l.Kind == KvLayerKind.Recurrent);
         DiskPlan plan = s.Plan(HashOf(s, prompt), prompt.Length - 1, recurrent);
         Assert.False(plan.Empty);
         DiskCandidate c = plan.Candidates[^1];
-        return s.Read(c, plan.Candidates.Where(x => x.Position < c.Position).ToList(), layouts, null, deadline);
+        _rows = new DiskFormat.Assembly(layouts, 0, c.Position);
+        _loaded.Clear();
+        return s.Read(c, plan.Candidates.Where(x => x.Position < c.Position).ToList(), layouts, null, deadline, Keep(layouts), ct);
     }
 
-    private static void AssertRows(KvCacheState expected, DiskReadResult r, KvRowLayout[] layouts)
+    /// <summary>The ranges of rows the last <see cref="ReadBest"/> loaded, and the rows, as a cache would hold them.</summary>
+    private readonly List<(int Start, int End)> _loaded = [];
+    private DiskFormat.Assembly? _rows;
+
+    private static void Ignore(KvLayerState[] main, KvLayerState[]? draft)
     {
-        KvLayerState[] got = r.Main.States(r.Position, r.States);
+    }
+
+    /// <summary>Copies each range before the next one overwrites it.</summary>
+    private DiskRowSink Keep(KvRowLayout[] layouts) => (main, _) =>
+    {
+        _loaded.Add((main[0].Start, main[0].Length));
+        for (int i = 0; i < layouts.Length; i++)
+        {
+            KvRowLayout l = layouts[i];
+            if (l.Kind == KvLayerKind.Recurrent)
+            {
+                continue;
+            }
+            int start = main[i].Start, n = main[i].Length - start;
+            Assert.Equal((n * l.KRowBytes, n * l.VRowBytes), (main[i].K!.Length, main[i].V!.Length));
+            main[i].K!.CopyTo(_rows!.K[i]!, start * l.KRowBytes);
+            main[i].V!.CopyTo(_rows.V[i]!, start * l.VRowBytes);
+            if (l.Kind == KvLayerKind.Qsa)
+            {
+                main[i].IndexRaw!.CopyTo(_rows.Raw[i]!, start * l.IndexRowElements);
+                main[i].IndexPooled!.CopyTo(_rows.Pooled[i]!, start / l.PoolRatio * l.IndexRowElements);
+            }
+        }
+    };
+
+    private void AssertRows(KvCacheState expected, DiskReadResult r, KvRowLayout[] layouts)
+    {
+        KvLayerState[] got = _rows!.States(r.Position);
         for (int i = 0; i < layouts.Length; i++)
         {
             KvRowLayout l = layouts[i];
@@ -224,6 +258,9 @@ public sealed class PrefixDiskTests : IDisposable
         Flip(Path.Combine(s.Folder, longer.RelativePath), longer.Bytes - longer.BlockBytes + 10); // its last block
         DiskReadResult r = ReadBest(s, [.. abcde[..2600], 1, 2], Layouts);
         Assert.Equal(1100, r.Position);
+        Assert.Equal([(0, 1024), (1024, 2560)], _loaded); // the blocks before the bad one too
+        Assert.Equal(2560, r.Rows);
+        AssertRows(State(abcde, Layouts), r, Layouts);
         Assert.Equal(States(1100, Layouts)[2], r.States![2]);
         Assert.Contains("checksum", r.Problem);
         Assert.False(File.Exists(Path.Combine(s.Folder, longer.RelativePath)));
@@ -506,7 +543,7 @@ public sealed class PrefixDiskTests : IDisposable
         using DiskPrefixStore wrong = Open(id: Id with { NumericsEpoch = Id.NumericsEpoch + 1 });
         // The index lists it (its header is valid), the read checks the identity and deletes it.
         DiskPlan plan = wrong.Plan(HashOf(wrong, [.. Tokens(9, 600), 1]), 600, false);
-        DiskReadResult r = wrong.Read(plan.Candidates[^1], [], KvOnly, null, 100);
+        DiskReadResult r = wrong.Read(plan.Candidates[^1], [], KvOnly, null, 100, Ignore);
         Assert.Equal(0, r.Position);
         Assert.False(File.Exists(copied));
     }
@@ -518,7 +555,75 @@ public sealed class PrefixDiskTests : IDisposable
         s.Write(Job(s, Tokens(10, 600), 600, KvOnly));
         KvRowLayout[] wider = [new(KvLayerKind.Kv, 16, 16, 0, 0, 0), Layouts[1]];
         DiskPlan plan = s.Plan(HashOf(s, [.. Tokens(10, 600), 1]), 600, false);
-        Assert.Equal(0, s.Read(plan.Candidates[^1], [], wider, null, 100).Position);
+        Assert.Equal(0, s.Read(plan.Candidates[^1], [], wider, null, 100, Ignore).Position);
+    }
+
+    /// <summary>A prefix of three extents arrives as three ranges, in two sizes of arrays; the sink's own failure and a cancel
+    /// end the read and harm no file.</summary>
+    [Fact]
+    public void ARestoreTakesOneExtentAtATime()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(12, 9000);
+        s.Write(Job(s, tokens, 9000, Layouts, 9000));
+        DiskReadResult r = ReadBest(s, [.. tokens, 1], Layouts);
+        Assert.Equal([(0, 4096), (4096, 8192), (8192, 9000)], _loaded);
+        Assert.Equal((9000, 9000), (r.Position, r.Rows));
+        AssertRows(State(tokens, Layouts), r, Layouts);
+        int files = s.Nodes.Count;
+
+        DiskCandidate all = s.Plan(HashOf(s, [.. tokens, 1]), 9000, true).Candidates[^1];
+        var arrays = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        s.Read(all, [], Layouts, null, 100, (main, _) => arrays.Add(main[0].K!));
+        Assert.Equal(2, arrays.Count);
+        Assert.Throws<IOException>(() => s.Read(all, [], Layouts, null, 100, (_, _) => throw new IOException("the device")));
+        using var cts = new CancellationTokenSource();
+        s.LoadedForTest = _ => cts.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() => ReadBest(s, [.. tokens, 1], Layouts, ct: cts.Token));
+        Assert.Equal([(0, 4096)], _loaded);
+        Assert.Equal(files, s.Nodes.Count);
+    }
+
+    /// <summary>What a restore would refuse is not written.</summary>
+    [Fact]
+    public void AWriteARestoreWouldRefuseIsNotMade()
+    {
+        using DiskPrefixStore s = Open();
+        s.Options = Options with { MinDiskRestoreSeconds = 7 };
+        Assert.Contains("it would not be restored", s.WriteNow(Job(s, Tokens(5, 600), 600, KvOnly, DiskTriggers.Replaced), Patient).Refusal);
+        Assert.Empty(s.Nodes);
+        Assert.Equal(0, s.Ledger.WrittenOn(DateOnly.FromDateTime(DateTime.UtcNow)));
+        Assert.Null(s.WriteNow(Job(s, Tokens(5, 800), 800, KvOnly, DiskTriggers.Replaced), Patient).Refusal);
+    }
+
+    /// <summary>The states at the end are asked for once every row is there, and not for a write that is refused.</summary>
+    [Fact]
+    public void TheTailStatesComeLast()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(5, 5000);
+        int asked = 0;
+        DiskWriteJob rows = Job(s, tokens, 5000, Layouts, DiskTriggers.Replaced, 1024);
+        var job = new DiskWriteJob
+        {
+            Rows = rows.Rows, Layouts = Layouts, Length = 5000, Root = rows.Root, Boundaries = rows.Boundaries, EndHash = rows.EndHash,
+            Anchors = rows.Anchors, Trigger = rows.Trigger, PrefillTokensPerSecond = rows.PrefillTokensPerSecond,
+            TailStates = () =>
+            {
+                asked++;
+                Assert.Equal(5000, s.Nodes.Max(n => n.End));
+                return States(5000, Layouts);
+            },
+        };
+        s.Options = Options with { MaxWriteBytesPerDay = 1000, HardWriteCap = true };
+        Assert.NotNull(s.WriteNow(job, Patient).Refusal);
+        Assert.Equal(0, asked);
+        s.Options = Options;
+        Assert.Equal((5000, null), s.WriteNow(job, Patient) is var w ? (w.Position, w.Refusal) : default);
+        Assert.Equal(0, s.WriteNow(job, Patient).Bytes);
+        Assert.Equal(1, asked);
+        Assert.Equal(5000, ReadBest(s, [.. tokens, 1], Layouts).Position);
+        AssertRows(State(tokens, Layouts), new DiskReadResult { Position = 5000 }, Layouts);
     }
 
     [Fact]

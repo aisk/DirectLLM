@@ -216,6 +216,15 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         _count = 0;
     }
 
+    /// <summary>The session's cache was replaced by the positions of <paramref name="log"/>, whose MTP rows are loaded
+    /// (<see cref="KvCache.LoadRows"/>); no trunk feature is known.</summary>
+    public void Adopt(ReadOnlySpan<int> log)
+    {
+        _kv.Adopt(log, null);
+        _first = log.Length;
+        _count = 0;
+    }
+
     private float[]? _aside;
 
     /// <summary>Another speculator of the same head runs next: takes this one's feature rows out of the head's store

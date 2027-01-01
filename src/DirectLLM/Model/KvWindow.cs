@@ -111,6 +111,11 @@ internal sealed class KvWindow
         return next - next % Step;
     }
 
+    /// <summary>The Origin for loading the rows up to <paramref name="end"/> after those before them
+    /// (<see cref="IKvLayer.LoadRows"/>): the current one while they fit, else one that leaves the gap free and keeps the
+    /// window of the token at <paramref name="end"/>.</summary>
+    public int NextForRows(int end) => Window == 0 || end > _capacity ? Origin : LoadOrigin(Origin, end);
+
     /// <summary>The caller's storage now starts at <paramref name="origin"/>.</summary>
     public void MoveTo(int origin) => Origin = origin;
 

@@ -241,10 +241,22 @@ internal sealed partial class DiskPrefixStore
         KvRowLayout[]? draftLayouts = job.DraftLayouts is { Length: > 0 } d ? d : null;
         long blockBytes = DiskFormat.Pad(DiskFormat.BlockBytes(job.Layouts, draftLayouts));
         int blocks = (job.Length + DiskFormat.BlockTokens - 1) / DiskFormat.BlockTokens;
-        long estimate = blocks * blockBytes + job.Anchors.Sum(a => a.States.Sum(s => 4L * (s?.Length ?? 0)));
+        long tailBytes = job.TailStates is null ? 0 : DiskFormat.StateBytes(job.Layouts);
+        long estimate = blocks * blockBytes + job.Anchors.Sum(a => a.States.Sum(s => 4L * (s?.Length ?? 0))) + tailBytes;
+        int perExtent = DiskFormat.ExtentBlocks(blockBytes);
         if (!Admits(job.Length, estimate, job.PrefillTokensPerSecond, ReadBytesPerSecond ?? 1e9, Options, out string? refusal))
         {
             return new DiskWriteResult(0, 0, refusal);
+        }
+        // A drive's rates are not measured before it is used; 0.2 GB/s is a slow SATA SSD.
+        const double Slow = 0.2e9;
+        var rates = new PrefixRates(job.PrefillTokensPerSecond, PrefixRates.Default.UploadBytesPerSecond,
+            ReadBytesPerSecond ?? (limits is null ? 1e9 : Slow), LatencySeconds);
+        long read = blocks * blockBytes + DiskFormat.StateBytes(job.Layouts); // with the anchor at its end only
+        if (!DiskRestorePolicy.Accepts(job.Length, read, (blocks + perExtent - 1) / perExtent + 1, rates, Options,
+            out double cost, out double saved))
+        {
+            return new DiskWriteResult(0, 0, $"it would not be restored: {DiskRestorePolicy.Estimate(cost, saved)}");
         }
         // Where this chain's whole blocks already on disk end; the tail block is rewritten as part of the new extents.
         (int covered, HashSet<DiskNode> extended) = Covered(job);
@@ -256,23 +268,23 @@ internal sealed partial class DiskPrefixStore
             lock (_sync)
             {
                 // The new anchors stand on it.
-                if (_byBlock.TryGetValue(job.EndHash, out DiskNode? tail))
+                if (_byBlock.TryGetValue(job.EndHash, out DiskNode? last))
                 {
-                    extended.Add(tail);
+                    extended.Add(last);
                 }
             }
         }
-        if ((covered >= alignedEnd && tailOnDisk) && anchors.Count == 0)
+        bool tail = job.TailStates is not null && !Has(DiskNodeKind.Anchor, job.EndHash);
+        if (covered >= alignedEnd && tailOnDisk && anchors.Count == 0 && !tail)
         {
             return new DiskWriteResult(0, job.Length, null);
         }
-        int perExtent = (int)Math.Clamp(DiskFormat.MaxExtentBytes / Math.Max(1, blockBytes), 1, DiskFormat.MaxExtentBlocks);
         int newBlocks = tailOnDisk ? 0 : blocks - covered / DiskFormat.BlockTokens;
         long need = newBlocks * blockBytes + (newBlocks + perExtent - 1) / perExtent * (long)DiskFormat.Page +
-                    anchors.Sum(a => DiskFormat.Pad(a.States.Sum(s => 4L * (s?.Length ?? 0))) + DiskFormat.Page);
+                    anchors.Sum(a => DiskFormat.Pad(a.States.Sum(s => 4L * (s?.Length ?? 0))) + DiskFormat.Page) +
+                    (tail ? DiskFormat.Pad(tailBytes) + DiskFormat.Page : 0);
         double deadline = double.PositiveInfinity;
-        // A drive's write rate is not measured before it writes; 0.2 GB/s is a slow SATA SSD.
-        double rate = double.IsNaN(_writeRate) ? ReadBytesPerSecond ?? 0.2e9 : _writeRate;
+        double rate = double.IsNaN(_writeRate) ? ReadBytesPerSecond ?? Slow : _writeRate;
         if (limits is not null)
         {
             double seconds = PrefixScore.Transfer(need, rate), prefill = PrefixScore.Prefill(job.Length, job.PrefillTokensPerSecond);
@@ -317,6 +329,12 @@ internal sealed partial class DiskPrefixStore
                         () => Time.GetElapsedTime(start).TotalSeconds >= deadline, ref spent);
                     reached = end;
                 }
+                else if (tail)
+                {
+                    written += WriteAnchor(job, job.Length, job.EndHash, job.TailStates!(),
+                        (job.Length - previousPosition) / Math.Max(1, job.PrefillTokensPerSecond), ref spent);
+                    tail = false;
+                }
                 else
                 {
                     break;
@@ -331,6 +349,10 @@ internal sealed partial class DiskPrefixStore
         finally
         {
             Ledger.Settle(spent - need, day);
+        }
+        if (reached >= job.Length && todo.Count == 0 && !tail)
+        {
+            stopped = null; // with the last file
         }
         double elapsed = Time.GetElapsedTime(start).TotalSeconds;
         if (limits is not null && spent >= 16L << 20 && elapsed > 0)

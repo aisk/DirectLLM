@@ -47,17 +47,22 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
     public void MakeRoom(int pos0, int n)
     {
         int next = _window.Next(pos0, n);
-        if (next == Origin)
+        if (next != Origin)
         {
-            return;
+            MoveRows(next, pos0);
         }
+    }
+
+    /// <summary>Makes <paramref name="next"/> the Origin; its rows up to <paramref name="end"/> move along.</summary>
+    private void MoveRows(int next, int end)
+    {
         Move((byte*)K, KRowBytes);
         Move((byte*)V, VRowBytes);
         _window.MoveTo(next);
 
         void Move(byte* rows, long rowBytes)
         {
-            long bytes = (pos0 - next) * rowBytes;
+            long bytes = (end - next) * rowBytes;
             Buffer.MemoryCopy(rows + (next - Origin) * rowBytes, rows, bytes, bytes); // overlapping ranges are fine
         }
     }
@@ -83,9 +88,20 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
     public void LoadRows(KvLayerState rows)
     {
         (byte[] k, byte[] v) = rows.Rows(KRowBytes, VRowBytes);
-        int slot = _window.SlotOfRange(rows.Start, rows.Length, Rows);
-        k.CopyTo(StoredRows(_k, slot, KRowBytes, k.Length));
-        v.CopyTo(StoredRows(_v, slot, VRowBytes, v.Length));
+        int next = _window.NextForRows(rows.Length), skip = Math.Max(0, next - rows.Start);
+        if (next != Origin)
+        {
+            if (skip == 0)
+            {
+                MoveRows(next, rows.Start);
+            }
+            _window.MoveTo(next);
+        }
+        int slot = _window.SlotOfRange(rows.Start + skip, rows.Length, Rows);
+        ReadOnlySpan<byte> kept = k.AsSpan(skip * KRowBytes);
+        kept.CopyTo(StoredRows(_k, slot, KRowBytes, kept.Length));
+        kept = v.AsSpan(skip * VRowBytes);
+        kept.CopyTo(StoredRows(_v, slot, VRowBytes, kept.Length));
     }
 
     private static Span<byte> StoredRows(NativeBuffer rows, int slot, int rowBytes, int bytes) =>

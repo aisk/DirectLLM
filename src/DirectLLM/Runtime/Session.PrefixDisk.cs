@@ -58,81 +58,94 @@ public sealed partial class Session
         return c;
     }
 
-    /// <summary>Reads <paramref name="c"/> from disk and makes the live cache hold it: reads everything, assembles
-    /// a snapshot and resumes it. The live state is untouched until the read succeeded; a shorter read restores what
-    /// arrived whole.</summary>
+    /// <summary>Reads <paramref name="c"/> from disk into the live cache, one extent's rows at a time. The live state (saved
+    /// or given up by now) is untouched until the first of them were checked. A read that ends early leaves the rows that
+    /// arrived, on a hybrid model up to the last anchor below their end, in RAM or on disk; the rest of the prompt is
+    /// prefilled. When <paramref name="ct"/> ends it the cache is empty or untouched.</summary>
     private PrefixEvent RestoreFromDisk(PrefixStore store, DiskCandidate c, ReadOnlySpan<int> prompt, PromptMedia? media,
-        int keepLive, PrefixEvent ev)
+        PrefixEvent ev, CancellationToken ct)
     {
         DiskPrefixStore disk = _engine.DiskStore!;
         var sw = Stopwatch.StartNew();
         double deadline = disk.Options.DiskCostShare * _diskPrefill;
-        if (RestoreRefusal(store, c.Bytes) is { } refusal)
+        if (WindowRefusal() is { } refusal)
         {
             _engine.Log($"prefix-cache: not restored from disk ({refusal}); reading the prompt again");
             return ev;
         }
         List<DiskCandidate> fallbacks = c.Anchor is null ? [] : _diskPlan!.Candidates.Where(x => x.Position < c.Position).ToList();
+        // Anchors in RAM on this prompt's prefix: the rows from disk below them are as good as those they were taken on.
+        List<PrefixAnchor> inRam = c.Anchor is null ? []
+            : store.Anchors.Where(a => a.IsAlive && a.Position <= c.Position && a.Hash == _prompt!.HashAt(a.Position)).ToList();
+        bool opened = false, failed = true;
         DiskReadResult r;
+        int p;
         try
         {
-            r = disk.Read(c, fallbacks, _kv.Layouts, _spec?.Kv.Layouts, deadline);
-        }
-        catch (OutOfMemoryException e)
-        {
-            _engine.Log($"prefix-cache: not restored from disk ({e.Message}); reading the prompt again");
-            return ev;
-        }
-        _diskRead = r;
-        if (r.Deadline)
-        {
-            _engine.Log($"prefix-cache: disk read stopped at its deadline after {r.Position} of {c.Position} tokens");
-        }
-        if (r.Position < keepLive + store.Options.MinRestoreGain)
-        {
-            if (r.Problem is not null || r.Position < c.Position)
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _engine.DisposeToken);
+            r = disk.Read(c, fallbacks, _kv.Layouts, _spec?.Kv.Layouts, deadline, (main, draft) =>
             {
-                _engine.Log($"prefix-cache: not restored from disk ({r.Problem ?? "deadline"}); reading the prompt again");
+                if (!opened)
+                {
+                    opened = true;
+                    OpenLive(c.Position, draft is not null);
+                }
+                _kv.LoadRows(main);
+                if (draft is not null)
+                {
+                    _spec!.Kv.LoadRows(draft);
+                }
+            }, linked.Token);
+            _diskRead = r;
+            p = r.Position;
+            PrefixAnchor? anchor = inRam.Where(a => a.Position <= r.Rows && a.Position > r.Position).MaxBy(a => a.Position);
+            if (anchor is not null)
+            {
+                p = anchor.Position;
+                store.UseAnchor(anchor);
             }
-            return ev;
-        }
-        int p = r.Position;
-        int[] log = prompt[..p].ToArray();
-        var main = new KvCacheState
-        {
-            Length = p,
-            Capacity = p,
-            FirstLayer = _kv.FirstLayer,
-            Log = log,
-            Layers = r.Main.States(p, r.States),
-        };
-        KvCacheState? draft = r.HasDraft && _spec is not null
-            ? new KvCacheState { Length = p, Capacity = p, FirstLayer = _spec.Kv.FirstLayer, Log = log, Layers = r.Draft!.States(p, null) }
-            : null;
-        var anchors = new List<PrefixAnchor>();
-        if (r.States is not null && r.Anchor is not null)
-        {
-            PrefixAnchor a = store.AddAnchor(new PrefixAnchor(p, r.Anchor.Name, r.States, AnchorKind.Tail)
+            else if (r.States is not null && r.Anchor is not null)
             {
-                Created = store.Time.GetUtcNow(),
-                OnDisk = true,
-            });
-            anchors.Add(a);
+                anchor = store.AddAnchor(new PrefixAnchor(p, r.Anchor.Name, r.States, AnchorKind.Tail)
+                {
+                    Created = store.Time.GetUtcNow(),
+                    OnDisk = true,
+                });
+            }
+            if (r.Deadline || r.Problem is not null)
+            {
+                string why = r.Problem is null ? "the read stopped at its deadline" : $"the read failed ({r.Problem})";
+                _engine.Log($"prefix-cache: {why}: {(opened ? p : 0)} of {c.Position} tokens restored, the rest is read again");
+            }
+            if (!opened || p == 0)
+            {
+                return ev;
+            }
+            int[] log = prompt[..p].ToArray();
+            _kv.Adopt(log, anchor?.States, media);
+            if (r.HasDraft && _spec is not null)
+            {
+                _spec.Adopt(log);
+            }
+            else
+            {
+                _spec?.Restore(null, p);
+            }
+            _livePromptLength = p;
+            SetLiveAnchors(anchor is null ? [] : [anchor]);
+            failed = false;
         }
-        var snapshot = new SessionSnapshot(main, draft, p, anchors, _kv.Layouts);
-        _restoreMedia = media;
-        try
+        catch (Exception e) when (e is not (Gpu.DeviceRemovedException or OperationCanceledException))
         {
-            Resume(snapshot);
-        }
-        catch (Exception e) when (e is not Gpu.DeviceRemovedException)
-        {
-            _engine.LogWarning($"prefix-cache: restoring {p} tokens from disk failed ({e.Message}); reading the prompt again");
+            _engine.LogWarning($"prefix-cache: restoring {c.Position} tokens from disk failed ({e.Message}); reading the prompt again");
             return ev;
         }
         finally
         {
-            _restoreMedia = null;
+            if (opened && failed)
+            {
+                ClearLive();
+            }
         }
         KeepStoreBudget(store); // the anchor joined it
         _restoreSeconds = sw.Elapsed.TotalSeconds;
@@ -143,25 +156,38 @@ public sealed partial class Session
         return ev with { Source = PrefixSource.Disk, RestoredBytes = r.Bytes, DiskReadSeconds = r.Seconds };
     }
 
-    /// <summary>RAM and commit that stay free while a restore assembles a prefix in host memory.</summary>
-    private const ulong RestoreReserve = 1UL << 30;
-
-    /// <summary>Test hook: the RAM available to a restore.</summary>
-    internal ulong? RamForTest { get; set; }
-
-    /// <summary>Why a prefix of <paramref name="bytes"/> cannot be assembled in host memory before its upload, or null. One
-    /// the RAM tier could hold always can.</summary>
-    private string? RestoreRefusal(PrefixStore store, long bytes)
+    /// <summary>Empties the current caches for a prefix of <paramref name="positions"/> positions that arrives in ranges of
+    /// rows.</summary>
+    private void OpenLive(int positions, bool draft)
     {
-        SystemMemory.Info ram = SystemMemory.Query();
-        if (bytes <= store.BudgetBytes || (ram.Total == 0 && RamForTest is null))
+        _lastLogits = null;
+        _livePromptLength = 0;
+        _displaced = _returned = false;
+        _engine.Model.FlushDevices();
+        _kv.BeginLoad(positions);
+        if (draft)
+        {
+            _spec!.Kv.BeginLoad(positions);
+        }
+        _engine.Model.FlushDevices();
+    }
+
+    /// <summary>Why this PC has no RAM for the rows on their way to or from the disk (<see cref="DiskFormat.WindowBytes"/>),
+    /// whatever the length of the conversation; null: it has. Asked before a spill as before a restore.</summary>
+    private string? WindowRefusal()
+    {
+        long need = DiskFormat.WindowBytes(_kv.Layouts, _spec?.Kv.Layouts);
+        if (RamForTest is null && SystemMemory.Query() is not { Total: > 0 })
         {
             return null;
         }
-        ulong available = RamForTest ?? Math.Min(ram.CommitAvailable, ram.Available + ram.SharedWorkingSet);
-        return available >= (ulong)bytes + RestoreReserve ? null
-            : $"it takes {Gib(bytes)} of RAM for the upload, {Gib((long)available)} is available and {Gib((long)RestoreReserve)} stays free";
+        SystemMemory.Info ram = SystemMemory.Query();
+        long available = RamForTest ?? (long)Math.Min(ram.CommitAvailable, ram.Available + ram.SharedWorkingSet);
+        return available >= need ? null : $"it takes {DiskPrefixStore.MiB(need)} of RAM, {DiskPrefixStore.MiB(available)} is available";
     }
+
+    /// <summary>Test hook: the RAM available to <see cref="WindowRefusal"/>.</summary>
+    internal long? RamForTest { get; set; }
 
     /// <summary>The disk line of <see cref="LogRestore"/>.</summary>
     private string DiskRestoreLine(int kept)
@@ -306,8 +332,9 @@ public sealed partial class Session
         return refusal;
     }
 
-    /// <summary>The current state up to its restore point (the rule of <see cref="JobFor"/>), written from the cache, which
-    /// is cut to that point on a hybrid model.</summary>
+    /// <summary>The current state up to its restore point (the rule of <see cref="JobFor"/>), written from the cache. On a
+    /// hybrid model the cache is cut to that point for the states there, once all rows are written: a refusal leaves it
+    /// whole.</summary>
     private string? WriteConversation(DiskPrefixStore disk, DiskTriggers trigger, DiskWriteLimits limits, out long bytes)
     {
         bytes = 0;
@@ -345,10 +372,6 @@ public sealed partial class Session
         }
         try
         {
-            if (_kv.IsRecurrent)
-            {
-                Truncate(length); // its states there become an anchor
-            }
             _spec?.CatchUpPending();
             DiskWriteResult r = WriteLive(disk, length, trigger, limits);
             bytes = r.Bytes;
@@ -367,9 +390,13 @@ public sealed partial class Session
 
     /// <summary>Writes the prefix [0, <paramref name="length"/>) of the live cache on this thread, one extent's rows at a
     /// time: host memory holds at most two of those ranges (256 MiB each at most) and, on a hybrid model without an anchor
-    /// at <paramref name="length"/>, one copy of the states there, which the cache must hold.</summary>
+    /// at <paramref name="length"/>, which the cache must be able to return to, one copy of the states there.</summary>
     private DiskWriteResult WriteLive(DiskPrefixStore disk, int length, DiskTriggers trigger, DiskWriteLimits limits)
     {
+        if (WindowRefusal() is { } refusal)
+        {
+            return new DiskWriteResult(0, 0, refusal);
+        }
         _engine.Model.FlushDevices();
         int[] tokens = _kv.History(length).ToArray();
         Func<int, ulong>? key = _kv.HasMedia ? _kv.MediaKey : null;
@@ -377,14 +404,7 @@ public sealed partial class Session
         UInt128 end = disk.Chain.At(boundaries, tokens, key, length);
         List<(int Position, UInt128 Hash, float[]?[] States)> anchors =
             _anchors.Where(a => a.IsAlive && a.Position <= length).Select(a => (a.Position, a.Hash, a.States!)).ToList();
-        if (_kv.IsRecurrent && anchors.All(a => a.Position != length))
-        {
-            if (_kv.Length != length)
-            {
-                throw new InvalidOperationException($"no recurrent states at {length}, the cache holds {_kv.Length} tokens");
-            }
-            anchors.Add((length, end, _kv.SaveRecurrent()));
-        }
+        bool tail = _kv.IsRecurrent && anchors.All(a => a.Position != length);
         KvCache? draftKv = _spec is { } s && s.Kv.Length >= length ? s.Kv : null;
         KvLayerState[]? main = null, draft = null;
         int size = 0;
@@ -407,10 +427,22 @@ public sealed partial class Session
             Boundaries = boundaries,
             EndHash = end,
             Anchors = anchors,
+            TailStates = tail ? StatesAt : null,
             Trigger = trigger,
             PrefillTokensPerSecond = _engine.PrefixRates.PrefillTokensPerSecond,
             HasMedia = key is not null,
         }, limits);
+
+        float[]?[] StatesAt()
+        {
+            Truncate(length);
+            if (_kv.Length != length)
+            {
+                throw new InvalidOperationException($"no recurrent states at {length}, the cache returned to {_kv.Length}");
+            }
+            _engine.Model.FlushDevices();
+            return _kv.SaveRecurrent();
+        }
     }
 
     /// <summary>T5: the live conversation as a job (a readback), or null (empty, <c>cache_prompt: false</c>, too short). One

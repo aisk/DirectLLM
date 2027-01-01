@@ -134,6 +134,11 @@ internal sealed class DiskWriteJob
     /// <summary>Anchors at positions up to <see cref="Length"/>: position, chain hash, states per layer.</summary>
     public IReadOnlyList<(int Position, UInt128 Hash, float[]?[] States)> Anchors { get; init; } = [];
 
+    /// <summary>The recurrent states at <see cref="Length"/> when <see cref="Anchors"/> has none there (null: no such anchor
+    /// is wanted). Called once, after every row is written: a live cache has to be cut to <see cref="Length"/> for them, which
+    /// a write that is refused or stopped must not cost it.</summary>
+    public Func<float[]?[]>? TailStates { get; init; }
+
     public required DiskTriggers Trigger { get; init; }
 
     /// <summary>Not written before this time (T3).</summary>
@@ -187,18 +192,15 @@ internal static class DiskRestorePolicy
         double bestGain = double.NegativeInfinity;
         cost = prefill = 0;
         refusal = null;
-        double rate = Math.Min(rates.DiskBytesPerSecond ?? 1e9, rates.UploadBytesPerSecond);
         foreach (DiskCandidate c in plan.Candidates)
         {
             if (c.Position < keepLive + minTokens)
             {
                 continue;
             }
-            double p = PrefixScore.Prefill(c.Position - keepLive, rates.PrefillTokensPerSecond);
-            double k = PrefixScore.Transfer(c.Bytes, rate) + c.Files * rates.DiskLatencySeconds;
-            double gain = p - k;
-            if (gain >= o.MinDiskRestoreSeconds && k <= o.DiskCostShare * p)
+            if (Accepts(c.Position - keepLive, c.Bytes, c.Files, rates, o, out double k, out double p))
             {
+                double gain = p - k;
                 if (gain > bestGain)
                 {
                     (best, bestGain, cost, prefill) = (c, gain, k, p);
@@ -207,7 +209,7 @@ internal static class DiskRestorePolicy
             else if (best is null)
             {
                 (cost, prefill) = (k, p);
-                refusal = $"estimated {k:F1} s against a {p:F1} s prefill";
+                refusal = Estimate(k, p);
             }
         }
         if (best is not null)
@@ -216,4 +218,18 @@ internal static class DiskRestorePolicy
         }
         return best;
     }
+
+    /// <summary>Whether reading <paramref name="bytes"/> in <paramref name="files"/> files is worth it for
+    /// <paramref name="tokens"/> tokens that are prefilled otherwise. A write asks the same of its whole prefix, so nothing is
+    /// written that a restore would refuse.</summary>
+    public static bool Accepts(int tokens, long bytes, int files, PrefixRates rates, DiskTierOptions o, out double cost,
+        out double prefill)
+    {
+        prefill = PrefixScore.Prefill(tokens, rates.PrefillTokensPerSecond);
+        cost = PrefixScore.Transfer(bytes, Math.Min(rates.DiskBytesPerSecond ?? 1e9, rates.UploadBytesPerSecond)) +
+               files * rates.DiskLatencySeconds;
+        return prefill - cost >= o.MinDiskRestoreSeconds && cost <= o.DiskCostShare * prefill;
+    }
+
+    public static string Estimate(double cost, double prefill) => $"estimated {cost:F1} s against a {prefill:F1} s prefill";
 }

@@ -196,7 +196,7 @@ public sealed partial class Session
         }
         else if (d.RestoreEntryId == DiskEntryId)
         {
-            ev = RestoreFromDisk(store, l.Disk!.Value, prompt, media, liveKeep, ev);
+            ev = RestoreFromDisk(store, l.Disk!.Value, prompt, media, ev, ct);
         }
         else if (cachePrompt && liveKeep > 0)
         {

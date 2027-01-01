@@ -464,14 +464,19 @@ internal sealed class GpuKvLayer : IKvLayer
     public void MakeRoom(int pos0, int n)
     {
         int next = _window.Next(pos0, n);
-        if (next == Origin)
+        if (next != Origin)
         {
-            return;
+            MoveRows(next, pos0);
         }
+    }
+
+    /// <summary>Makes <paramref name="next"/> the Origin; its rows up to <paramref name="end"/> move along.</summary>
+    private void MoveRows(int next, int end)
+    {
         GpuBuffer move = _move ?? throw new InvalidOperationException($"kv.{_layer}: no scratch to move rows through");
         foreach ((GpuBuffer rows, int rowBytes) in ((GpuBuffer, int)[])[(K, _kRowBytes), (V, _vRowBytes)])
         {
-            ulong from = (ulong)(next - Origin) * (ulong)rowBytes, bytes = (ulong)(pos0 - next) * (ulong)rowBytes;
+            ulong from = (ulong)(next - Origin) * (ulong)rowBytes, bytes = (ulong)(end - next) * (ulong)rowBytes;
             // Towards slot 0 a piece only overwrites rows that moved before it.
             for (ulong at = 0; at < bytes; at += move.Size)
             {
@@ -563,9 +568,19 @@ internal sealed class GpuKvLayer : IKvLayer
     public void LoadRows(KvLayerState rows)
     {
         (byte[] k, byte[] v) = rows.Rows(_kRowBytes, _vRowBytes);
-        int slot = _window.SlotOfRange(rows.Start, rows.Length, _rows);
-        _device.Upload(K, k, KBytes(slot));
-        _device.Upload(V, v, VBytes(slot));
+        int next = _window.NextForRows(rows.Length), skip = Math.Max(0, next - rows.Start);
+        if (next != Origin)
+        {
+            if (skip == 0)
+            {
+                MoveRows(next, rows.Start);
+                CommitRoom();
+            }
+            _window.MoveTo(next);
+        }
+        int slot = _window.SlotOfRange(rows.Start + skip, rows.Length, _rows);
+        _device.Upload<byte>(K, k.AsSpan(skip * _kRowBytes), KBytes(slot));
+        _device.Upload<byte>(V, v.AsSpan(skip * _vRowBytes), VBytes(slot));
     }
 
     public void Load(KvLayerState state)
