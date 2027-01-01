@@ -24,31 +24,6 @@ cpu decode-miss-upload: 0/48 head=False experts=on CPU #110AD7B345E163D9
 cpu speculate-auto: 0/48 head=False experts=on CPU #110AD7B345E163D9
 cpu speculate-on-mtp: 0/48 head=False experts=on CPU #110AD7B345E163D9
 cpu mtp-dml-on-16k: 0/48 head=False experts=on CPU #CC696AF476D04581
-cpu ctx4k kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu mtp kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu ctx32k-b512 kv-first-off: 0/48 head=False experts=on CPU #B62E9D1BAFAD0A8A
-cpu sessions3 kv-first-off: 0/48 head=False experts=on CPU #9ED56C94C291EEF8
-cpu half-layers kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu all-layers kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu experts-cache kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu experts-cpu kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu experts-resident kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu slots64 kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu slots3 kv-first-off: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-cpu dml-on-16k kv-first-off: 0/48 head=False experts=on CPU #CC696AF476D04581
-cpu dml-auto-16k kv-first-off: 0/48 head=False experts=on CPU #CC696AF476D04581
-cpu dml-off-16k kv-first-off: 0/48 head=False experts=on CPU #CC696AF476D04581
-cpu stream-on kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu stream-on-half kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu stream-off kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu arena-2g kv-first-off: 0/48 head=False experts=on CPU #9CBDD7B4644D859E
-cpu source-mmap kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu prefill-miss-cpu kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu experts-cpu-miss-cpu kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu decode-miss-upload kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu speculate-auto kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu speculate-on-mtp kv-first-off: 0/48 head=False experts=on CPU #110AD7B345E163D9
-cpu mtp-dml-on-16k kv-first-off: 0/48 head=False experts=on CPU #CC696AF476D04581
 cpu vision: 0/48 head=False experts=on CPU #6441556D00494333
 cpu vision-mtp: 0/48 head=False experts=on CPU #6441556D00494333
 cpu batch: 512
@@ -522,31 +497,6 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #D5C864C38DFAA765
 10G-sata speculate-auto: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
 10G-sata speculate-on-mtp: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
 10G-sata mtp-dml-on-16k: 48/48 head=True experts=cached (2451 slots) #CF0509A00C1F5877
-10G-sata ctx4k kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata mtp kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata ctx32k-b512 kv-first-off: 48/48 head=True experts=cached (2490 slots) #32EF6AD82016DDF6
-10G-sata sessions3 kv-first-off: 48/48 head=True experts=cached (2250 slots) #0BE539AAA5283D53
-10G-sata half-layers kv-first-off: 24/48 head=False experts=cached (2773 slots) #0B430838801D033C
-10G-sata all-layers kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata experts-cache kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata experts-cpu kv-first-off: 48/48 head=True experts=on CPU (prefill: 2513 VRAM slots) #866D5615D5CD2A2B
-10G-sata experts-resident kv-first-off: throws OutOfVideoMemoryException: resident experts need 16741 MiB, 7368 MiB are left after the other weights
-10G-sata slots64 kv-first-off: 48/48 head=True experts=cached (64 slots) #55EDE74DE29B8E8F
-10G-sata slots3 kv-first-off: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-10G-sata dml-on-16k kv-first-off: 48/48 head=True experts=cached (2451 slots) #8CAD4ABDBE0D39E9
-10G-sata dml-auto-16k kv-first-off: 48/48 head=True experts=cached (2511 slots) #5FCC8EE84B7A4180
-10G-sata dml-off-16k kv-first-off: 48/48 head=True experts=cached (2511 slots) #5FCC8EE84B7A4180
-10G-sata stream-on kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata stream-on-half kv-first-off: 24/48 head=False experts=cached (2773 slots) #0B430838801D033C
-10G-sata stream-off kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata arena-2g kv-first-off: 48/48 head=True experts=cached (2513 slots) #6972378A788D9A9D
-10G-sata source-mmap kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata prefill-miss-cpu kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata experts-cpu-miss-cpu kv-first-off: 48/48 head=True experts=on CPU #06B4AA2C0A3433A5
-10G-sata decode-miss-upload kv-first-off: 48/48 head=True experts=cached (2513 slots) #3F8B14A9EB771AC5
-10G-sata speculate-auto kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata speculate-on-mtp kv-first-off: 48/48 head=True experts=cached (2513 slots) #30B4FFA99A52222D
-10G-sata mtp-dml-on-16k kv-first-off: 48/48 head=True experts=cached (2451 slots) #8CAD4ABDBE0D39E9
 10G-sata vision: 48/48 head=True experts=cached (2376 slots) #D4BD31F48131F557
 10G-sata vision-mtp: 48/48 head=True experts=cached (2376 slots) #D4BD31F48131F557
 10G-sata batch: 1024

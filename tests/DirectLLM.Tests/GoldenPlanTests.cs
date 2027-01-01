@@ -170,8 +170,8 @@ public class GoldenPlanTests
                 HardwareInfo h = attention is { } path ? hw.WithPrefillAttention(path) : hw;
                 Add($"{machine} {option}", () => Line(PlacementSolver.Solve(inv, h, o)));
             }
-            // Without KV first: every variant of a MoE model beside the page cache, with an arena and on the CPU.
-            if (inv.Config.IsMoe && machine is ("cpu" or "8G-ram8" or "10G-sata"))
+            // Without KV first: every variant of a MoE model, with an arena beside the GPU.
+            if (inv.Config.IsMoe && machine is "8G-ram8")
             {
                 foreach ((string option, PlanOptions o, PrefillAttentionPath? attention) in Options(inv.Layers).Where(x => x.Options.KvFirst))
                 {

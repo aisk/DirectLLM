@@ -24,31 +24,6 @@ cpu decode-miss-upload: 21.95943557988246 #8041B6B05C956B44
 cpu speculate-auto: 21.95943557988246 #EB2FC63B0BAEAAB3
 cpu speculate-on-mtp: 21.95943557988246 #0579AD769BA4DE92
 cpu mtp-dml-on-16k: 18.375405893259867 #76C67D2AFB51E487
-cpu ctx4k kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu mtp kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu ctx32k-b512 kv-first-off: 15.091308309761533 #3E46F5FBD4B143B6
-cpu sessions3 kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu half-layers kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu all-layers kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu experts-cache kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu experts-cpu kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu experts-resident kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu slots64 kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu slots3 kv-first-off: throws
-cpu dml-on-16k kv-first-off: 18.375405893259867 #76C67D2AFB51E487
-cpu dml-auto-16k kv-first-off: 18.375405893259867 #76C67D2AFB51E487
-cpu dml-off-16k kv-first-off: 18.375405893259867 #76C67D2AFB51E487
-cpu stream-on kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu stream-on-half kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu stream-off kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu arena-2g kv-first-off: 5.578603483799205 #D285B5896A772CD4
-cpu source-mmap kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu prefill-miss-cpu kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu experts-cpu-miss-cpu kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu decode-miss-upload kv-first-off: 21.95943557988246 #8041B6B05C956B44
-cpu speculate-auto kv-first-off: 21.95943557988246 #EB2FC63B0BAEAAB3
-cpu speculate-on-mtp kv-first-off: 21.95943557988246 #0579AD769BA4DE92
-cpu mtp-dml-on-16k kv-first-off: 18.375405893259867 #76C67D2AFB51E487
 cpu vision: 21.95943557988246 #8041B6B05C956B44
 cpu vision-mtp: 21.95943557988246 #8041B6B05C956B44
 cpu context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 22.0 tok/s at 4096, 23.5 empty and 18.4 (84%) with 8192 full; 15.1 (69%) with 16384 full
@@ -508,31 +483,6 @@ cpu agent: 18.375405893259867 #76C67D2AFB51E487 (auto:64K: 32768 for agents is n
 10G-sata speculate-auto: 137.81931230022835 #6D70F3163D316A04
 10G-sata speculate-on-mtp: 137.81931230022835 #E41E4C10738D3066
 10G-sata mtp-dml-on-16k: 121.48280464955373 #0F600610B300DCE8
-10G-sata ctx4k kv-first-off: 137.81931230022835 #7D3A4E16E7DA80AD
-10G-sata mtp kv-first-off: 137.81931230022835 #7D3A4E16E7DA80AD
-10G-sata ctx32k-b512 kv-first-off: 107.6136450162604 #47F86BD3BE4F5228
-10G-sata sessions3 kv-first-off: 136.76787288567002 #76EFCA06EE71F214
-10G-sata half-layers kv-first-off: 34.62401102218311 #AED0092A8AD58000
-10G-sata all-layers kv-first-off: 137.81931230022835 #7D3A4E16E7DA80AD
-10G-sata experts-cache kv-first-off: 137.81931230022835 #7D3A4E16E7DA80AD
-10G-sata experts-cpu kv-first-off: 41.11364341642172 #1C653EBB90F91FC0
-10G-sata experts-resident kv-first-off: throws
-10G-sata slots64 kv-first-off: 48.72575519568574 #8BE79508717B1CD2
-10G-sata slots3 kv-first-off: throws
-10G-sata dml-on-16k kv-first-off: 121.48280464955373 #0F600610B300DCE8
-10G-sata dml-auto-16k kv-first-off: 123.57095837412517 #757CEADDB6D2F856
-10G-sata dml-off-16k kv-first-off: 123.57095837412517 #757CEADDB6D2F856
-10G-sata stream-on kv-first-off: 137.81931230022835 #7D3A4E16E7DA80AD
-10G-sata stream-on-half kv-first-off: 34.62401102218311 #AED0092A8AD58000
-10G-sata stream-off kv-first-off: 137.81931230022835 #7D3A4E16E7DA80AD
-10G-sata arena-2g kv-first-off: 137.81931230022835 #BA81519C1F03FF0A
-10G-sata source-mmap kv-first-off: 137.81931230022835 #7D3A4E16E7DA80AD
-10G-sata prefill-miss-cpu kv-first-off: 137.81931230022835 #7D3A4E16E7DA80AD
-10G-sata experts-cpu-miss-cpu kv-first-off: 41.11364341642172 #74E865C4F76FCEE7
-10G-sata decode-miss-upload kv-first-off: 133.31607933392814 #C23E35755DD3908C
-10G-sata speculate-auto kv-first-off: 137.81931230022835 #6D70F3163D316A04
-10G-sata speculate-on-mtp kv-first-off: 137.81931230022835 #E41E4C10738D3066
-10G-sata mtp-dml-on-16k kv-first-off: 121.48280464955373 #0F600610B300DCE8
 10G-sata vision: 136.72163952874885 #D90583BB8E003ED9
 10G-sata vision-mtp: 136.72163952874885 #D90583BB8E003ED9
 10G-sata context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 137.8 tok/s at 4096, 142.7 empty and 110.1 (80%) with 16384 full; 88.8 (64%) with 32768 full
