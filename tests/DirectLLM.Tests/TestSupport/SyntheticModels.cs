@@ -64,12 +64,31 @@ internal static class SyntheticModels
     /// <summary>Qwen3 MoE (<c>qwen3moe</c>), shaped like Qwen3-30B-A3B in small: <see cref="MoeLayers"/> layers of
     /// <see cref="MoeExperts"/> experts, top-8, expert FF 256; Q4_K gate/up experts and Q6_K (odd layers) or Q4_K
     /// (even layers) down experts, as the Q4_K_M file alternates them; Q8_0 attention, F32 router.</summary>
-    public static string Qwen3Moe => Get("synthetic-qwen3moe.gguf", Qwen3MoeFile);
+    public static string Qwen3Moe => Get("synthetic-qwen3moe.gguf", () => Qwen3MoeFile(MoeExperts));
+
+    /// <summary><see cref="Qwen3Moe"/> with 4 layers of 8 experts, all of them used: no rounding flips a route, so two devices stay as
+    /// near as on a dense model.</summary>
+    public static string Qwen3MoeEvery => Get("synthetic-qwen3moe-every.gguf", () => Qwen3MoeFile(8, layers: 4));
 
     /// <summary>Qwen3.5 MoE (<c>qwen35moe</c>), shaped like Qwen3.5-35B-A3B in small: 4 layers (3 Gated DeltaNet, 1
     /// gated full attention with partial M-RoPE), 32 experts top-4 with Q4_K gate/up and Q5_K down, a Q8_0 shared
     /// expert with its sigmoid gate, post_attention_norm before the FFN.</summary>
-    public static string Qwen35Moe => Get("synthetic-qwen35moe.gguf", Qwen35MoeFile);
+    public static string Qwen35Moe => Get("synthetic-qwen35moe.gguf", () => Qwen35MoeFile(32));
+
+    /// <summary><see cref="Qwen35Moe"/> with 4 experts, all of them used (<see cref="Qwen3MoeEvery"/>).</summary>
+    public static string Qwen35MoeEvery => Get("synthetic-qwen35moe-every.gguf", () => Qwen35MoeFile(4));
+
+    /// <summary>A model with its weights widened to F32, the same values: the CPU rounds the activations of quantized
+    /// matrices to int8, which moves the logits of a random model by 2e-2 to 0.25, and those of these not.</summary>
+    public static string Widened(string model) => Get($"synthetic-{model}-widened.gguf", () => (model switch
+    {
+        "qwen3" => Dense("qwen3", 2, 512, _ => GgmlType.Q8_0, 1),
+        "granite" => Dense("granite", 2, 512, _ => GgmlType.Q8_0, 5),
+        "qwen3-grouped" => Dense("qwen3", 2, 512, _ => GgmlType.Q8_0, 8, heads: 8, headDim: 128),
+        "qwen3moe-every" => Qwen3MoeFile(8, layers: 4),
+        "qwen35moe-every" => Qwen35MoeFile(4),
+        _ => throw new ArgumentException(model),
+    }).Retype(GgmlType.F32, (_, t) => t != GgmlType.F32));
 
     /// <summary>Muse Glimmer (<c>muse-glimmer</c>), Q4_K matrices: 8 layers, every fourth full and without RoPE, the
     /// others with a window of <see cref="MuseWindow"/>; FF 512. See <see cref="MuseFile"/> for the scales.</summary>
@@ -337,15 +356,15 @@ internal static class SyntheticModels
         return b;
     }
 
-    private static GgufBuilder Qwen3MoeFile()
+    private static GgufBuilder Qwen3MoeFile(int experts, int layers = MoeLayers)
     {
         const string arch = "qwen3moe";
         const int ff = 256;
         var rng = new Random(6);
         var b = new GgufBuilder(arch, "Synthetic Qwen3 MoE");
-        Common(b, arch, MoeLayers, Heads * HeadDim);
+        Common(b, arch, layers, Heads * HeadDim);
         b.Add($"{arch}.feed_forward_length", 768);
-        b.Add($"{arch}.expert_count", MoeExperts);
+        b.Add($"{arch}.expert_count", experts);
         b.Add($"{arch}.expert_used_count", 8);
         b.Add($"{arch}.expert_feed_forward_length", ff);
         Vocabulary(b, "qwen2", addBos: false);
@@ -353,7 +372,7 @@ internal static class SyntheticModels
         b.Norm("output_norm.weight", Embd, rng);
         b.Tensor("output.weight", GgmlType.Q6_K, Embd, b.VocabSize, rng);
         int qd = Heads * HeadDim, kvd = KvHeads * HeadDim;
-        for (int l = 0; l < MoeLayers; l++)
+        for (int l = 0; l < layers; l++)
         {
             string p = $"blk.{l}.";
             b.Norm(p + "attn_norm.weight", Embd, rng, AttnNormScale);
@@ -364,15 +383,15 @@ internal static class SyntheticModels
             b.Norm(p + "attn_q_norm.weight", HeadDim, rng);
             b.Norm(p + "attn_k_norm.weight", HeadDim, rng);
             b.Norm(p + "ffn_norm.weight", Embd, rng);
-            Experts(b, p, MoeExperts, ff, GgmlType.Q4_K, l % 2 == 1 ? GgmlType.Q6_K : GgmlType.Q4_K, rng);
+            Experts(b, p, experts, ff, GgmlType.Q4_K, l % 2 == 1 ? GgmlType.Q6_K : GgmlType.Q4_K, rng);
         }
         return b;
     }
 
-    private static GgufBuilder Qwen35MoeFile()
+    private static GgufBuilder Qwen35MoeFile(int experts)
     {
         const string arch = "qwen35moe";
-        const int layers = 4, experts = 32, ff = 256, shff = 256;
+        const int layers = 4, ff = 256, shff = 256;
         const int ssmState = 32, ssmGroups = 4, ssmRank = 8, ssmInner = ssmRank * ssmState, convKernel = 4;
         const int channels = 2 * ssmGroups * ssmState + ssmInner;
         var rng = new Random(7);

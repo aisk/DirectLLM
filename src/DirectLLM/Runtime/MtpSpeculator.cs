@@ -35,6 +35,9 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     private readonly int _lazyRows;
     private int[] _slots = [];
 
+    /// <summary>For tests: the draft for a position in place of the head's (the head still runs).</summary>
+    internal static readonly AsyncLocal<Func<int, int>?> DraftForTest = new();
+
     public MtpSpeculator(IMtpHead head, int capacity)
     {
         _head = head;
@@ -132,19 +135,21 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         _head.Run(tokens, SlotsOf(m, rows), _kv, decode: true, ct);
         var drafts = new int[depth];
         int last = rows - 1;
-        drafts[0] = _head.Draft(last);
+        drafts[0] = Drafted(length + 1, _head.Draft(last));
         for (int i = 1; i < depth; i++)
         {
             _head.Feature(last, _chainSlot);
             _head.Run([drafts[i - 1]], [_chainSlot], _kv, decode: true, ct);
             last = 0;
-            drafts[i] = _head.Draft(last);
+            drafts[i] = Drafted(length + 1 + i, _head.Draft(last));
         }
         _kv.Truncate(length + 1);
         // The next row (length + 1) reads the trunk's feature of the new token, which the verify step brings.
         _first = length;
         _count = 0;
         return drafts;
+
+        static int Drafted(int position, int token) => DraftForTest.Value?.Invoke(position) ?? token;
     }
 
     /// <summary>Runs the kept rows of plain decode steps but the last few, which the next <see cref="Draft"/> runs

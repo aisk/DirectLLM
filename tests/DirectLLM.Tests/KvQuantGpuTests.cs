@@ -527,7 +527,7 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
     }
 
     /// <summary>The values stored rows give back.</summary>
-    private static float[] Values(byte[] rows, KvFormat format, int hd)
+    internal static float[] Values(byte[] rows, KvFormat format, int hd)
     {
         int headBytes = format.HeadBytes(hd);
         var values = new float[rows.Length / headBytes * hd];

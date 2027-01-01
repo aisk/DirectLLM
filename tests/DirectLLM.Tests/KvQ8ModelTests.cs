@@ -15,11 +15,22 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
     /// <summary>The GPU-sized tiny Qwen4, F32 matrices: the only Qwen4 test model whose shapes the GPU takes.</summary>
     private const string Qwen4 = "qwen4-wide-f32";
 
+    private const string Wide = "-widened";
+
     /// <summary>fp32 GEMMs: the int8 ones round each batch differently.</summary>
     private static readonly IReadOnlyList<KernelForce> s_fp32 = KernelSelectors.Parse("gemm-*:fp32");
 
-    private static string PathOf(string model) =>
-        model == Qwen4 ? TestModels.Require(TestModels.Qwen4WideF32) : SyntheticModels.All[model]();
+    private static string PathOf(string model) => model switch
+    {
+        Qwen4 => TestModels.Require(TestModels.Qwen4WideF32),
+        "qwen3moe-every" => SyntheticModels.Qwen3MoeEvery,
+        "qwen35moe-every" => SyntheticModels.Qwen35MoeEvery,
+        _ when model.EndsWith(Wide, StringComparison.Ordinal) => SyntheticModels.Widened(model[..^Wide.Length]),
+        _ => SyntheticModels.All[model](),
+    };
+
+    /// <summary>The model with F32 weights of the same values (<see cref="SyntheticModels.Widened"/>), for what the CPU runs.</summary>
+    private static string Widened(string model) => model == Qwen4 || model.EndsWith("-f32", StringComparison.Ordinal) ? model : model + Wide;
 
     private Engine Load(string model, string where, KvFormats kv, int batch = 64, string? disk = null, int context = 1024,
         SpeculativeOptions? speculative = null)
@@ -56,7 +67,7 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
         return engine;
     }
 
-    private static Engine Cpu(string model, int context = 1024) => Engine.Load(PathOf(model), KvQ8CpuTests.Options(KvFormats.Q8Head) with { Context = context });
+    private static Engine Cpu(string model, int context = 1024) => Engine.Load(PathOf(Widened(model)), KvQ8CpuTests.Options(KvFormats.Q8Head) with { Context = context });
 
     private void Near(string what, ReadOnlySpan<float> got, ReadOnlySpan<float> want, double max)
     {
@@ -65,31 +76,55 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
         Assert.True(err < max, $"{what}: rel err {err:E2}");
     }
 
-    /// <summary>A prompt and decoded tokens against the CPU, and the prompt again in small batches. (The CPU quantizes
-    /// activations of Q8_0 matrices, the GPU does not.)</summary>
+    /// <summary>A prompt and decoded tokens against the CPU, and the prompt again in small batches. What the CPU
+    /// runs has F32 weights, and the MoE models use every expert, so neither its rounded activations nor a route that flips
+    /// hides the error of the rows (each moves a MoE's logits by 0.2 to 0.3, with fp16 rows as well). The rows are compared too: the logits of the hybrid hardly show its one attention layer.</summary>
     [SkippableTheory]
     [InlineData("qwen3", All)]
     [InlineData("qwen3", Half)]
     [InlineData("qwen3", Stream)]
     [InlineData("qwen3-grouped", All)]
     [InlineData("granite", All)]
-    [InlineData("qwen3moe", All)]
-    [InlineData("qwen35moe", All)]
-    [InlineData("qwen35moe", Half)]
+    [InlineData("qwen3moe-every", All)]
+    [InlineData("qwen35moe-every", All)]
+    [InlineData("qwen35moe-every", Half)]
     [InlineData("muse-glimmer-f32", All)]
     [InlineData("muse-glimmer-grouped-f32", Stream)]
     public void MatchesTheCpu(string model, string where)
     {
         int[] tokens = KvQ8CpuTests.Tokens(200, 1), next = KvQ8CpuTests.Tokens(8, 2);
-        float[] Run(Engine engine)
+        (float[] Logits, KvCacheState State) Run(Engine engine)
         {
             using Session s = engine.CreateSession();
-            return [.. s.EvalAll(tokens), .. KvQ8CpuTests.Decode(s, next)];
+            float[] logits = [.. s.EvalAll(tokens), .. KvQ8CpuTests.Decode(s, next)];
+            engine.Model.FlushDevices();
+            return (logits, s.Kv.Save());
         }
-        using Engine cpu = Cpu(model), gpu = Load(model, where, KvFormats.Q8Head), small = Load(model, where, KvFormats.Q8Head, batch: 7);
-        float[] a = Run(cpu), b = Run(gpu), c = Run(small);
-        Near("against the CPU", b, a, 8e-2);
-        Near("batches of 7", c, b, 2e-2);
+        string on = where == All ? model : Widened(model);
+        using Engine cpu = Cpu(model), gpu = Load(on, where, KvFormats.Q8Head), small = Load(on, where, KvFormats.Q8Head, batch: 7);
+        (float[] Logits, KvCacheState State) a = Run(cpu), b = Run(gpu), c = Run(small);
+        Near("against the CPU", b.Logits, a.Logits, 1.5e-2);
+        NearRows("against the CPU", b.State, a.State, 1.5e-2);
+        Near("batches of 7", c.Logits, b.Logits, 5e-3);
+        NearRows("batches of 7", c.State, b.State, 5e-3);
+
+        void NearRows(string what, KvCacheState got, KvCacheState want, double max)
+        {
+            ModelConfig config = cpu.Config;
+            foreach ((int l, KvLayerState x, KvLayerState y) in got.Layers.Zip(want.Layers, (x, y) => (x, y)).Select((p, i) => (i, p.x, p.y)))
+            {
+                if (x.K is null)
+                {
+                    continue;
+                }
+                // A layer with a window keeps the rows its batches left it: the last ones are in both.
+                Near($"{what}, K of layer {l}", Last(x.K, y.K!, config.Kv.K), Last(y.K!, x.K, config.Kv.K), max);
+                Near($"{what}, V of layer {l}", Last(x.V!, y.V!, config.Kv.V), Last(y.V!, x.V!, config.Kv.V), max);
+            }
+
+            float[] Last(byte[] rows, byte[] other, KvFormat f) =>
+                KvQuantChecks.Values(rows[^Math.Min(rows.Length, other.Length)..], f, config.HeadDim);
+        }
     }
 
     /// <summary>A saved state in another session and a session cut back to it go on bit for bit
@@ -110,11 +145,11 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
     /// and back: the next tokens' logits stay those of the session they came from.</summary>
     [SkippableTheory]
     [InlineData("qwen3")]
-    [InlineData("qwen35moe")]
+    [InlineData("qwen35moe-every")]
     public void TheRowsMoveBetweenDevices(string model)
     {
         int[] tokens = KvQ8CpuTests.Tokens(150, 1), next = KvQ8CpuTests.Tokens(8, 2);
-        using Engine gpu = Load(model, All, KvFormats.Q8Head), half = Load(model, Half, KvFormats.Q8Head), cpu = Cpu(model);
+        using Engine gpu = Load(model, All, KvFormats.Q8Head), half = Load(Widened(model), Half, KvFormats.Q8Head), cpu = Cpu(model);
         using Session s = gpu.CreateSession();
         s.Eval(tokens);
         gpu.Model.FlushDevices();
@@ -123,6 +158,7 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
         foreach ((string name, Engine engine) in new[] { ("half", half), ("cpu", cpu) })
         {
             using Session t = engine.CreateSession();
+            engine.Model.FlushDevices(); // a new recurrent layer records the zeroing of its state
             t.Kv.Restore(state);
             KvCacheState back = t.Kv.Save();
             foreach ((KvLayerState a, KvLayerState b) in state.Layers.Zip(back.Layers))
@@ -130,7 +166,7 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
                 Assert.Equal(a.K, b.K);
                 Assert.Equal(a.V, b.V);
             }
-            Near(name, KvQ8CpuTests.Decode(t, next), expected, 8e-2);
+            Near(name, KvQ8CpuTests.Decode(t, next), expected, 1e-3);
         }
     }
 
@@ -180,11 +216,11 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
             Assert.Equal(image ? tokens.Length - 40 + 8 : tokens.Length, s.Kv.NextPosition);
             return [.. logits, .. KvQ8CpuTests.Decode(s, next)];
         }
-        const string model = "qwen35moe";
+        const string model = "qwen35moe-every"; // (MatchesTheCpu)
         using Engine cpu = Cpu(model), gpu = Load(model, All, KvFormats.Q8Head), small = Load(model, All, KvFormats.Q8Head, batch: 25);
         float[] a = Run(cpu, true), b = Run(gpu, true), c = Run(small, true);
-        Near("against the CPU", b, a, 8e-2);
-        Near("batches of 25", c, b, 2e-2);
+        Near("against the CPU", b, a, 1.5e-2);
+        Near("batches of 25", c, b, 5e-3);
         Assert.True(ErrorMetrics.L2Rel(Run(gpu, false), b) > 0.1, "the image changes the logits");
     }
 
@@ -233,7 +269,8 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
     }
 
     /// <summary>The draft head's cache has the model's rows: greedy replies with drafts are those without, and the cache
-    /// they leave is a plain one.</summary>
+    /// they leave is a plain one. The head's weights are random and nothing it drafts is accepted, so a second reply
+    /// gets the first one's tokens as drafts, every fifth wrong: steps that keep both drafts, one or none.</summary>
     [SkippableFact]
     [Trait("Category", "Model")]
     public void TheDraftHeadSpeculates()
@@ -242,16 +279,35 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
         using Engine engine = Load(Qwen4, All, KvFormats.Q8Head, speculative: new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 });
         Assert.NotNull(engine.Model.Mtp);
         List<int> prompt = engine.Tokenizer.Encode("The quick brown fox jumps over the lazy dog. The quick brown fox");
-        using Session s = engine.CreateSession();
-        int[] reply = [.. s.Generate(prompt, new SamplingOptions { Temperature = 0 },
-            new GenerationOptions { MaxTokens = 32, RenderSpecial = false }).Select(p => p.Token).Where(t => t >= 0)];
-        GenerationStats stats = s.LastStats;
-        output.WriteLine($"{reply.Length} tokens, {stats.SpeculativeSteps} speculative steps, {stats.AcceptedDrafts}/{stats.DraftedTokens} drafts accepted");
-        Assert.True(stats.SpeculativeSteps > 0);
-        Assert.False(s.Kv.Speculating);
+        (int[] Reply, GenerationStats Stats, float[] Next) Run()
+        {
+            using Session s = engine.CreateSession();
+            int[] tokens = [.. s.Generate(prompt, new SamplingOptions { Temperature = 0 },
+                new GenerationOptions { MaxTokens = 32, RenderSpecial = false }).Select(p => p.Token).Where(t => t >= 0)];
+            GenerationStats stats = s.LastStats;
+            output.WriteLine($"{tokens.Length} tokens, {stats.SpeculativeSteps} speculative steps, {stats.AcceptedDrafts}/{stats.DraftedTokens} drafts accepted");
+            Assert.True(stats.SpeculativeSteps > 0);
+            Assert.False(s.Kv.Speculating);
+            int[] all = [.. prompt, .. tokens];
+            float[] logits = s.Sync([.. all, all[^1]], out int reused);
+            Assert.InRange(reused, all.Length - 1, all.Length);
+            return (tokens, stats, logits);
+        }
+        (int[] reply, _, float[] next) = Run();
         int[] full = [.. prompt, .. reply];
-        float[] next = s.Sync([.. full, full[^1]], out int reused);
-        Assert.InRange(reused, full.Length - 1, full.Length);
+        int vocab = engine.Config.VocabSize;
+        MtpSpeculator.DraftForTest.Value = p => p >= full.Length ? 0 : p % 5 == 0 ? (full[p] + 1) % vocab : full[p];
+        try
+        {
+            (int[] Reply, GenerationStats Stats, float[] Next) drafted = Run();
+            Assert.Equal(reply, drafted.Reply);
+            Assert.InRange(drafted.Stats.AcceptedDrafts, 8, drafted.Stats.DraftedTokens - 1);
+            Near("after accepted drafts", drafted.Next, next, 1e-3);
+        }
+        finally
+        {
+            MtpSpeculator.DraftForTest.Value = null;
+        }
 
         using Session plain = engine.CreateSession();
         float[] logits = plain.Eval(prompt.ToArray());
