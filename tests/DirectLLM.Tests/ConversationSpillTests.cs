@@ -78,6 +78,11 @@ internal static class SpillScenarios
         Assert.Empty(disk.Nodes);
         s.Sync(b, out _);
         bool hybrid = s.Kv.IsRecurrent;
+        if (options.Device == ComputeDevice.Gpu)
+        {
+            Assert.InRange(s.Kv.VramBytes, 1UL, (ulong)s.Kv.Bytes);
+            Assert.Equal(options.Debug.GpuLayers is not null, s.Kv.VramBytes < (ulong)s.Kv.Bytes); // the other layers' rows are in RAM
+        }
         Assert.Contains(disk.Nodes, n => n.Kind == DiskNodeKind.Extent && n.End == restored);
         Assert.Equal(hybrid ? [restored] : [], disk.Nodes.Where(n => n.Kind == DiskNodeKind.Anchor).Select(n => n.First));
         Assert.Equal(expected2, s.Sync(a2, out int reused));
@@ -733,24 +738,54 @@ public sealed class ConversationSpillQsaTests(ITestOutputHelper output) : IDispo
         });
 }
 
-/// <summary><see cref="SpillScenarios"/> on the GPU.</summary>
+/// <summary><see cref="SpillScenarios"/> on a D3D12 device, with every layer there and with the last ones on the CPU.</summary>
+public abstract class ConversationSpillDeviceChecks(DeviceFixture fixture, string name, ITestOutputHelper output) : IDisposable
+{
+    private readonly PrefixDiskDir _dir = new(name, 8L << 20);
+
+    public void Dispose()
+    {
+        _dir.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    private void Check(string path, int? gpuLayers, bool draftHead)
+    {
+        fixture.RequireAdapter();
+        EngineOptions o = SpillScenarios.Options(_dir, ComputeDevice.Gpu);
+        o = o with { AdapterIndex = fixture.AdapterIndex, Debug = o.Debug with { GpuLayers = gpuLayers } };
+        SpillScenarios.TwoConversationsAlternate(output, _dir, path,
+            draftHead ? o with { Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 } } : o);
+    }
+
+    /// <summary>qwen35moe: three recurrent layers and an attention layer, so a split of 2 leaves one of each on the CPU.</summary>
+    [SkippableTheory]
+    [InlineData("qwen3", null)]
+    [InlineData("qwen3", 1)]
+    [InlineData("qwen35moe", null)]
+    [InlineData("qwen35moe", 2)]
+    public void TwoConversationsAlternateBitForBit(string model, int? gpuLayers) => Check(SyntheticModels.All[model](), gpuLayers, draftHead: false);
+
+    /// <summary>QSA layers, recurrent ones and the draft head's rows.</summary>
+    [SkippableTheory]
+    [Trait("Category", "Model")]
+    [InlineData(null)]
+    [InlineData(1)]
+    public void TheTinyQwen4AlternatesBitForBit(int? gpuLayers) => Check(TestModels.Require(TestModels.Qwen4Wide), gpuLayers, draftHead: true);
+}
+
+/// <summary><see cref="ConversationSpillDeviceChecks"/> on WARP (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class ConversationSpillWarpTests(WarpFixture fixture, ITestOutputHelper output)
+    : ConversationSpillDeviceChecks(fixture, nameof(ConversationSpillWarpTests), output);
+
+/// <summary><see cref="ConversationSpillDeviceChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public sealed class ConversationSpillGpuTests(ITestOutputHelper output) : IDisposable
-{
-    private readonly PrefixDiskDir _dir = new(nameof(ConversationSpillGpuTests), 4L << 20);
-
-    public void Dispose() => _dir.Dispose();
-
-    [SkippableTheory]
-    [InlineData("qwen3")]
-    [InlineData("qwen35moe")]
-    public void TwoConversationsAlternateBitForBit(string model)
-    {
-        GpuGate.Require();
-        SpillScenarios.TwoConversationsAlternate(output, _dir, SyntheticModels.All[model](), SpillScenarios.Options(_dir, ComputeDevice.Gpu));
-    }
-}
+public class ConversationSpillGpuTests(GpuFixture fixture, ITestOutputHelper output)
+    : ConversationSpillDeviceChecks(fixture, nameof(ConversationSpillGpuTests), output);
 
 /// <summary>A long conversation on Qwen4-35B-A3B written to disk before another prompt and read back: the times and the
 /// continuation. Writes about 25 KB a token: set DLLM_DISK_WRITE_TESTS=1.</summary>
@@ -796,7 +831,24 @@ public sealed class ConversationSpillQwen4Tests(ITestOutputHelper output)
         s.Clear();
         Turn("long prompt", a);
         Turn("another prompt", LongPrompts.Random(engine, 2, 600));
+        output.WriteLine($"KV {s.Kv.VramBytes >> 20} MiB in VRAM before the restore");
+        int lines = log.Count;
+        using var me = Process.GetCurrentProcess();
+        long before = me.PrivateMemorySize64, peak = before, loaded = 0;
+        engine.DiskStore!.LoadedForTest = end =>
+        {
+            me.Refresh();
+            peak = Math.Max(peak, me.PrivateMemorySize64);
+            loaded = end;
+            output.WriteLine($"  rows to {end}: KV {s.Kv.VramBytes >> 20} MiB in VRAM, private bytes {(me.PrivateMemorySize64 - before) >> 20} MiB more");
+        };
         int[] actual = Turn("next turn, from disk", next);
+        engine.DiskStore.LoadedForTest = null;
+        output.WriteLine($"restored to {loaded}, peak of private bytes {(peak - before) >> 20} MiB above the start");
+        foreach (string line in log.Skip(lines).Where(l => !l.StartsWith("prefix-cache:", StringComparison.Ordinal)))
+        {
+            output.WriteLine("  " + line);
+        }
         foreach (string line in log.Where(l => l.StartsWith("prefix-cache:", StringComparison.Ordinal)))
         {
             output.WriteLine(line);
