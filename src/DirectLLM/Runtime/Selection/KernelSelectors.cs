@@ -93,13 +93,19 @@ internal static class KernelSelectors
         b.Append(selector.Id).Append('|').Append(selector.Version).Append('|')
             .AppendJoin(',', selector.Candidates).Append('|').Append(prior)
             .Append('|').Append(timing).Append('\n');
-        if (selector.ShaderFiles.Count > 0)
+        return Hash(b, selector.ShaderFiles, source ?? EmbeddedSource);
+    }
+
+    /// <summary>The stamp of results that are no selector's: <paramref name="version"/> and the sources of
+    /// <paramref name="files"/>.</summary>
+    public static string Stamp(string version, IReadOnlyList<string> files, Func<string, string> source) =>
+        Hash(new StringBuilder(version).Append('\n'), files, source);
+
+    private static string Hash(StringBuilder b, IReadOnlyList<string> files, Func<string, string> source)
+    {
+        foreach (string file in files)
         {
-            source ??= EmbeddedSource;
-            foreach (string file in selector.ShaderFiles)
-            {
-                b.Append(file).Append('\n').Append(source(file)).Append('\n');
-            }
+            b.Append(file).Append('\n').Append(source(file)).Append('\n');
         }
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(b.ToString())), 0, 8).ToLowerInvariant();
     }

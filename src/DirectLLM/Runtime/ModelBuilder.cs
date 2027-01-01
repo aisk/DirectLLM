@@ -303,6 +303,12 @@ internal static partial class ModelBuilder
             DebugOptions po = options.Debug;
             // DirectML attention only where the plan reserved it.
             KernelPaths paths = placement.WithAttention(kernels.ToPaths(device, po, placement.CostModel));
+            bool sparseGrouped = true;
+            if (config.Kv != KvFormats.F16)
+            {
+                // The selectors checked the attention kernels over fp16 rows only.
+                (paths, sparseGrouped) = Selection.KvRowCheck.Choose(device, paths.WithKv(config.Kv), config, options.CalibrationDirectory, log);
+            }
             _gpu = new GpuBackend(device, config, options.MaxBatch, _arch.GpuScratch(config), _hog, paths: paths,
                 gpuExperts: placement.ExpertsOnGpu)
             {
@@ -314,6 +320,7 @@ internal static partial class ModelBuilder
                     device.Caps.Software),
             };
             // Read once, here: CpuProfiler.Enabled must be set before the load.
+            _gpu.Kernels.SparseGroupAttention = sparseGrouped;
             _gpu.Kernels.Profile = CpuProfiler.Enabled && po.Profile == ProfileMode.All;
             if (device.QueueProfiler is { } queue)
             {

@@ -148,9 +148,14 @@ internal static unsafe class CheckData
     /// computes with).</summary>
     public static (float[] Values, ushort[] Half) HalfFloats(int count, Random rng)
     {
-        float[] values = Floats(count, rng);
-        var half = new ushort[count];
-        for (int i = 0; i < count; i++)
+        return ToHalf(Floats(count, rng));
+    }
+
+    /// <summary><paramref name="values"/> rounded to fp16, in place, and their bits.</summary>
+    public static (float[] Values, ushort[] Half) ToHalf(float[] values)
+    {
+        var half = new ushort[values.Length];
+        for (int i = 0; i < values.Length; i++)
         {
             half[i] = Quant.Fp16.FromFloat(values[i]);
             values[i] = Quant.Fp16.ToFloat(half[i]);
