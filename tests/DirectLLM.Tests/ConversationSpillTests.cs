@@ -1090,13 +1090,14 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal((1, 0, 0), (engine.Recoveries, s.LastStats.ReusedTokens, s.HeldTokens));
     }
 
-    /// <summary>A device loss met by a write from the idle cache is no failed write: the next request recovers.</summary>
+    /// <summary>A device loss met by a write from the idle cache, here at the unload, is no failed write: what is left in the
+    /// caches is named once, and a next request recovers.</summary>
     [Fact]
     public void ALossInAnIdleWriteIsRecorded()
     {
-        using Engine engine = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.StableHead } });
+        using Engine engine = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.StableHead | DiskTriggers.Unload } });
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
-        disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = 0 };
+        disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = 0, SpillUnprovenSeconds = 1e6 };
         int[] prompt = [.. LongPrompts.SystemBlock(engine, 1, PrefixAnchor.MinPosition + 50), .. LongPrompts.Random(engine, 2, 20)];
         using Session s = engine.CreateSession();
         int[] reply;
@@ -1104,9 +1105,10 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         {
             reply = HeldScenarios.Generate(s, prompt, 4);
             disk.FileWrittenForTest = _ => throw new Gpu.DeviceRemovedException("lost by a test");
-            Assert.False(s.WriteWhenIdle(default));
+            engine.SaveAtUnload();
             disk.FileWrittenForTest = null;
             Assert.True(engine.IsDeviceLost);
+            Assert.Contains("tokens was not saved whole (the device was lost)", Assert.Single(_log, l => l.StartsWith("warning: prefix-cache", StringComparison.Ordinal)));
         }
         disk.Options = disk.Options with { MaxWriteBytesPerDay = 1 }; // the rest is not needed here
         Assert.DoesNotContain(_log, l => l.Contains("not written to disk"));
