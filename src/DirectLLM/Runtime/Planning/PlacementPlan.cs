@@ -384,6 +384,10 @@ internal sealed record PlacementPlan
     /// 0, at most the context) before the first token.</summary>
     public double ColdTurnSeconds => Prefill?.Seconds(Math.Min(AgentTurn.ColdPromptTokens, ContextSize - 1), 0) ?? 0;
 
+    /// <summary>Estimated seconds to read a full context from nothing: what losing the KV cache of a long conversation
+    /// costs (0 without an estimate).</summary>
+    public double ReadSeconds => Prefill?.Seconds(ContextSize, 0) ?? 0;
+
     /// <summary>Estimated seconds of a steady agent turn: <see cref="AgentTurn.SteadyPromptTokens"/> prefilled and
     /// <see cref="AgentTurn.SteadyDecodeTokens"/> decoded with the context half full.</summary>
     public double SteadyTurnSeconds

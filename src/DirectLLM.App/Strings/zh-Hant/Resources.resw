@@ -2033,7 +2033,7 @@
     <value>上下文大小</value>
   </data>
   <data name="Settings_ContextHint.Text" xml:space="preserve">
-    <value>自動：伺服器開啟時適合程式碼 Agent，否則適合聊天。自訂：auto、max、auto:64K 或 token 數（8192、32K）</value>
+    <value>自動：伺服器開啟時適合程式碼 Agent，否則適合聊天。自訂：auto、max、auto:agents、auto:64K 或 token 數（8192、32K）</value>
   </data>
   <data name="Dashboard_AgentsSlow" xml:space="preserve">
     <value>對程式碼 Agent 來說較慢：上下文滿時估計 {0} tok/s。</value>
@@ -2054,7 +2054,7 @@
     <value>為 Agent 重新載入</value>
   </data>
   <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>以適合程式碼 Agent 的長上下文載入模型（放得下時為 64K）</value>
+    <value>以適合程式碼 Agent 的長上下文載入模型（最多 256K）</value>
   </data>
   <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
     <value>適合 Agent 的模型…</value>

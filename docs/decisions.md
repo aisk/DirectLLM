@@ -693,7 +693,7 @@ Windows demoted nothing. Both find the needle in a 262K-token prompt (`HybridMoe
 **What would change it.** Quantized KV (contexts double), the estimate drifting from ctxbench by more than about 15%, or the estimate checked past 128K.
 
 ## Context for code agents: `auto:N`
-**Decision (2026-12-13).** `--context auto:N` is the goal for code agents and `dllm serve`'s default (`auto:64K`); the app's Context setting is Automatic by default (`auto:64K` when the model loads with the server on, `auto` otherwise). It takes every cost that is paid only as the context fills up to N, takes costs paid from the first token only to reach 32K (choosing the variant with the shortest agent turn), refuses plans under 5 tok/s decode with the context full or 50 tok/s prefill of a cold 20K request (both times 0.8) and warns under 10 and 200. Plain `auto`, `run`, `chat` and the library keep the 75% rule. How it works: [design.md](design.md#context-for-code-agents).
+**Decision (2026-12-13).** `--context auto:N` is the goal for code agents; `dllm serve`'s default is `auto:agents` (below; `auto:64K` until 2027-01-02); the app's Context setting is Automatic by default (`auto:agents` when the model loads with the server on, `auto` otherwise). It takes every cost that is paid only as the context fills up to N, takes costs paid from the first token only to reach 32K (choosing the variant with the shortest agent turn), refuses plans under 5 tok/s decode with the context full or 50 tok/s prefill of a cold 20K request (both times 0.8) and warns under 10 and 200. Plain `auto`, `run`, `chat` and the library keep the 75% rule. How it works: [design.md](design.md#context-for-code-agents).
 
 **Why.** An agent's first request is 7K to 20K tokens; a context that cannot hold it is useless at any speed, while a slower reply is acceptable. KV grows on demand, so a short chat on an `auto:64K` load decodes as fast as on `auto`: on every model on the dev machine the goal costs nothing up front (the table below).
 
@@ -710,6 +710,24 @@ Windows demoted nothing. Both find the needle in a 262K-token prompt (`HybridMoe
 | Qwen4-35B-A3B Q4_K_M | 131072 | 131072 | none | 40.3 / 33.7 | 340 tok/s, 58 s / 17 s | Ok |
 
 With `--vram-limit` (the costs stage B takes): 8G Qwen3-8B reaches 32K only with 3 layers and the head on the CPU (27.3 empty, 16.8 full, `Slow`); 6G Qwen3-8B 12 layers on the CPU (8.4 full, `Slow` at the decode warning); 6G Qwen3.5-9B 1 layer and the head (21.5 full, `Slow`); 6G Qwen3-30B-A3B stops at 32768, the largest that costs nothing up front. The prefill columns predate the refit of the estimate ([Prefill estimate](#prefill-estimate)): the MoE models' cold request is now estimated at about 700 tok/s (Qwen3-30B-A3B) to 1000-1130 (the 35B models).
+
+**Default goal `auto:agents` (2027-01-02).** With `--kv-first on` the default aims at 262144 instead of 65536, and past 65536 takes only what is read from nothing within 10 minutes by the plan's estimate; with it off it stays `auto:64K`. `auto:N` may go to 262144 (131072 with KV first off) without the reading limit: a user who names a context has chosen its price. For an agent a longer conversation is worth more than expert slots, and both 35B hybrids were measured at 262144: Qwen4-35B-A3B decodes 41.4 tok/s at 250K and reads 250K in 4.5 minutes, Qwen3.5-35B-A3B 33.6 and 21 minutes. A lost KV cache costs that again, which is why the time is a limit.
+
+Plans from the solver (measured costs of the dev machine, 22 GiB of RAM free, VRAM by limit; estimates, minutes to read the full context from nothing, decode full):
+
+| Model | KV first | 11 GiB | 12.1 GiB | 14.15 GiB |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | on | 233472 (8.3 min, 35 tok/s) | 262144 (9.0, 34) | 262144 (5.0, 39) |
+| | off | 131072 (2.5, 39) | 131072 (1.9, 40) | 131072 (1.9, 45) |
+| Qwen3.5-35B-A3B | on | 176128 (9.7, 36) | 176128 (9.5, 37) | 180224 (9.9, 39) |
+| | off | 65536 (1.7, 49) | 65536 (1.7, 51) | 65536 (1.6, 55) |
+| Qwen3.5-9B | on | 131072 (5.6, 40) | 131072 (5.6, 40) | 184320 (9.9, 34) |
+| | off | 65536 (1.9, 51) | 65536 (1.9, 51) | 65536 (1.9, 51) |
+| Qwen3-8B | on and off | 40960 (1.9, 36) | 40960 (1.9, 36) | 40960 (1.9, 36) |
+
+**Limits.** With KV first the default goal's reading time is the only rule beyond those of `auto:N`. In 1296 planned cases (10 models, as trained and as if trained for 1M, 0 to 48 GB of VRAM, three cost models, 22 and 64 GB of RAM):
+- dropping the reading time changes 154 contexts and dropping the full-context decode line 400, so both are needed: the first stops models that decode well but read slowly (attention over a long context), the second plans that read fast and decode slowly;
+- dropping the 95% rule for a short chat changes none. The KV a context takes at the start comes out of the expert cache, and where it costs more the plan loses a layer, the head or the expert mode, which the first rule refuses. It stays as a guard against a new reservation that grows with the context.
 
 **Two kinds of cost.** A cost paid as the context fills is worth taking, because the alternative at that length is an error, not a faster reply. A cost paid up front is a cliff: the first layer that left the GPU took the output head with it (since 2026-12-30 [the estimates place the head](#output-head-beside-cpu-layers-the-estimates-decide)), and each CPU layer reads its weights and KV at the CPU's bandwidth. Qwen3-8B Q4_K_M (`dllm plan`, 2026-12-13):
 

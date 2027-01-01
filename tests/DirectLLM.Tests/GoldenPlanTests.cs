@@ -199,13 +199,16 @@ public class GoldenPlanTests
                 (int ctx, int batch, string note) = PlacementSolver.ChooseContextAndBatch(inv, _ => hw, Ctx4K, ceiling);
                 return ($"{ctx} batch {batch}", note);
             });
-            Add($"{machine} agent", () =>
+            void AddAgent(string name, Func<PlanOptions> choose) => Add($"{machine} {name}", () =>
             {
-                PlanOptions a = PlacementSolver.ChooseAgentContext(inv, _ => hw, Ctx4K, ceiling, ContextSize.AgentTarget);
+                PlanOptions a = choose();
                 PlacementPlan p = PlacementSolver.Solve(inv, hw, a);
                 (string decision, string estimate) = Run(() => Line(p));
                 return ($"{a.ContextSize} {a.AgentFit} mtp={a.Mtp} {decision}", $"{estimate} ({a.ContextNote})");
             });
+            AddAgent("agent", () => PlacementSolver.ChooseAgentContext(inv, _ => hw, Ctx4K, ceiling, ContextSize.AgentTarget));
+            AddAgent("agents-kv-first", () => PlacementSolver.ChooseAgentContext(inv, _ => hw, Ctx4K,
+                Math.Min(inv.Config.ContextLength, ContextSize.AgentCeiling), ContextSize.AgentCeiling, ContextSize.AgentReadSeconds, autoBatch: true));
         }
         return (decisions.ToString(), estimates.ToString());
     }

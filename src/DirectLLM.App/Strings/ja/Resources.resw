@@ -2033,7 +2033,7 @@
     <value>コンテキスト サイズ</value>
   </data>
   <data name="Settings_ContextHint.Text" xml:space="preserve">
-    <value>自動：サーバーがオンのときはコード エージェント向け、それ以外はチャット向け。カスタム：auto、max、auto:64K、またはトークン数（8192、32K）</value>
+    <value>自動：サーバーがオンのときはコード エージェント向け、それ以外はチャット向け。カスタム：auto、max、auto:agents、auto:64K、またはトークン数（8192、32K）</value>
   </data>
   <data name="Dashboard_AgentsSlow" xml:space="preserve">
     <value>コード エージェントには遅めです：コンテキストが満杯のとき推定 {0} tok/s。</value>
@@ -2054,7 +2054,7 @@
     <value>エージェント向けに再読み込み</value>
   </data>
   <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>コード エージェント向けの長いコンテキストでモデルを読み込みます（収まる場合は 64K）</value>
+    <value>コード エージェント向けの長いコンテキストでモデルを読み込みます（最大 256K）</value>
   </data>
   <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
     <value>エージェント向けのモデル…</value>

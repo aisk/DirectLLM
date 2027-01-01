@@ -29,6 +29,7 @@ cpu vision-mtp: 34.779586945513955 #D2C81DDBBA3A96B2
 cpu context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 34.8 tok/s at 4096, 36.4 empty and 26.4 (76%) with 16384 full; 20.8 (60%) with 32768 full
 cpu context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 34.8 tok/s at 4096, 36.4 empty and 26.4 (76%) with 16384 full; 20.8 (60%) with 32768 full
 cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
+cpu agents-kv-first: 20.754641094240156 #EAD8F2C9B73F7280 (auto:agents: the largest that costs nothing up front; 131072 would decode at 9.1 tok/s full)
 1G ctx4k: 52.80623753481055 #7124BA25A16C2110
 1G mtp: 52.80623753481055 #3863848DD56C33A5
 1G ctx32k-b512: 34.22484925521735 #3534C7BD4AF1D83C
@@ -60,6 +61,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 1G context: auto: est. decode 52.8 tok/s at 4096; 8192 would cost GPU layers (12/24, head on CPU)
 1G context-batch: auto: est. decode 52.8 tok/s at 4096; 8192 would cost GPU layers (12/24, head on CPU)
 1G agent: 35.106343593483984 #F33F5D809E381E3B (auto:64K: 32768 for agents, paid up front (8192 would cost GPU layers (12/24, head on CPU)))
+1G agents-kv-first: 35.106343593483984 #F33F5D809E381E3B (auto:agents: 32768 for agents, paid up front (8192 would cost GPU layers (12/24, head on CPU)))
 2G ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 2G mtp: 307.8458365211213 #8791EED83FFA6B88
 2G ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -90,7 +92,8 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 2G vision-mtp: 307.8458365211213 #8791EED83FFA6B88
 2G context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 65536 would cost GPU layers (19/24)
 2G context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 65536 would cost GPU layers (19/24)
-2G agent: 271.49242499130855 #C3A8C73E0FE5B58C (auto:64K: the largest that costs nothing up front)
+2G agent: 271.49242499130855 #C3A8C73E0FE5B58C (auto:64K: the largest that costs nothing up front; 65536 would cost GPU layers (19/24))
+2G agents-kv-first: 271.49242499130855 #C3A8C73E0FE5B58C (auto:agents: the largest that costs nothing up front; 65536 would cost GPU layers (19/24))
 4G ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 4G mtp: 307.8458365211213 #8791EED83FFA6B88
 4G ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -122,6 +125,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 4G context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 4G context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 4G agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+4G agents-kv-first: 193.24970626140083 #8327145FE79C7D4D (auto:agents: the largest that costs nothing up front; 262144 would cost GPU layers (20/24))
 6G ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 6G mtp: 307.8458365211213 #8791EED83FFA6B88
 6G ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -153,6 +157,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 6G context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 6G context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 6G agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+6G agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 10G ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 10G mtp: 307.8458365211213 #8791EED83FFA6B88
 10G ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -184,6 +189,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 10G context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 10G context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 10G agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+10G agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 14G ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 14G mtp: 307.8458365211213 #8791EED83FFA6B88
 14G ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -215,6 +221,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 14G context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 14G context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 14G agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+14G agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 24G ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 24G mtp: 307.8458365211213 #8791EED83FFA6B88
 24G ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -246,6 +253,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 24G context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 24G context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 24G agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+24G agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 8G-ram8 ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 8G-ram8 mtp: 307.8458365211213 #8791EED83FFA6B88
 8G-ram8 ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -277,6 +285,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 8G-ram8 context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 8G-ram8 context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 8G-ram8 agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+8G-ram8 agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 14G-ramlimit6 ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 14G-ramlimit6 mtp: 307.8458365211213 #8791EED83FFA6B88
 14G-ramlimit6 ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -308,6 +317,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 14G-ramlimit6 context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 14G-ramlimit6 context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 14G-ramlimit6 agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+14G-ramlimit6 agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 6G-uma ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 6G-uma mtp: 307.8458365211213 #8791EED83FFA6B88
 6G-uma ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -339,6 +349,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 6G-uma context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 6G-uma context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 6G-uma agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+6G-uma agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 14G-dml-unprobed ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 14G-dml-unprobed mtp: 307.8458365211213 #8791EED83FFA6B88
 14G-dml-unprobed ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -370,6 +381,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 14G-dml-unprobed context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 14G-dml-unprobed context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 14G-dml-unprobed agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+14G-dml-unprobed agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 14G-dml-wins ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 14G-dml-wins mtp: 307.8458365211213 #8791EED83FFA6B88
 14G-dml-wins ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -401,6 +413,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 14G-dml-wins context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 14G-dml-wins context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 14G-dml-wins agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+14G-dml-wins agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 4G-default-cost ctx4k: 383.0953967957639 #ABD203C13AAC1AB1
 4G-default-cost mtp: 383.0953967957639 #D9FD39D3EB873F27
 4G-default-cost ctx32k-b512: 321.1682955931099 #528B4D4C30FB87F2
@@ -432,6 +445,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 4G-default-cost context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 383.1 tok/s at 4096, 393.9 empty and 321.2 (84%) with 16384 full; 271.1 (71%) with 32768 full
 4G-default-cost context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 383.1 tok/s at 4096, 393.9 empty and 321.2 (84%) with 16384 full; 271.1 (71%) with 32768 full
 4G-default-cost agent: 271.0871070104427 #4CF3FE50FFBD04FA (auto:64K: the target)
+4G-default-cost agents-kv-first: 206.6419317297755 #C7F5BA9FF7A9A73E (auto:agents: the largest that costs nothing up front; 262144 would cost GPU layers (20/24))
 10G-sata ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 10G-sata mtp: 307.8458365211213 #8791EED83FFA6B88
 10G-sata ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -463,6 +477,7 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 10G-sata context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 10G-sata context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 10G-sata agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+10G-sata agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)
 16G-probed ctx4k: 307.8458365211213 #2DB3CD244452CFBB
 16G-probed mtp: 307.8458365211213 #8791EED83FFA6B88
 16G-probed ctx32k-b512: 271.49242499130855 #AEC91F4462427A62
@@ -498,3 +513,4 @@ cpu agent: 20.754641094240156 #EAD8F2C9B73F7280 (auto:64K: the target)
 16G-probed context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 16G-probed context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 307.8 tok/s at 4096, 313.8 empty and 239.2 (78%) with 32768 full; 193.2 (63%) with 65536 full
 16G-probed agent: 239.20888553867823 #C7C34605200E763C (auto:64K: the target)
+16G-probed agents-kv-first: 139.60508442020804 #7737D17B60298867 (auto:agents: the target)

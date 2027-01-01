@@ -194,7 +194,7 @@ public sealed partial class ShellViewModel : ObservableObject
     public Func<bool> ServerOn { get; set; } = static () => false;
 
     /// <summary>The context is Automatic (unset) and the server is on: loads and plans aim at
-    /// <c>auto:64K</c>.</summary>
+    /// <c>auto:agents</c>.</summary>
     public bool AutomaticForAgents => string.IsNullOrWhiteSpace(Settings.Load.Context) && ServerOn();
 
     /// <summary>The load options the host reads at each load and plan: the settings' (Automatic context resolved by
@@ -204,7 +204,7 @@ public sealed partial class ShellViewModel : ObservableObject
         Runtime.EngineOptions options = Settings.EngineOptionsFor(path);
         if (AutomaticForAgents)
         {
-            options = options with { Context = Runtime.ContextSize.AutoTarget(Runtime.ContextSize.AgentTarget) };
+            options = options with { Context = Runtime.ContextSize.Agents };
         }
         return Promise is { } p && p.Holds(path, Settings.Load) && options.Context.Value is null
             ? options with { Context = Runtime.ContextSize.Tokens(p.Context) }

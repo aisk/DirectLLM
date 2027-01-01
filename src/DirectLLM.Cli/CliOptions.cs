@@ -38,15 +38,16 @@ internal static class CliOptions
     public static readonly Option<int> Threads = new("--threads", "-t") { Description = "CPU threads (default: physical cores)" };
     private const string ContextHelp =
         "auto (the largest from 4096 up to the trained length, at most 131072, that costs no GPU layer and with the " +
-        "context full decodes at 75% or more of the estimate at 4096 and a short turn keeps 75% of its speed at 4096), auto:N (for code agents: aims at N tokens, e.g. " +
-        "auto:64K, paying speed from the first token only to reach 32K and never below 5 tok/s decode or 50 tok/s " +
+        "context full decodes at 75% or more of the estimate at 4096 and a short turn keeps 75% of its speed at 4096), auto:agents (for code agents: up to 256K " +
+        "where a full context is read from nothing within 10 minutes, with --kv-first off 64K), auto:N (aims at N tokens, e.g. " +
+        "auto:64K, at most 256K, with --kv-first off 128K; both pay speed from the first token only to reach 32K and never go below 5 tok/s decode or 50 tok/s " +
         "prefill), max (the model's trained length) or a token count such as 8192 or 32K";
 
     public static readonly Option<ContextSize> Ctx = ContextOption(ContextSize.Auto, "Context per session: " + ContextHelp);
 
-    /// <summary><c>serve</c>'s --context: its clients are agents and editors, so the default aims at 64K.</summary>
-    public static readonly Option<ContextSize> ServeCtx = ContextOption(ContextSize.AutoTarget(ContextSize.AgentTarget),
-        "Context per session (default auto:64K): " + ContextHelp);
+    /// <summary><c>serve</c>'s --context: its clients are agents and editors, so the default is the goal for agents.</summary>
+    public static readonly Option<ContextSize> ServeCtx = ContextOption(ContextSize.Agents,
+        "Context per session (default auto:agents): " + ContextHelp);
 
     private static Option<ContextSize> ContextOption(ContextSize fallback, string description) => new("--context", "-c")
     {
@@ -108,7 +109,7 @@ internal static class CliOptions
     public static readonly Option<string?> PrefixCacheDiskWrites = new("--prefix-cache-disk-writes") { Description = "The most the disk prefix cache writes in a day (UTC), to spare the SSD: auto (twice its size) or a size such as 32G. Counted in its folder, across restarts and for every process; past it only system prompts and tools are written" };
     public static readonly Option<string?> PrefixCacheDir = new("--prefix-cache-dir") { Description = "The disk prefix cache's folder (default: %LOCALAPPDATA%\\DirectLLM\\prefix-cache); put it on your fastest drive" };
     public static readonly Option<string?> HotExperts = new("--hot-experts") { Description = "on or off (default: on for run and serve, off for the dev measurement commands): after a load, upload the experts a MoE model's VRAM cache held last time while the engine is idle, so the first reply decodes at the warm speed (the lists are kept in %LOCALAPPDATA%\\DirectLLM\\hot-experts)" };
-    public static readonly Option<string?> KvFirst = new("--kv-first") { Description = "on or off (default: on, off for the dev measurement commands): keep conversations before expert speed. A long conversation stays in VRAM beside a short request, and parked ones take RAM from a MoE model's experts where the plan estimates an agent's turn at most 10% slower (often nowhere, when the experts fill the RAM; dllm plan says). Recommended for agents" };
+    public static readonly Option<string?> KvFirst = new("--kv-first") { Description = "on or off (default: on, off for the dev measurement commands): keep conversations before expert speed. A long conversation stays in VRAM beside a short request, the automatic context for agents goes to 256K, and parked conversations take RAM from a MoE model's experts where the plan estimates an agent's turn at most 10% slower (often nowhere, when the experts fill the RAM; dllm plan says). Recommended for agents" };
     public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, KvFirst, PrefixCacheDisk, PrefixCacheDiskWrites, PrefixCacheDir, HotExperts, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
@@ -228,7 +229,7 @@ internal static class CliOptions
         Seed = r.GetValue(Seed),
     };
 
-    /// <summary>The command's --context: <c>serve</c>'s own option (default <c>auto:64K</c>) or the shared one.</summary>
+    /// <summary>The command's --context: <c>serve</c>'s own option (default <c>auto:agents</c>) or the shared one.</summary>
     private static ContextSize ContextOf(ParseResult r) =>
         r.CommandResult.Command.Options.Contains(ServeCtx) ? r.GetValue(ServeCtx) : r.GetValue(Ctx);
 

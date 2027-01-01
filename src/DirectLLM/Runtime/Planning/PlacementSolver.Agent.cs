@@ -3,17 +3,20 @@ using System.Globalization;
 
 namespace DirectLLM.Runtime;
 
-/// <summary>The context of <c>--context auto:N</c> (docs/design.md, "The agent context goal").</summary>
+/// <summary>The context of <c>--context auto:N</c> and <c>auto:agents</c> (docs/design.md, "The agent context goal").</summary>
 internal static partial class PlacementSolver
 {
     /// <summary>The options of an <c>auto:N</c> plan: the context, its note, the agent fit and what it paid up front,
-    /// and the variant of the options it was solved with (stage B may turn the MTP draft head or the prefill stream off).</summary>
+    /// and the variant of the options it was solved with (stage B may turn the MTP draft head or the prefill stream off).
+    /// <paramref name="readSeconds"/>: the longest a full context past <see cref="ContextSize.AgentTarget"/> may take to
+    /// be read from nothing (<see cref="ContextSize.Agents"/>); null for a target the user named. <paramref name="autoBatch"/>: the
+    /// prefill batch is chosen after the context, so the reading time is that of the batch each context would get.</summary>
     internal static PlanOptions ChooseAgentContext(ModelInventory inv, Func<int, HardwareInfo> hardware, PlanOptions o,
-        int ceiling, int target)
+        int ceiling, int target, double? readSeconds = null, bool autoBatch = false)
     {
         static string F1(double x) => x.ToString("F1", CultureInfo.InvariantCulture);
-        string goal = "auto:" + ContextSize.Short(target);
-        (int auto, string autoNote) = ChooseContext(inv, hardware, o, ceiling);
+        string goal = readSeconds is null ? "auto:" + ContextSize.Short(target) : ContextSize.AgentsText;
+        (int auto, string autoNote) = ChooseContext(inv, hardware, o, Math.Min(ceiling, ContextSize.AutoCeiling));
         int floor = Math.Min(ContextSize.AutoFloor, ceiling);
         int aim = Math.Min(target, ceiling);
         int minimum = Math.Min(ContextSize.AgentMinimum, aim);
@@ -59,7 +62,13 @@ internal static partial class PlacementSolver
         string? why = null; // why the next larger candidate was not taken
         int stageA = floor;
         PlacementPlan stageAPlan = at;
-        foreach (int ctx in Enumerable.Reverse(candidates))
+        double Reading(int ctx, PlacementPlan p)
+        {
+            PlanOptions v = autoBatch ? o with { MaxBatch = ChooseBatch(inv, hardware(ctx), o with { ContextSize = ctx }) } : o;
+            return (Try(ctx, v) ?? p).ReadSeconds;
+        }
+        // Why stage A does not take ctx (null: it does), and its plan; Read: only because of the time to read it.
+        (string? Miss, bool Read, PlacementPlan? Plan) Check(int ctx)
         {
             ulong hostKv = inv.SessionBytes(inv.Layers, ctx, o.Sessions) - inv.SessionBytes(at.GpuLayers, ctx, o.Sessions);
             PlacementPlan? p = null;
@@ -73,6 +82,18 @@ internal static partial class PlacementSolver
                 : p.EstimatedFullTokensPerSecond * ContextSize.AgentSafetyFactor < ContextSize.AgentDecodeWarn
                     ? $"{ctx} would decode at {F1(p.EstimatedFullTokensPerSecond)} tok/s full"
                 : null;
+            if (miss is null && readSeconds is { } limit && ctx > ContextSize.AgentTarget &&
+                Reading(ctx, p!) is var read && read > limit)
+            {
+                return ($"{ctx} would take {F1(read / 60)} min to read from nothing (at most {limit / 60:F0})", true, p);
+            }
+            return (miss, false, p);
+        }
+        int above = 0; // the smallest candidate that only its reading time rules out
+        bool byReading = false; // the next larger context is ruled out by that time
+        foreach (int ctx in Enumerable.Reverse(candidates))
+        {
+            (string? miss, bool read, PlacementPlan? p) = Check(ctx);
             if (miss is null)
             {
                 stageA = ctx;
@@ -80,18 +101,47 @@ internal static partial class PlacementSolver
                 break;
             }
             why = miss;
+            above = read ? ctx : 0;
+            byReading = read;
         }
+        // The reading time grows with every token, so its limit is met between two doublings, not at one.
+        for (int step = ContextSize.AutoFloor; above - stageA > step;)
+        {
+            int ctx = stageA + (above - stageA) / (2 * step) * step;
+            if (ctx == stageA)
+            {
+                break;
+            }
+            (string? miss, bool read, PlacementPlan? p) = Check(ctx);
+            if (miss is null)
+            {
+                stageA = ctx;
+                stageAPlan = p!;
+            }
+            else
+            {
+                above = ctx;
+                why = miss;
+                byReading = read;
+            }
+        }
+        // What held the context under the aim: the rule it stops at, and what the next larger one would have cost.
+        string Held(int ctx, string note) => (byReading ? "the largest within the reading time" : note) + (why is null ? "" : $"; {why}");
         if (auto >= stageA && auto >= minimum)
         {
             // Plain auto already goes as far (a model with little KV per token past the target).
             PlacementPlan? autoPlan = auto == stageA ? stageAPlan : Try(auto, o);
             string note = auto > aim ? $"auto's {auto} is past the target" : NoteFor(auto, aim, target, inv.Config.ContextLength);
+            if (auto < aim)
+            {
+                note = auto == stageA ? Held(auto, note) : $"what auto gives; {why}";
+            }
             return Done(auto, note, FitOf(auto, autoPlan));
         }
         if (stageA >= minimum)
         {
-            return Done(stageA, NoteFor(stageA, aim, target, inv.Config.ContextLength) +
-                                (stageA < aim && why is not null ? $"; {why}" : ""), FitOf(stageA, stageAPlan));
+            string note = NoteFor(stageA, aim, target, inv.Config.ContextLength);
+            return Done(stageA, stageA < aim ? Held(stageA, note) : note, FitOf(stageA, stageAPlan));
         }
 
         // Stage B, only below the minimum: at exactly the minimum, the variant with the shortest steady agent turn
@@ -149,7 +199,7 @@ internal static partial class PlacementSolver
     private static string NoteFor(int ctx, int aim, int target, int trained) =>
         ctx == trained && ctx < target ? "the model's trained length"
         : ctx == target ? "the target"
-        : ctx == aim && ctx == ContextSize.AutoCeiling ? $"the auto ceiling (trained for {trained})"
+        : ctx == aim && ctx is ContextSize.AutoCeiling or ContextSize.AgentCeiling ? $"the auto ceiling (trained for {trained})"
         : ctx == aim ? "the ceiling"
         : $"the largest that costs nothing up front";
 }

@@ -502,7 +502,7 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
                     _model = model;
                     _modelPath = path;
                     _summary = summary;
-                    _lastContext = (path, options.Context.ToString(), engine.ContextSize);
+                    _lastContext = (path, GoalOf(options), engine.ContextSize);
                 }
                 else
                 {
@@ -539,14 +539,18 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
         {
             EngineOptions options = EngineOptionsOf(path) with { Log = null };
             PlanSummary plan = PlanSummary.Plan(path, options);
-            Remember(path, options.Context.ToString(), plan.ContextSize);
+            Remember(path, GoalOf(options), plan.ContextSize);
             return plan;
         }, ct);
 
     /// <summary>The last context a plan or a load gave: the path, the goal it was chosen by and the token count.</summary>
-    private (string Path, string Goal, int Size)? _lastContext;
+    private (string Path, (string, bool) Goal, int Size)? _lastContext;
 
-    private void Remember(string path, string goal, int size)
+    /// <summary>What a context was chosen by: the goal, and whether conversations come first, which moves the goals for
+    /// agents.</summary>
+    private static (string, bool) GoalOf(EngineOptions options) => (options.Context.ToString(), options.KvFirst);
+
+    private void Remember(string path, (string, bool) goal, int size)
     {
         lock (_lock)
         {
@@ -565,14 +569,15 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             {
                 return null;
             }
-            string goal = EngineOptionsOf(path).Context.ToString();
+            EngineOptions options = EngineOptionsOf(path);
+            string goal = options.Context.ToString();
             if (Current is { } m)
             {
                 return new ServerContext(m.Engine.ContextSize, goal, Planned: false);
             }
             lock (_lock)
             {
-                return _lastContext is { } last && last.Path == path && last.Goal == goal ? new ServerContext(last.Size, goal, Planned: true) : null;
+                return _lastContext is { } last && last.Path == path && last.Goal == GoalOf(options) ? new ServerContext(last.Size, goal, Planned: true) : null;
             }
         }
     }

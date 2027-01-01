@@ -86,6 +86,10 @@ internal static partial class ModelBuilder
         /// (<see cref="PlacementSolver.ChooseAgentContext"/>); null for plain auto.</summary>
         public int? AutoTarget { get; init; }
 
+        /// <summary>With <see cref="AutoTarget"/>: the longest a full context past
+        /// <see cref="Runtime.ContextSize.AgentTarget"/> may take to be read from nothing; null without that limit.</summary>
+        public double? AutoReadSeconds { get; init; }
+
         /// <summary>How the context was chosen (null = as given).</summary>
         public string? ContextNote { get; init; }
 
@@ -127,7 +131,7 @@ internal static partial class ModelBuilder
 
         /// <summary>These options with the context fixed at <paramref name="tokens"/>.</summary>
         public Options WithContext(int tokens, string? note) =>
-            this with { ContextSize = tokens, AutoContext = false, AutoTarget = null, ContextNote = note };
+            this with { ContextSize = tokens, AutoContext = false, AutoTarget = null, AutoReadSeconds = null, ContextNote = note };
 
         public int MaxBatch { get; init; } = 256;
 
@@ -262,7 +266,8 @@ internal static partial class ModelBuilder
 
         /// <summary>The engine's mapping: the context request (a count clamped to [16, the model's trained length]
         /// with a warning, max = the trained length, auto = chosen by the plan up to
-        /// <see cref="Runtime.ContextSize.AutoCeiling"/>), threads and the prefill batch resolved.</summary>
+        /// <see cref="Runtime.ContextSize.AutoCeiling"/>, for agents with conversations first up to
+        /// <see cref="Runtime.ContextSize.AgentCeiling"/>), threads and the prefill batch resolved.</summary>
         public static Options From(EngineOptions options, ModelConfig config, Action<string>? log)
         {
             int trained = Math.Max(16, config.ContextLength);
@@ -271,7 +276,8 @@ internal static partial class ModelBuilder
             string? note = null;
             if (request.IsAuto)
             {
-                context = Math.Min(trained, Runtime.ContextSize.AutoCeiling);
+                context = Math.Min(trained, options.KvFirst && !request.IsPlainAuto
+                    ? Runtime.ContextSize.AgentCeiling : Runtime.ContextSize.AutoCeiling);
             }
             else if (request.IsMax)
             {
@@ -289,7 +295,11 @@ internal static partial class ModelBuilder
             }
             return Build(options, context, note, log) with
             {
-                AutoContext = request.IsAuto, AutoTarget = request.Target, Kv = config.Kv,
+                AutoContext = request.IsAuto,
+                AutoTarget = !request.IsAgents ? request.Target
+                    : options.KvFirst ? Runtime.ContextSize.AgentCeiling : Runtime.ContextSize.AgentTarget,
+                AutoReadSeconds = request.IsAgents && options.KvFirst ? Runtime.ContextSize.AgentReadSeconds : null,
+                Kv = config.Kv,
             };
         }
 

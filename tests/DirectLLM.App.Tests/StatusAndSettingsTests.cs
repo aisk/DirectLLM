@@ -211,7 +211,7 @@ public class SettingsViewModelTests
         Assert.False(settings.IsContextCustom);
         foreach ((int mode, string? stored) in new (int, string?)[]
                  {
-                     (SettingsViewModel.ContextAgents, "auto:64K"), (SettingsViewModel.ContextChat, "auto"),
+                     (SettingsViewModel.ContextAgents, "auto:agents"), (SettingsViewModel.ContextChat, "auto"),
                      (SettingsViewModel.ContextMax, "max"), (SettingsViewModel.ContextAutomatic, null),
                  })
         {
@@ -229,7 +229,8 @@ public class SettingsViewModelTests
         await settings.SaveCommand.ExecuteAsync(null);
         Assert.Equal("auto:48K", store.Load().Load.Context);
         Assert.Equal((SettingsViewModel.ContextCustom, "auto:48K"), SettingsViewModel.ContextModeOf("auto:48K"));
-        Assert.Equal((SettingsViewModel.ContextAgents, ""), SettingsViewModel.ContextModeOf("auto:65536"));
+        Assert.Equal((SettingsViewModel.ContextAgents, ""), SettingsViewModel.ContextModeOf("auto:agents"));
+        Assert.Equal((SettingsViewModel.ContextCustom, "auto:64K"), SettingsViewModel.ContextModeOf("auto:64K")); // a target named
         Assert.Equal((SettingsViewModel.ContextChat, ""), SettingsViewModel.ContextModeOf("auto"));
         Assert.Equal((SettingsViewModel.ContextAutomatic, ""), SettingsViewModel.ContextModeOf(null));
     }

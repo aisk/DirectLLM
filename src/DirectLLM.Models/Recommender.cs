@@ -160,7 +160,7 @@ public sealed record Estimate
     /// <summary>The short fit label of a table row.</summary>
     public string FitLabel => Recommender.FitLabel(Fit);
 
-    /// <summary>The plan for code agents (<c>--context auto:64K</c>, what <c>dllm serve</c> loads); null when it
+    /// <summary>The plan for code agents (<c>--context auto:agents</c>, what <c>dllm serve</c> loads); null when it
     /// cannot be planned.</summary>
     internal PlacementPlan? AgentPlan { get; init; }
 
@@ -269,7 +269,7 @@ public static class Recommender
         {
             return new Estimate { Entry = entry, Error = error, Fit = FitKind.Cpu, Mix = mix };
         }
-        PlacementPlan? agent = PlanModel(entry.OpenHeader, hardware, ContextSize.AutoTarget(ContextSize.AgentTarget), kvFirst).Plan;
+        PlacementPlan? agent = PlanModel(entry.OpenHeader, hardware, ContextSize.Agents, kvFirst).Plan;
         return new Estimate { Entry = entry, Plan = plan, TokensPerSecond = plan.EstimatedTokensPerSecond, Fit = FitOf(plan), AgentPlan = agent, Mix = mix };
     }
 

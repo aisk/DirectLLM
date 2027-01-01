@@ -30,6 +30,7 @@ cpu batch: 512
 cpu context: 4096
 cpu context-batch: 4096 batch 512
 cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA0
+cpu agents-kv-first: 16384 Short mtp=False 0/28 head=False experts=on CPU #6B0A9C32EC3246D3
 1G ctx4k: 13/28 head=False experts=on CPU #49683825D8223BC0
 1G mtp: 13/28 head=False experts=on CPU #49683825D8223BC0
 1G ctx32k-b512: 1/28 head=True experts=on CPU #34709F541C032702
@@ -62,6 +63,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 1G context: 4096
 1G context-batch: 4096 batch 256
 1G agent: 16384 Short mtp=False 2/28 head=True experts=on CPU #F40C12F8C4B1B242
+1G agents-kv-first: 16384 Short mtp=False 2/28 head=True experts=on CPU #9466E1094D20CC96
 2G ctx4k: 28/28 head=True experts=on CPU #45E396FDDE100535
 2G mtp: 28/28 head=True experts=on CPU #45E396FDDE100535
 2G ctx32k-b512: 7/28 head=True experts=on CPU #6F21BF0EA5713048
@@ -94,6 +96,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 2G context: 4096
 2G context-batch: 4096 batch 512
 2G agent: 32768 Slow mtp=False 8/28 head=True experts=on CPU #52D2434DA71C163C
+2G agents-kv-first: 32768 Slow mtp=False 8/28 head=True experts=on CPU #AFF18BEBA89784A8
 4G ctx4k: 28/28 head=True experts=on CPU #331C970A22C75AA8
 4G mtp: 28/28 head=True experts=on CPU #331C970A22C75AA8
 4G ctx32k-b512: 23/28 head=True experts=on CPU #7681348796F69D3D
@@ -126,6 +129,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 4G context: 4096
 4G context-batch: 4096 batch 512
 4G agent: 32768 Slow mtp=False 23/28 head=True experts=on CPU #9016FFB855042637
+4G agents-kv-first: 32768 Slow mtp=False 23/28 head=True experts=on CPU #668FEE535C57EEC6
 6G ctx4k: 28/28 head=True experts=on CPU #7DFC49E0079E759C
 6G mtp: 28/28 head=True experts=on CPU #7DFC49E0079E759C
 6G ctx32k-b512: 28/28 head=True experts=on CPU #12FC8AFB00AC609C
@@ -158,6 +162,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 6G context: 4096
 6G context-batch: 4096 batch 512
 6G agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #74D49B6189649D77
+6G agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #94C8C874978BD944
 10G ctx4k: 28/28 head=True experts=on CPU #FE9A78097A0A511C
 10G mtp: 28/28 head=True experts=on CPU #FE9A78097A0A511C
 10G ctx32k-b512: 28/28 head=True experts=on CPU #79E5D0533A672E37
@@ -190,6 +195,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 10G context: 4096
 10G context-batch: 4096 batch 512
 10G agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #F0FEEA49E90A7FFF
+10G agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #222BBBCF8E88AE1A
 14G ctx4k: 28/28 head=True experts=on CPU #637E816EC4D37A36
 14G mtp: 28/28 head=True experts=on CPU #637E816EC4D37A36
 14G ctx32k-b512: 28/28 head=True experts=on CPU #FF5DFA3D344B2202
@@ -222,6 +228,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 14G context: 4096
 14G context-batch: 4096 batch 512
 14G agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #FAEA36D74FCF1BED
+14G agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #F991D5340F6638F1
 24G ctx4k: 28/28 head=True experts=on CPU #59F3CCF678540D8A
 24G mtp: 28/28 head=True experts=on CPU #59F3CCF678540D8A
 24G ctx32k-b512: 28/28 head=True experts=on CPU #8319B5468421C0F0
@@ -254,6 +261,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 24G context: 4096
 24G context-batch: 4096 batch 512
 24G agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #0D7D0618DC65C668
+24G agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #C2D2340077B4B2F3
 8G-ram8 ctx4k: 28/28 head=True experts=on CPU #B072A9AF8B03CE73
 8G-ram8 mtp: 28/28 head=True experts=on CPU #B072A9AF8B03CE73
 8G-ram8 ctx32k-b512: 28/28 head=True experts=on CPU #22EF642F6C550C5C
@@ -286,6 +294,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 8G-ram8 context: 4096
 8G-ram8 context-batch: 4096 batch 512
 8G-ram8 agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #61764307EE44F257
+8G-ram8 agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #FF3D34E7953730DA
 14G-ramlimit6 ctx4k: 28/28 head=True experts=on CPU #833B0526FA222F61
 14G-ramlimit6 mtp: 28/28 head=True experts=on CPU #833B0526FA222F61
 14G-ramlimit6 ctx32k-b512: 28/28 head=True experts=on CPU #2148EB141B8CE9B4
@@ -318,6 +327,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 14G-ramlimit6 context: 4096
 14G-ramlimit6 context-batch: 4096 batch 512
 14G-ramlimit6 agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #CD5ACB2C8008C0B2
+14G-ramlimit6 agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #0DF3BF8F4F34966D
 6G-uma ctx4k: 28/28 head=True experts=on CPU #F01882871D567F99
 6G-uma mtp: 28/28 head=True experts=on CPU #F01882871D567F99
 6G-uma ctx32k-b512: 28/28 head=True experts=on CPU #7677FD0D86916D69
@@ -350,6 +360,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 6G-uma context: 4096
 6G-uma context-batch: 4096 batch 512
 6G-uma agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #6762A4F31F1AECBF
+6G-uma agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #BF87F782B7FAA017
 14G-dml-unprobed ctx4k: 28/28 head=True experts=on CPU #7BB835C1855DFD7E
 14G-dml-unprobed mtp: 28/28 head=True experts=on CPU #7BB835C1855DFD7E
 14G-dml-unprobed ctx32k-b512: 28/28 head=True experts=on CPU #F2E19F9BFD172928
@@ -382,6 +393,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 14G-dml-unprobed context: 4096
 14G-dml-unprobed context-batch: 4096 batch 512
 14G-dml-unprobed agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #613FF8D84FB8881F
+14G-dml-unprobed agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #DC1589F6037788FF
 14G-dml-wins ctx4k: 28/28 head=True experts=on CPU #BD2D8449F61CC8E0
 14G-dml-wins mtp: 28/28 head=True experts=on CPU #BD2D8449F61CC8E0
 14G-dml-wins ctx32k-b512: 28/28 head=True experts=on CPU #D43F9357A200DFCC
@@ -414,6 +426,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 14G-dml-wins context: 4096
 14G-dml-wins context-batch: 4096 batch 512
 14G-dml-wins agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #053424FED8AC192B
+14G-dml-wins agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #80C8C1D9F394B189
 4G-default-cost ctx4k: 28/28 head=True experts=on CPU #331C970A22C75AA8
 4G-default-cost mtp: 28/28 head=True experts=on CPU #331C970A22C75AA8
 4G-default-cost ctx32k-b512: 23/28 head=True experts=on CPU #7681348796F69D3D
@@ -446,6 +459,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 4G-default-cost context: 4096
 4G-default-cost context-batch: 4096 batch 512
 4G-default-cost agent: 32768 Slow mtp=False 23/28 head=True experts=on CPU #9016FFB855042637
+4G-default-cost agents-kv-first: 32768 Slow mtp=False 23/28 head=True experts=on CPU #668FEE535C57EEC6
 10G-sata ctx4k: 28/28 head=True experts=on CPU #B10591F2B7313058
 10G-sata mtp: 28/28 head=True experts=on CPU #B10591F2B7313058
 10G-sata ctx32k-b512: 28/28 head=True experts=on CPU #E31139525EC51FCF
@@ -478,6 +492,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 10G-sata context: 4096
 10G-sata context-batch: 4096 batch 512
 10G-sata agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #32217DA2BD6572B0
+10G-sata agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #0D211A324610FE5F
 16G-probed ctx4k: 28/28 head=True experts=on CPU #F96605314D0A1A3D
 16G-probed mtp: 28/28 head=True experts=on CPU #F96605314D0A1A3D
 16G-probed ctx32k-b512: 28/28 head=True experts=on CPU #F5C096DC6BB7A3DE
@@ -514,3 +529,4 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 16G-probed context: 4096
 16G-probed context-batch: 4096 batch 512
 16G-probed agent: 40960 Ok mtp=False 28/28 head=True experts=on CPU #4276D3256E0EE0E4
+16G-probed agents-kv-first: 40960 Ok mtp=False 28/28 head=True experts=on CPU #261555828E8C379E

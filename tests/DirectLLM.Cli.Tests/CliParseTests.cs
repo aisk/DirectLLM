@@ -131,8 +131,8 @@ public class CliParseTests
     {
         Assert.True(CliOptions.ToEngineOptions(Parse("run -m model.gguf -p hi")).Context.IsAuto);
         Assert.True(CliOptions.ToEngineOptions(Parse("serve -m model.gguf --context max")).Context.IsMax);
-        // serve's clients are agents: auto:64K by default; run and plan stay on auto.
-        Assert.Equal(65536, CliOptions.ToEngineOptions(Parse("serve -m model.gguf")).Context.Target);
+        // serve's clients are agents: auto:agents by default; run and plan stay on auto.
+        Assert.Equal(ContextSize.Agents, CliOptions.ToEngineOptions(Parse("serve -m model.gguf")).Context);
         Assert.Null(CliOptions.ToEngineOptions(Parse("plan -m model.gguf")).Context.Target);
         Assert.Equal(49152, CliOptions.ToEngineOptions(Parse("plan -m model.gguf -c auto:48K")).Context.Target);
         Assert.NotEmpty(Parse("plan -m model.gguf -c auto:2K").Errors);

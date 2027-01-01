@@ -61,7 +61,7 @@ internal sealed class FakeEngineHost : IEngineHost
     public int? FixedContext(string path) => OptionsFor?.Invoke(path).Context switch
     {
         { Value: { } n } => Math.Min(n, TrainedContext),
-        { Target: not null } when AgentContext is { } c => Math.Min(c, TrainedContext),
+        { IsAuto: true, IsPlainAuto: false } when AgentContext is { } c => Math.Min(c, TrainedContext),
         _ => null,
     };
 
@@ -72,7 +72,7 @@ internal sealed class FakeEngineHost : IEngineHost
     /// <summary>The agent fit of a plan or load with an agent goal (<c>auto:N</c>); null for other goals.</summary>
     public AgentFit AgentGoalFit { get; set; } = AgentFit.Ok;
 
-    private AgentFit? FitFor(string path) => OptionsFor?.Invoke(path).Context.Target is not null ? AgentGoalFit : null;
+    private AgentFit? FitFor(string path) => OptionsFor?.Invoke(path).Context is { IsAuto: true, IsPlainAuto: false } ? AgentGoalFit : null;
 
     public void Raise() => Changed?.Invoke();
 

@@ -646,7 +646,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
         {
             _shell.Settings.Load = _shell.Settings.Load with
             {
-                Context = ContextSize.AutoTarget(ContextSize.AgentTarget).ToString(),
+                Context = ContextSize.Agents.ToString(),
             };
         }
         var plan = new PlanViewModel(path, _shell.LabelOf(path));
@@ -672,7 +672,7 @@ public sealed partial class ServerDashboardViewModel : ObservableObject
             }
         }
         // The context is the load's, or the plan's for the new settings (the planner clamps to the trained length:
-        // Qwen3 gives 40,960 for 64K), never the number asked for.
+        // Qwen3 gives 40,960 for 256K), never the number asked for.
         if (_shell.Host.Loaded is { } loaded)
         {
             Context = loaded.ContextSize;

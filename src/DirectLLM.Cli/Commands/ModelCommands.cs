@@ -279,7 +279,7 @@ internal static class ModelCommands
             yield return $"{title + ":",-17}{e.Name} {e.Quant}  ({e.Id}){(pick.Installed ? "  installed" : "")}";
             string size = pick.Installed ? $"{Format.GiB(e.Size)} on disk" : $"{Format.GiB(e.Size)} download";
             yield return title == "Best for agents" && pick.AgentPlan is not null
-                ? $"{"",-17}{size}, for agents {pick.AgentText} (dllm serve's default --context auto:64K)"
+                ? $"{"",-17}{size}, for agents {pick.AgentText} (dllm serve's default --context auto:agents)"
                 : $"{"",-17}{size}, {est} {pick.SpeedText}; {pick.FitText}";
             if (pick.Installed && installed?.GetValueOrDefault(e.Id) is { } path)
             {

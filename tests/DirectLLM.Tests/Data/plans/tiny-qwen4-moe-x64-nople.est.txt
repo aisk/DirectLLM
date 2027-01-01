@@ -29,6 +29,7 @@ cpu vision-mtp: 848.5513531299365 #37999D9F1E24B4CC
 cpu context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 848.6 tok/s at 4096, 895.4 empty and 701.6 (83%) with 65536 full; 598.1 (70%) with 131072 full
 cpu context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 848.6 tok/s at 4096, 895.4 empty and 701.6 (83%) with 65536 full; 598.1 (70%) with 131072 full
 cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
+cpu agents-kv-first: 598.0800644856962 #6859277CC668ECE2 (auto:agents: the target)
 1G ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 1G mtp: 391.7353649306294 #7BA5581077A5BF96
 1G ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -60,6 +61,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 1G context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 1G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 1G agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+1G agents-kv-first: 388.573297714529 #3AD5887D781C84BC (auto:agents: the largest that costs nothing up front; 262144 would cost GPU layers (7/8, head on CPU))
 2G ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 2G mtp: 391.7353649306294 #7BA5581077A5BF96
 2G ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -91,6 +93,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 2G context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 2G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 2G agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+2G agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 4G ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 4G mtp: 391.7353649306294 #7BA5581077A5BF96
 4G ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -122,6 +125,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 4G context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 4G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 4G agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+4G agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 6G ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 6G mtp: 391.7353649306294 #7BA5581077A5BF96
 6G ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -153,6 +157,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 6G context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 6G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 6G agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+6G agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 10G ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 10G mtp: 391.7353649306294 #7BA5581077A5BF96
 10G ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -184,6 +189,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 10G context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 10G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 10G agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+10G agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 14G ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 14G mtp: 391.7353649306294 #7BA5581077A5BF96
 14G ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -215,6 +221,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 14G context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 14G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 14G agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+14G agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 24G ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 24G mtp: 391.7353649306294 #7BA5581077A5BF96
 24G ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -246,6 +253,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 24G context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 24G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 24G agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+24G agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 8G-ram8 ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 8G-ram8 mtp: 391.7353649306294 #7BA5581077A5BF96
 8G-ram8 ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -302,6 +310,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 8G-ram8 context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 8G-ram8 context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 8G-ram8 agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+8G-ram8 agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 14G-ramlimit6 ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 14G-ramlimit6 mtp: 391.7353649306294 #7BA5581077A5BF96
 14G-ramlimit6 ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -333,6 +342,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 14G-ramlimit6 context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 14G-ramlimit6 context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 14G-ramlimit6 agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+14G-ramlimit6 agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 6G-uma ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 6G-uma mtp: 391.7353649306294 #7BA5581077A5BF96
 6G-uma ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -364,6 +374,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 6G-uma context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 6G-uma context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 6G-uma agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+6G-uma agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 14G-dml-unprobed ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 14G-dml-unprobed mtp: 391.7353649306294 #7BA5581077A5BF96
 14G-dml-unprobed ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -395,6 +406,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 14G-dml-unprobed context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 14G-dml-unprobed context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 14G-dml-unprobed agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+14G-dml-unprobed agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 14G-dml-wins ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 14G-dml-wins mtp: 391.7353649306294 #7BA5581077A5BF96
 14G-dml-wins ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -426,6 +438,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 14G-dml-wins context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 14G-dml-wins context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 14G-dml-wins agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+14G-dml-wins agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 4G-default-cost ctx4k: 283.35191992395727 #46FE834EB8D026DF
 4G-default-cost mtp: 283.35191992395727 #B3E3DF706AC59EB1
 4G-default-cost ctx32k-b512: 282.86604035879645 #0769D15A71D25F0A
@@ -457,6 +470,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 4G-default-cost context: auto: the auto ceiling (trained for 1048576); est. decode 283.4 tok/s at 4096, 287.3 empty and 279.5 (99%) with 131072 full
 4G-default-cost context-batch: auto: the auto ceiling (trained for 1048576); est. decode 283.4 tok/s at 4096, 287.3 empty and 279.5 (99%) with 131072 full
 4G-default-cost agent: 281.4350322763204 #B12C63EF404E953A (auto:64K: auto's 131072 is past the target)
+4G-default-cost agents-kv-first: 279.54939321487933 #FA53A83C9647FDCE (auto:agents: the target)
 10G-sata ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 10G-sata mtp: 391.7353649306294 #7BA5581077A5BF96
 10G-sata ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -488,6 +502,7 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 10G-sata context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 10G-sata context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 10G-sata agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+10G-sata agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)
 16G-probed ctx4k: 391.7353649306294 #7E67C26D9FD132F3
 16G-probed mtp: 391.7353649306294 #7BA5581077A5BF96
 16G-probed ctx32k-b512: 390.93307769348183 #01EC7C875AC099C5
@@ -523,3 +538,4 @@ cpu agent: 768.0896868507383 #A02C20016158C410 (auto:64K: the target)
 16G-probed context: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 16G-probed context-batch: auto: the auto ceiling (trained for 1048576); est. decode 391.7 tok/s at 4096, 398.2 empty and 385.5 (98%) with 131072 full
 16G-probed agent: 388.573297714529 #3AD5887D781C84BC (auto:64K: auto's 131072 is past the target)
+16G-probed agents-kv-first: 385.4708861374438 #F2B3F8F8DD0C739A (auto:agents: the target)

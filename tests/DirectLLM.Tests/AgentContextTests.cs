@@ -1,4 +1,5 @@
 using DirectLLM.Gpu;
+using DirectLLM.Model;
 using DirectLLM.Runtime;
 using static DirectLLM.TestSupport.PlannerInputs;
 
@@ -30,6 +31,56 @@ public class AgentContextTests
             Assert.Throws<ArgumentException>(() => ContextSize.Parse(bad));
         }
         Assert.Throws<ArgumentOutOfRangeException>(() => ContextSize.AutoTarget(2048));
+    }
+
+    /// <summary>The default goal is a value of its own, since conversations first decides what it aims at; a target the
+    /// user names may go as far, but never has the reading time as a limit.</summary>
+    [Fact]
+    public void TheDefaultGoalFollowsConversationsFirst()
+    {
+        ContextSize c = ContextSize.Parse("auto:agents");
+        Assert.Equal(ContextSize.Agents, c);
+        Assert.Equal("auto:agents", c.ToString());
+        Assert.True(c.IsAuto && c.IsAgents && !c.IsPlainAuto);
+        Assert.Null(c.Target);
+        ModelConfig config = Dense8B().Config with { ContextLength = 1 << 20 };
+        (int Ceiling, int? Target, double? Read) Of(ContextSize context, bool kvFirst)
+        {
+            ModelBuilder.Options o = ModelBuilder.Options.From(new EngineOptions { Context = context, KvFirst = kvFirst }, config, null);
+            Assert.True(o.AutoContext);
+            return (o.ContextSize, o.AutoTarget, o.AutoReadSeconds);
+        }
+        Assert.Equal((262144, 262144, ContextSize.AgentReadSeconds), Of(c, true));
+        Assert.Equal((131072, 65536, null), Of(c, false));
+        Assert.Equal((262144, 262144, null), Of(ContextSize.AutoTarget(262144), true));
+        Assert.Equal((131072, 262144, null), Of(ContextSize.AutoTarget(262144), false));
+        Assert.Equal((131072, null, null), Of(ContextSize.Auto, true));
+    }
+
+    /// <summary>Past 64K the default goal stops at the last step whose full context is read from nothing in time, says
+    /// so, and never gives less than without conversations first; a named target goes past it.</summary>
+    [Fact]
+    public void TheReadingTimeLimitsOnlyTheDefaultGoal()
+    {
+        ModelInventory dense = Inventory(8, moe: false);
+        ModelInventory inv = dense with { Config = dense.Config with { HeadCount = 8, HeadCountKv = 1, ContextLength = 262144 } };
+        HardwareInfo hw = M(24);
+        PlanOptions Of(double? read) => PlacementSolver.ChooseAgentContext(inv, _ => hw, Opts, 262144, 262144, read);
+        double Read(int ctx) => Plan(inv, hw, Opts with { ContextSize = ctx }).ReadSeconds;
+        PlanOptions named = Of(null);
+        Assert.Equal(262144, named.ContextSize);
+        Assert.Contains("the target", named.ContextNote);
+        Assert.Equal(262144, Of(Read(262144) + 1).ContextSize);
+
+        double limit = Read(180000);
+        PlanOptions limited = Of(limit);
+        Assert.InRange(limited.ContextSize, 131072, 180000);
+        Assert.True(Read(limited.ContextSize) <= limit && Read(limited.ContextSize + ContextSize.AutoFloor) > limit);
+        Assert.StartsWith("auto:agents: the largest within the reading time; ", limited.ContextNote);
+        Assert.Contains("min to read from nothing", limited.ContextNote);
+
+        int off = PlacementSolver.ChooseAgentContext(inv, _ => hw, Opts, ContextSize.AutoCeiling, ContextSize.AgentTarget).ContextSize;
+        Assert.True(Of(0.001).ContextSize >= off);
     }
 
     private static PlanOptions Agent(ModelInventory inv, HardwareInfo hw, int target = 65536, PlanOptions? o = null) =>

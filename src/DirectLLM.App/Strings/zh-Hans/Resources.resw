@@ -2033,7 +2033,7 @@
     <value>上下文大小</value>
   </data>
   <data name="Settings_ContextHint.Text" xml:space="preserve">
-    <value>自动：服务器开启时适合编程 Agent，否则适合聊天。自定义：auto、max、auto:64K 或 token 数（8192、32K）</value>
+    <value>自动：服务器开启时适合编程 Agent，否则适合聊天。自定义：auto、max、auto:agents、auto:64K 或 token 数（8192、32K）</value>
   </data>
   <data name="Dashboard_AgentsSlow" xml:space="preserve">
     <value>对编程 Agent 来说较慢：上下文满时估计 {0} tok/s。</value>
@@ -2054,7 +2054,7 @@
     <value>为 Agent 重新加载</value>
   </data>
   <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>以适合编程 Agent 的长上下文加载模型（放得下时为 64K）</value>
+    <value>以适合编程 Agent 的长上下文加载模型（最多 256K）</value>
   </data>
   <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
     <value>适合 Agent 的模型…</value>

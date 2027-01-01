@@ -143,7 +143,7 @@ internal static partial class ModelBuilder
         }
         if (options.AutoTarget is { } target)
         {
-            return PlacementSolver.ChooseAgentContext(inventory, at, o, options.ContextSize, target);
+            return PlacementSolver.ChooseAgentContext(inventory, at, o, options.ContextSize, target, options.AutoReadSeconds, options.AutoBatch);
         }
         (int context, string note) = PlacementSolver.ChooseContext(inventory, at, o, options.ContextSize);
         return o with { ContextSize = context, ContextNote = note };

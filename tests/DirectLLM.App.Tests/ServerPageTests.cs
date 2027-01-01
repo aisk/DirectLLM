@@ -295,7 +295,7 @@ public class ServerPageTests
         Assert.Null(s.Shell.Settings.Load.Context); // Automatic, as before
         s.Dialogs.PlanChoice = PlanChoice.Use;
         await s.Dashboard.ReloadForAgentsCommand.ExecuteAsync(null);
-        Assert.Equal("auto:64K", s.Shell.Settings.Load.Context); // the server is off: Automatic would load for chat
+        Assert.Equal("auto:agents", s.Shell.Settings.Load.Context); // the server is off: Automatic would load for chat
         Assert.Equal(2, s.Host.Loads);
         Assert.Equal(s.Host.Loaded!.ContextSize, s.Dashboard.Context); // the reload's context, not the number asked for
         Assert.Equal(AgentFit.Ok, s.Dashboard.Fit);
@@ -834,7 +834,7 @@ public class ServerPageTests
     }
 
     /// <summary>Automatic context (unset) aims at agents while the server is on (docs/design.md,
-    /// "Agent context in the app"): the host's options carry auto:64K, and the plan is taken again when the server
+    /// "Agent context in the app"): the host's options carry auto:agents, and the plan is taken again when the server
     /// starts or stops.</summary>
     [Fact]
     public async Task AutomaticContextFollowsTheServerSwitch()
@@ -847,7 +847,7 @@ public class ServerPageTests
         a.S.Shell.Refresh();
         Assert.Null(a.S.Shell.Settings.Load.Context);
         Assert.False(a.S.Shell.AutomaticForAgents);
-        Assert.True(a.S.Host.OptionsFor!("m.gguf").Context is { IsAuto: true, Target: null });
+        Assert.Equal(ContextSize.Auto, a.S.Host.OptionsFor!("m.gguf").Context);
         Assert.Equal(8192, a.S.Dashboard.Context);
         Assert.Null(a.S.Dashboard.Fit);
         Assert.True(a.S.Dashboard.CanReloadForAgents);
@@ -855,7 +855,7 @@ public class ServerPageTests
         await a.S.ServerView.StartCommand.ExecuteAsync(null);
         Assert.True(a.S.Server.IsRunning);
         Assert.True(a.S.Shell.AutomaticForAgents);
-        Assert.Equal(65536, a.S.Host.OptionsFor("m.gguf").Context.Target);
+        Assert.Equal(ContextSize.Agents, a.S.Host.OptionsFor("m.gguf").Context);
         Assert.Equal(40_960, a.S.Dashboard.Context); // planned again with the agent goal
         Assert.Equal(AgentFit.Ok, a.S.Dashboard.Fit);
         Assert.False(a.S.Dashboard.HasContextWarning);
@@ -865,7 +865,7 @@ public class ServerPageTests
         a.S.Shell.Settings.Load = a.S.Shell.Settings.Load with { Context = "auto" };
         a.S.Shell.Save();
         Assert.False(a.S.Shell.AutomaticForAgents);
-        Assert.Null(a.S.Host.OptionsFor("m.gguf").Context.Target);
+        Assert.Equal(ContextSize.Auto, a.S.Host.OptionsFor("m.gguf").Context);
     }
 
     [Theory]
@@ -914,7 +914,7 @@ public class ServerPageTests
         a.S.Host.AgentContext = 65_536;
         Assert.True(a.S.Dashboard.HasContextWarning);
         await a.S.Dashboard.ReloadForAgentsCommand.ExecuteAsync(null);
-        Assert.Equal("auto:64K", a.S.Shell.Settings.Load.Context);
+        Assert.Equal("auto:agents", a.S.Shell.Settings.Load.Context);
         Assert.Equal(40_960, a.S.Dashboard.Context); // the planner's clamp, not 65536
         Assert.Equal(0, a.S.Host.Loads); // not loaded: Use only saves
         string folder = await a.FolderAsync("codex", "codex.exe", "0.174.0");

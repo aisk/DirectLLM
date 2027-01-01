@@ -81,7 +81,7 @@ public sealed record PlanSummary
     /// context line).</summary>
     public required string PlanText { get; init; }
 
-    /// <summary>The goal the context was chosen by: "auto", "auto:64K", "max" or null when a count was given.</summary>
+    /// <summary>The goal the context was chosen by: "auto", "auto:agents", "auto:64K", "max" or null when a count was given.</summary>
     public string? Goal { get; init; }
 
     /// <summary>What agents are told at this context (<see cref="AgentWindow.For"/>).</summary>
@@ -111,7 +111,7 @@ public sealed record PlanSummary
     public bool SlowAgentDecode { get; init; }
     public bool SlowAgentPrefill { get; init; }
 
-    /// <summary>For a plain-auto plan under the agent minimum: the context <c>auto:64K</c> would give and its decode
+    /// <summary>For a plain-auto plan under the agent minimum: the context <c>auto:agents</c> would give and its decode
     /// estimate with the context half full; null otherwise.</summary>
     public (int Context, double TokensPerSecond)? AgentAlternative { get; init; }
 
@@ -158,7 +158,7 @@ public sealed record PlanSummary
                 default:
                     if (AgentAlternative is { } alt)
                     {
-                        lines.Add($"  For agents: --context auto:{ContextSize_.Short(ContextSize_.AgentTarget)} would give {alt.Context} tokens " +
+                        lines.Add($"  For agents: --context {ContextSize_.AgentsText} would give {alt.Context} tokens " +
                                   $"(est. {Recommender.Speed(alt.TokensPerSecond)} tok/s half full)");
                     }
                     else if (Goal is null && AgentWarnings.Count > 0)
@@ -187,7 +187,7 @@ public sealed record PlanSummary
 
     /// <summary>The summary of <paramref name="report"/>. <paramref name="goal"/>: the context goal the plan was made
     /// with (<see cref="ContextSize.ToString"/>). <paramref name="agent"/>: for a plain-auto plan, the plan the agent
-    /// goal (<c>auto:64K</c>) would make, named when it gives more than plain auto under the agent minimum.</summary>
+    /// goal (<c>auto:agents</c>) would make, named when it gives more than plain auto under the agent minimum.</summary>
     internal static PlanSummary From(PlanReport report, string path, string? goal = null, PlanReport? agent = null)
     {
         goal ??= GoalOf(report);
@@ -264,11 +264,11 @@ public sealed record PlanSummary
     {
         PlanReport report = Engine.Plan(path, options);
         PlanReport? agent = null;
-        if (options.Context.IsAuto && options.Context.Target is null && report.Plan.ContextSize < ContextSize_.AgentMinimum)
+        if (options.Context.IsPlainAuto && report.Plan.ContextSize < ContextSize_.AgentMinimum)
         {
             try
             {
-                agent = Engine.Plan(path, options with { Context = ContextSize_.AutoTarget(ContextSize_.AgentTarget) });
+                agent = Engine.Plan(path, options with { Context = ContextSize_.Agents });
                 _ = agent.Plan;
             }
             catch (Exception e) when (e is not OperationCanceledException)

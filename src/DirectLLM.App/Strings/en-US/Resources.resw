@@ -2182,7 +2182,7 @@ Result:
     <value>Context size</value>
   </data>
   <data name="Settings_ContextHint.Text" xml:space="preserve">
-    <value>Automatic: for code agents while the server is on, else for chat. Custom: auto, max, auto:64K or a number of tokens (8192, 32K)</value>
+    <value>Automatic: for code agents while the server is on, else for chat. Custom: auto, max, auto:agents, auto:64K or a number of tokens (8192, 32K)</value>
   </data>
   <data name="Dashboard_AgentsSlow" xml:space="preserve">
     <value>Slow for code agents: est. {0} tok/s with the context full.</value>
@@ -2205,7 +2205,7 @@ Result:
     <value>Reload for agents</value>
   </data>
   <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>Load the model with a long context for code agents (64K where it fits)</value>
+    <value>Load the model with a long context for code agents (up to 256K)</value>
   </data>
   <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
     <value>Models for agents…</value>

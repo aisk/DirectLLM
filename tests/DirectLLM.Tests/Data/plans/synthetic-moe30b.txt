@@ -30,6 +30,7 @@ cpu batch: 512
 cpu context: 8192
 cpu context-batch: 8192 batch 512
 cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
+cpu agents-kv-first: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #01DE398D0CEF4096
 1G ctx4k: 21/48 head=False experts=on CPU #09A46FA5405C7B8A
 1G mtp: 21/48 head=False experts=on CPU #09A46FA5405C7B8A
 1G ctx32k-b512: 4/48 head=False experts=on CPU #AB385C58DA46D8AC
@@ -62,6 +63,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 1G context: 4096
 1G context-batch: 4096 batch 128
 1G agent: 4096 Unfit mtp=False 21/48 head=False experts=on CPU #90EED1E1CEC30870
+1G agents-kv-first: 4096 Unfit mtp=False 21/48 head=False experts=on CPU #33BF438ABFF37C5A
 2G ctx4k: 48/48 head=True experts=on CPU (prefill: 22 VRAM slots) #C1A9668B5171F065
 2G mtp: 48/48 head=True experts=on CPU (prefill: 22 VRAM slots) #C1A9668B5171F065
 2G ctx32k-b512: 18/48 head=False experts=on CPU #C7FE4778B3337820
@@ -94,6 +96,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 2G context: 4096
 2G context-batch: 4096 batch 256
 2G agent: 8192 Unfit mtp=False 47/48 head=False experts=on CPU #66E28067D97D9D57
+2G agents-kv-first: 8192 Unfit mtp=False 47/48 head=False experts=on CPU #0CBFDADAD240FC1D
 4G ctx4k: 48/48 head=True experts=cached (608 slots) #D4C1937E38B53666
 4G mtp: 48/48 head=True experts=cached (608 slots) #D4C1937E38B53666
 4G ctx32k-b512: 45/48 head=False experts=on CPU #80E02BFB7D197AE9
@@ -126,6 +129,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 4G context: 8192
 4G context-batch: 8192 batch 512
 4G agent: 32768 Slow mtp=False 46/48 head=False experts=on CPU #C8990F7BD34C2C3D
+4G agents-kv-first: 32768 Slow mtp=False 46/48 head=False experts=on CPU #151E052A65697FC8
 6G ctx4k: 48/48 head=True experts=cached (1205 slots) #BF510AB788C4946C
 6G mtp: 48/48 head=True experts=cached (1205 slots) #BF510AB788C4946C
 6G ctx32k-b512: 48/48 head=True experts=cached (1182 slots) #8BFB71FF72C7E0FF
@@ -158,6 +162,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 6G context: 16384
 6G context-batch: 16384 batch 4096
 6G agent: 32768 Ok mtp=False 48/48 head=True experts=cached (1200 slots) #0D7C3304C45F2216
+6G agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (1200 slots) #273EA53720165EF3
 10G ctx4k: 48/48 head=True experts=cached (2447 slots) #6A1F0D45E55EC55E
 10G mtp: 48/48 head=True experts=cached (2447 slots) #6A1F0D45E55EC55E
 10G ctx32k-b512: 48/48 head=True experts=cached (2423 slots) #73C4C095157C9357
@@ -190,6 +195,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 10G context: 16384
 10G context-batch: 16384 batch 1024
 10G agent: 32768 Ok mtp=False 48/48 head=True experts=cached (2441 slots) #EF3B25038E8F269F
+10G agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (2441 slots) #5095434DA96C53E3
 14G ctx4k: 48/48 head=True experts=cached (3703 slots) #F75E1442ECCDE62B
 14G mtp: 48/48 head=True experts=cached (3703 slots) #F75E1442ECCDE62B
 14G ctx32k-b512: 48/48 head=True experts=cached (3679 slots) #B4846B74C090E53C
@@ -222,6 +228,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 14G context: 16384
 14G context-batch: 16384 batch 2048
 14G agent: 32768 Ok mtp=False 48/48 head=True experts=cached (3697 slots) #1C81B233213DBA42
+14G agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (3697 slots) #0012A1279CE8C4FA
 24G ctx4k: 48/48 head=True experts=resident #F1953F7A3351530F
 24G mtp: 48/48 head=True experts=resident #F1953F7A3351530F
 24G ctx32k-b512: 48/48 head=True experts=cached (5456 slots) #74006C781D27BF7F
@@ -254,6 +261,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 24G context: 8192
 24G context-batch: 8192 batch 512
 24G agent: 32768 Slow mtp=False 48/48 head=True experts=cached (5456 slots) #D94DDFA16B06B771
+24G agents-kv-first: 32768 Slow mtp=False 48/48 head=True experts=cached (5456 slots) #0044358D11F6F20E
 8G-ram8 ctx4k: 48/48 head=True experts=cached (1819 slots) #0C3E52F9147750E6
 8G-ram8 mtp: 48/48 head=True experts=cached (1819 slots) #0C3E52F9147750E6
 8G-ram8 ctx32k-b512: 48/48 head=True experts=cached (1795 slots) #79A6B822B24B5AF7
@@ -311,6 +319,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 8G-ram8 context: 8192
 8G-ram8 context-batch: 8192 batch 512
 8G-ram8 agent: 32768 Slow mtp=False 48/48 head=True experts=cached (1813 slots) #2961DC7DDEBC765C
+8G-ram8 agents-kv-first: 32768 Slow mtp=False 48/48 head=True experts=cached (1813 slots) #513C31AEB1A888DF
 14G-ramlimit6 ctx4k: 48/48 head=True experts=cached (3703 slots) #D797787C64BCCDD4
 14G-ramlimit6 mtp: 48/48 head=True experts=cached (3703 slots) #D797787C64BCCDD4
 14G-ramlimit6 ctx32k-b512: 48/48 head=True experts=cached (3679 slots) #5C3C0084E0DA5992
@@ -343,6 +352,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 14G-ramlimit6 context: 8192
 14G-ramlimit6 context-batch: 8192 batch 1024
 14G-ramlimit6 agent: 32768 Ok mtp=False 48/48 head=True experts=cached (3697 slots) #65AECF1D7BA517BB
+14G-ramlimit6 agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (3697 slots) #0405CA312C859139
 6G-uma ctx4k: 48/48 head=True experts=cached (1205 slots) #7CBD200AE23627BF
 6G-uma mtp: 48/48 head=True experts=cached (1205 slots) #7CBD200AE23627BF
 6G-uma ctx32k-b512: 48/48 head=True experts=cached (1182 slots) #8BFB71FF72C7E0FF
@@ -375,6 +385,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 6G-uma context: 16384
 6G-uma context-batch: 16384 batch 4096
 6G-uma agent: 32768 Ok mtp=False 48/48 head=True experts=cached (1200 slots) #0D7C3304C45F2216
+6G-uma agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (1200 slots) #273EA53720165EF3
 14G-dml-unprobed ctx4k: 48/48 head=True experts=cached (3703 slots) #43D418BA830A7CBF
 14G-dml-unprobed mtp: 48/48 head=True experts=cached (3703 slots) #43D418BA830A7CBF
 14G-dml-unprobed ctx32k-b512: 48/48 head=True experts=cached (3679 slots) #B4846B74C090E53C
@@ -407,6 +418,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 14G-dml-unprobed context: 16384
 14G-dml-unprobed context-batch: 16384 batch 2048
 14G-dml-unprobed agent: 32768 Ok mtp=False 48/48 head=True experts=cached (3697 slots) #1C81B233213DBA42
+14G-dml-unprobed agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (3697 slots) #0012A1279CE8C4FA
 14G-dml-wins ctx4k: 48/48 head=True experts=cached (3651 slots) #DA9F614D508B0EEB
 14G-dml-wins mtp: 48/48 head=True experts=cached (3651 slots) #DA9F614D508B0EEB
 14G-dml-wins ctx32k-b512: 48/48 head=True experts=cached (3563 slots) #218C4AB3C38EC7C9
@@ -439,6 +451,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 14G-dml-wins context: 16384
 14G-dml-wins context-batch: 16384 batch 2048
 14G-dml-wins agent: 32768 Ok mtp=False 48/48 head=True experts=cached (3582 slots) #3091434D36CF6638
+14G-dml-wins agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (3582 slots) #5E227186EC67E21F
 4G-default-cost ctx4k: 48/48 head=True experts=cached (608 slots) #D4C1937E38B53666
 4G-default-cost mtp: 48/48 head=True experts=cached (608 slots) #D4C1937E38B53666
 4G-default-cost ctx32k-b512: 45/48 head=False experts=on CPU #80E02BFB7D197AE9
@@ -471,6 +484,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 4G-default-cost context: 8192
 4G-default-cost context-batch: 8192 batch 512
 4G-default-cost agent: 32768 Slow mtp=False 46/48 head=False experts=on CPU #C8990F7BD34C2C3D
+4G-default-cost agents-kv-first: 32768 Slow mtp=False 46/48 head=False experts=on CPU #151E052A65697FC8
 10G-sata ctx4k: 48/48 head=True experts=cached (2447 slots) #F34768656CA9DBDD
 10G-sata mtp: 48/48 head=True experts=cached (2447 slots) #F34768656CA9DBDD
 10G-sata ctx32k-b512: 48/48 head=True experts=cached (2423 slots) #F0D141DA8A030294
@@ -503,6 +517,7 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 10G-sata context: 8192
 10G-sata context-batch: 8192 batch 1024
 10G-sata agent: 32768 Ok mtp=False 48/48 head=True experts=cached (2441 slots) #0D5D1D51FFB8AE2E
+10G-sata agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (2441 slots) #7A5E630A6BC3B8C6
 16G-probed ctx4k: 48/48 head=True experts=cached (4218 slots) #F0E6DC123CBDBA61
 16G-probed mtp: 48/48 head=True experts=cached (4218 slots) #F0E6DC123CBDBA61
 16G-probed ctx32k-b512: 48/48 head=True experts=cached (4194 slots) #3A820C58F1D43753
@@ -539,3 +554,4 @@ cpu agent: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #7C4ECFD162CF35D8
 16G-probed context: 16384
 16G-probed context-batch: 16384 batch 2048
 16G-probed agent: 32768 Ok mtp=False 48/48 head=True experts=cached (4213 slots) #E0010983CBC5D598
+16G-probed agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (4213 slots) #17319BC6A17F66EC

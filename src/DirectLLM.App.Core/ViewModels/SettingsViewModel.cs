@@ -54,7 +54,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     internal const int ContextAutomatic = 0, ContextAgents = 1, ContextChat = 2, ContextMax = 3, ContextCustom = 4;
 
     /// <summary>The choices of Context: Automatic (unset: for agents while the server is on at load, else for chat),
-    /// for code agents (<c>auto:64K</c>), for chat (<c>auto</c>), maximum (<c>max</c>), custom.</summary>
+    /// for code agents (<c>auto:agents</c>), for chat (<c>auto</c>), maximum (<c>max</c>), custom.</summary>
     public IReadOnlyList<string> ContextModes { get; } =
     [
         Loc.Get("Settings_ContextAutomatic"), Loc.Get("Settings_ContextAgents"), Loc.Get("Settings_ContextChat"),
@@ -96,8 +96,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         }
         return c switch
         {
-            { Target: Runtime.ContextSize.AgentTarget } => (ContextAgents, ""),
-            { IsAuto: true, Target: null } => (ContextChat, ""),
+            { IsAgents: true } => (ContextAgents, ""),
+            { IsPlainAuto: true } => (ContextChat, ""),
             { IsMax: true } => (ContextMax, ""),
             _ => (ContextCustom, stored),
         };
@@ -106,7 +106,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     /// <summary>The stored <see cref="LoadSettings.Context"/> of a choice (null for Automatic).</summary>
     private string? StoredContext(string? custom) => ContextModeIndex switch
     {
-        ContextAgents => Runtime.ContextSize.AutoTarget(Runtime.ContextSize.AgentTarget).ToString(),
+        ContextAgents => Runtime.ContextSize.AgentsText,
         ContextChat => "auto",
         ContextMax => "max",
         ContextCustom => custom ?? "auto",
