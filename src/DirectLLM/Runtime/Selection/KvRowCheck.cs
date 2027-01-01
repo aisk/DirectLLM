@@ -101,7 +101,7 @@ internal static class KvRowCheck
         {
             if (wrong(form, paths) is { } why)
             {
-                throw new InvalidOperationException($"{paths.Kv.Id} KV rows do not work on this adapter and driver ({why}); load with fp16 rows");
+                throw new InvalidOperationException($"{paths.Kv.Id} KV rows do not work on this adapter and driver ({why}); load with fp16 rows, or have them checked again after dllm calibrate --reset");
             }
         }
     }
@@ -270,12 +270,13 @@ internal static class KvRowCheck
 
 /// <summary>The results of checks that are no selector's, kept in the adapter's <see cref="KernelFile"/> under
 /// <paramref name="id"/>, with the calibration's crash guard (<see cref="KernelFile.Trying"/>). A check whose process
-/// ended while it ran does not run again where another kernel can take its place: it stands as refused. Where none
-/// can, it runs once more, as a closed app leaves the mark too, and is refused after
-/// <see cref="KernelCalibration.MaxCrashes"/> in a row.</summary>
+/// ended, or whose device was lost, while it ran does not run again where another kernel can take its place: it stands
+/// as refused. Where none can, it runs once more, as a closed app leaves the mark too and another program may cost the
+/// device, and is refused after <see cref="KernelCalibration.MaxCrashes"/> in a row.</summary>
 internal sealed class KvCheckResults(string key, string? directory, string id, string stamp, GpuDevice? device, Action<string>? log) : IDisposable
 {
-    /// <summary>A calibration in another process may hold the file; the checks then run unguarded and are not kept.</summary>
+    /// <summary>A calibration in another process may hold the file; the checks then run unguarded and are not kept, but what
+    /// the file refuses stays refused.</summary>
     private static readonly TimeSpan s_wait = TimeSpan.FromSeconds(2);
 
     private SelectorRecord? _results = KernelStore.Read(key, directory)?.Selector(id) is { } r && r.Stamp == stamp ? r : null;
@@ -300,7 +301,7 @@ internal sealed class KvCheckResults(string key, string? directory, string id, s
         }
         if (r.Crashes > 0 && !last)
         {
-            return $"{name}: the process ended while its check ran (crash guard; dllm calibrate --reset clears it)";
+            return $"{name}: an earlier check of it ended the process or lost the device (crash guard; dllm calibrate --reset clears it)";
         }
         Ran++;
         Mark(TryingMarker.ForThisProcess(id, name));
@@ -309,21 +310,27 @@ internal sealed class KvCheckResults(string key, string? directory, string id, s
             CheckResult result = run();
             (r.Status, r.Reason) = (result.Passed ? CandidateStatus.Checked : CandidateStatus.Rejected, result.Passed ? null : result.Reason ?? name);
             r.Error = double.IsFinite(result.Error) ? result.Error : null;
+            r.Crashes = 0;
             return r.Reason;
         }
         catch (Exception e) when (e is not (OutOfMemoryException or OperationCanceledException))
         {
-            if (device?.IsLost == true)
+            if (e is DeviceRemovedException || device?.IsLost == true)
             {
-                (r.Status, r.Reason) = (CandidateStatus.Blacklisted, $"{name}: the device was removed during its check: {e.Message}");
+                r.Reason = $"{name}: the device was lost during its check: {e.Message}";
+                if (++r.Crashes >= KernelCalibration.MaxCrashes)
+                {
+                    r.Status = CandidateStatus.Blacklisted;
+                }
                 throw;
             }
             device?.DiscardPendingWork();
+            r.Crashes = 0;
             return $"{name}: {e.Message}"; // no result: the next load tries it again
         }
         finally
         {
-            (r.Crashes, r.MeasuredUtc) = (0, DateTime.UtcNow);
+            r.MeasuredUtc = DateTime.UtcNow;
             Mark(null);
         }
     }
@@ -336,7 +343,7 @@ internal sealed class KvCheckResults(string key, string? directory, string id, s
     private void Open()
     {
         _held = KernelStore.Lock(key, directory, s_wait);
-        _file = (_held is null ? null : KernelStore.Load(key, directory)) ?? new KernelFile { Key = key };
+        _file = (_held is null ? KernelStore.Read(key, directory) : KernelStore.Load(key, directory)) ?? new KernelFile { Key = key };
         if (_file.Selector(id) is not { } rec || rec.Stamp != stamp)
         {
             _file.Selectors[id] = rec = new SelectorRecord

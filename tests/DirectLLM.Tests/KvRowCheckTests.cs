@@ -140,6 +140,59 @@ public class KvCheckResultsTests
         Crash(dir.Path, "head");
         Assert.Contains("crash guard", Check(dir.Path, "head", NotRun, last: true, stamp: "t"));
     }
+
+    /// <summary>A lost device counts as one crash: something else may have cost it.</summary>
+    [Fact]
+    public void ALostDeviceCountsAsACrash()
+    {
+        using var dir = new TempDir();
+        static CheckResult Lose() => throw new DeviceRemovedException("gone");
+        foreach ((string name, bool last) in new[] { ("tile", false), ("pack", true), ("head", true) })
+        {
+            Assert.Throws<DeviceRemovedException>(() => Check(dir.Path, name, Lose, last));
+            Assert.Null(KernelStore.Read(Key, dir.Path)!.Trying);
+        }
+        Assert.Contains("crash guard", Check(dir.Path, "tile", NotRun, last: false, stamp: "t"));
+        Assert.Null(Check(dir.Path, "pack", Right, last: true, stamp: "t"));
+        Assert.Throws<DeviceRemovedException>(() => Check(dir.Path, "pack", Lose, last: true, stamp: "u")); // the first in a row again
+        Assert.Throws<DeviceRemovedException>(() => Check(dir.Path, "head", Lose, last: true, stamp: "t"));
+        Assert.Contains("gone", Check(dir.Path, "head", NotRun, last: true, stamp: "t"));
+    }
+
+    /// <summary>While a calibration holds the file nothing is kept, and what the file refuses stays refused.</summary>
+    [Fact]
+    public void AHeldFileIsReadButNotWritten()
+    {
+        using var dir = new TempDir();
+        Assert.Throws<DeviceRemovedException>(() => Check(dir.Path, "tile", () => throw new DeviceRemovedException("gone"), last: false));
+        Check(dir.Path, "wrong", () => new CheckResult(false, 0.4, "off"), last: false);
+        using var taken = new ManualResetEventSlim();
+        using var done = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            using IDisposable? held = KernelStore.Lock(Key, dir.Path, TimeSpan.FromSeconds(10));
+            taken.Set();
+            done.Wait();
+        });
+        holder.Start();
+        try
+        {
+            taken.Wait();
+            foreach (string stamp in new[] { "s", "t" })
+            {
+                Assert.Contains("crash guard", Check(dir.Path, "tile", NotRun, last: false, stamp));
+            }
+            using var results = new KvCheckResults(Key, dir.Path, Id, "s", null, null);
+            Assert.Null(results.Check("new", Right, last: false));
+            Assert.Equal("off", results.Check("wrong", NotRun, last: false));
+        }
+        finally
+        {
+            done.Set();
+            holder.Join();
+        }
+        Assert.Null(KernelStore.Read(Key, dir.Path)!.Selector(Id)!.Candidate("new"));
+    }
 }
 
 /// <summary>The check on a device: the kernels pass it, and a second load reads the results.</summary>

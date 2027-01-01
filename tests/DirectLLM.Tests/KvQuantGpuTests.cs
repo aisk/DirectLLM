@@ -338,6 +338,7 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
     [InlineData("q8h", 16, 2, 256, 1, 2049, 0)]
     [InlineData("q8h", 16, 4, 256, 9, 130, 0)]
     [InlineData("q8h", 32, 2, 128, 1, 700, 0)]
+    [InlineData("q8h", 32, 2, 128, 7, 193, 0)]
     [InlineData("q8h", 32, 2, 128, 20, 300, 0)]
     [InlineData("q8h", 32, 2, 128, 20, 300, 150)]
     [InlineData("q8h", 8, 1, 128, 1, 300, 0)]

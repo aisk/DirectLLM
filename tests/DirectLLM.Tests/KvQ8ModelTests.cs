@@ -33,7 +33,7 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
     private static string Widened(string model) => model == Qwen4 || model.EndsWith("-f32", StringComparison.Ordinal) ? model : model + Wide;
 
     private Engine Load(string model, string where, KvFormats kv, int batch = 64, string? disk = null, int context = 1024,
-        SpeculativeOptions? speculative = null)
+        SpeculativeOptions? speculative = null, TiledAttentionMode tile = TiledAttentionMode.Auto)
     {
         fixture.Require();
         EngineOptions o = KvQ8CpuTests.Options(kv, disk);
@@ -43,7 +43,7 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
             Device = ComputeDevice.Gpu,
             AdapterIndex = fixture.AdapterIndex,
             Speculative = speculative ?? o.Speculative,
-            Debug = o.Debug with { PrefillBatch = batch, Kernels = s_fp32 },
+            Debug = o.Debug with { PrefillBatch = batch, Kernels = s_fp32, TiledAttention = tile },
         };
         int layers;
         using (Gguf.GgufFile f = Gguf.GgufFile.Open(PathOf(model)))
@@ -143,6 +143,32 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
             float[] Last(byte[] rows, byte[] other, KvFormat f) =>
                 KvQuantChecks.Values(rows[^Math.Min(rows.Length, other.Length)..], f, config.HeadDim);
         }
+    }
+
+    /// <summary>With one kernel for every batch the prompt in small batches gives the logits of the whole one, far inside
+    /// <see cref="MatchesTheCpu"/>'s bounds for Muse Glimmer. Grouped only from 16 tokens up: below, attn_group.hlsl cuts
+    /// the keys finer, and that rounding moves int8 values a step (1.2E-3 in batches of 7, 4E-5 with fp16 rows).</summary>
+    [SkippableTheory]
+    [InlineData("muse-glimmer-f32", "PerHead", 7)]
+    [InlineData("muse-glimmer-grouped-f32", "PerHead", 7)]
+    [InlineData("muse-glimmer-grouped-f32", "Off", 20)]
+    public void OneKernelGivesTheSameInSmallBatches(string model, string mode, int small)
+    {
+        int[] tokens = KvQ8CpuTests.Tokens(200, 1), next = KvQ8CpuTests.Tokens(8, 2);
+        int vocab = 0;
+        float[] Run(int batch)
+        {
+            using Engine engine = Load(model, All, KvFormats.Q8Head, batch, tile: Enum.Parse<TiledAttentionMode>(mode));
+            GpuKernels kernels = engine.Model.Owned.OfType<GpuBackend>().Single().Kernels;
+            ModelConfig c = engine.Config;
+            Assert.False(kernels.UsesTiledAttention(batch, 0, c.HeadCount, c.HeadCountKv, c.HeadDim));
+            Assert.Equal(mode == "Off", kernels.UsesGroupedAttention(c.HeadCount, c.HeadCountKv, c.HeadDim));
+            vocab = c.VocabSize;
+            using Session s = engine.CreateSession();
+            return [.. s.EvalAll(tokens), .. KvQ8CpuTests.Decode(s, next)];
+        }
+        float[] whole = Run(256);
+        NearMost($"batches of {small}, {mode}", Run(small), whole, vocab, 1e-5, 1e-4);
     }
 
     /// <summary>A saved state in another session and a session cut back to it go on bit for bit
