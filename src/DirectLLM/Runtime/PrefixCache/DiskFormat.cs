@@ -77,7 +77,7 @@ internal static class DiskFormat
         int size = (int)LayerBlockBytes(l);
         int ratio = Math.Max(1, l.PoolRatio);
         // Rows that are not there would be written as zeros, under a checksum that says they are right.
-        if (start < s.Start || start + rows > s.Length || (s.Start | start) % ratio != 0)
+        if (start < s.Start || start + rows > s.Length || s.Start % ratio != 0 || start % ratio != 0)
         {
             throw new InvalidOperationException(
                 $"rows [{start}, {start + rows}) of a state that holds [{s.Start}, {s.Length}), pools of {ratio}");

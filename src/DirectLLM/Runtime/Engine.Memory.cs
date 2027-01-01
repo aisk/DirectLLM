@@ -73,7 +73,7 @@ public sealed partial class Engine
     }
 
     /// <summary>Under a background lease: held conversations that nobody returned to leave VRAM
-    /// (<see cref="Session.ExpireHoldWhenIdle"/>). Writing one may take many seconds, so a request that arrives ends it.</summary>
+    /// (<see cref="Session.ExpireHold"/>). Writing one may take many seconds, so a request that arrives ends it.</summary>
     private void ExpireHolds()
     {
         if (PrefixStore is null)
@@ -85,17 +85,10 @@ public sealed partial class Engine
         {
             return;
         }
-        var arrived = new CancellationTokenSource(); // not disposed: a last tick of the timer may still use it
-        using var watch = new Timer(_ =>
-        {
-            if (Gate.Waiting > 0)
-            {
-                arrived.Cancel();
-            }
-        }, null, 50, 50);
+        using var watch = new RequestWatch(Gate);
         foreach (Session s in holding)
         {
-            s.ExpireHoldWhenIdle(arrived.Token);
+            s.ExpireHold(watch.Arrived);
         }
     }
 

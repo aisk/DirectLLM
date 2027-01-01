@@ -18,6 +18,10 @@ public sealed partial class Session
         /// <summary>Bytes of its caches, taken when it was set aside (readable from any thread, as its length is).</summary>
         public long Bytes { get; init; }
 
+        /// <summary><see cref="_displaced"/> and <see cref="_returned"/>.</summary>
+        public bool Displaced { get; init; }
+        public bool Returned { get; init; }
+
         /// <summary>When it was set aside, or last found no place outside VRAM (a timestamp of the store's clock).</summary>
         public long Since { get; init; }
     }
@@ -185,7 +189,7 @@ public sealed partial class Session
                 }
             }
         }
-        _held = CurrentState() with { Bytes = _kv.AllocatedBytes + (_spec?.Kv.AllocatedBytes ?? 0), Since = store.Time.GetTimestamp() };
+        _held = CurrentState() with { Bytes = _kv.AllocatedBytes + (_spec?.Kv.AllocatedBytes ?? 0), Since = store.Time.GetTimestamp(), Displaced = true };
         UseState(new HeldState(kv, spec, [], 0, false, null));
         _engine.Log($"prefix-cache: holding {_held.Kv.Length} tokens in VRAM, this request runs in a temporary KV " +
                     $"({(SideKvBytes(positions) is var size ? size.Vram + size.Host : 0) >> 20} MiB)");
@@ -195,12 +199,13 @@ public sealed partial class Session
     /// <summary>The session's fields of its current state. A shared logits buffer is copied: the next decode step writes
     /// it.</summary>
     private HeldState CurrentState() => new(_kv, _spec, _anchors, _livePromptLength, _liveNoDisk,
-        _lastLogitsShared ? (float[]?)_lastLogits?.Clone() : _lastLogits);
+        _lastLogitsShared ? (float[]?)_lastLogits?.Clone() : _lastLogits) { Displaced = _displaced, Returned = _returned };
 
     private void UseState(HeldState s)
     {
         (_kv, _spec, _anchors) = (s.Kv, s.Spec, s.Anchors);
         (_livePromptLength, _liveNoDisk) = (s.PromptLength, s.NoDisk);
+        (_displaced, _returned) = (s.Displaced, s.Returned);
         (_lastLogits, _lastLogitsShared) = (s.LastLogits, false);
     }
 
@@ -296,22 +301,14 @@ public sealed partial class Session
         }
     }
 
-    /// <summary>Under the gate: whether the held conversation is past <see cref="PrefixCacheOptions.HoldLimit"/>.</summary>
-    private bool HoldExpired(PrefixStore store) =>
-        _held is { } held && store.Time.GetElapsedTime(held.Since) >= store.Options.HoldLimit;
-
-    /// <summary>A held conversation that nobody returned to goes to RAM or disk and frees its VRAM, or stays held when
-    /// neither takes it.</summary>
-    private void ExpireHold(PrefixStore store, List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct) =>
-        GiveWay(_kv.Length, $"nobody returned to it for {store.Options.HoldLimit.TotalMinutes:F0} minutes", evicted, ref ev, ct,
-            mayDrop: false);
-
-    /// <summary><see cref="ExpireHold(PrefixStore, List{Eviction}, ref PrefixEvent, CancellationToken)"/> under a background
-    /// lease, not during a turn. A request that arrives cancels <paramref name="ct"/>: it stays held, and the next time goes
-    /// on after the files written.</summary>
-    internal void ExpireHoldWhenIdle(CancellationToken ct)
+    /// <summary>Under a background lease: a held conversation that nobody returned to for
+    /// <see cref="PrefixCacheOptions.HoldLimit"/> goes to RAM or disk and frees its VRAM, or stays held when neither takes it.
+    /// Not during a turn, and never before a request, which would wait for another conversation's write. A request that
+    /// arrives cancels <paramref name="ct"/>: it stays held, and the next time goes on after the files written.</summary>
+    internal void ExpireHold(CancellationToken ct)
     {
-        if (_disposed || _inTurn || _generation != _engine.Generation || _engine.PrefixStore is not { } store || !HoldExpired(store))
+        if (_disposed || _inTurn || _generation != _engine.Generation || _engine.PrefixStore is not { } store ||
+            _held is not { } held || store.Time.GetElapsedTime(held.Since) < store.Options.HoldLimit)
         {
             return;
         }
@@ -319,7 +316,8 @@ public sealed partial class Session
         var ev = new PrefixEvent();
         try
         {
-            ExpireHold(store, evicted, ref ev, ct);
+            GiveWay(_kv.Length, $"nobody returned to it for {store.Options.HoldLimit.TotalMinutes:F0} minutes", evicted, ref ev,
+                ct, mayDrop: false);
         }
         catch (OperationCanceledException)
         {

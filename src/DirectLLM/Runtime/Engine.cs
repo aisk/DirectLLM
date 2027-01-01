@@ -557,7 +557,7 @@ public sealed partial class Engine : IDisposable
             if ((triggers & DiskTriggers.Evicted) != 0 &&
                 Session.JobFor(e.Snapshot, disk, DiskTriggers.Evicted, PrefixRates.PrefillTokensPerSecond, default) is { } job)
             {
-                disk.Enqueue(job, Math.Max(disk.Options.MaxQueuedBytes, store.BudgetBytes / 4));
+                disk.Enqueue(job, Math.Max(disk.Options.QueueLimit(store.BudgetBytes), store.BudgetBytes / 4));
             }
         };
     }

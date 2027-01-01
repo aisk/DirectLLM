@@ -224,6 +224,8 @@ public sealed partial class Session : IDisposable
         {
             DraftLayouts = _spec?.Kv.Layouts,
             NoDisk = _liveNoDisk,
+            Displaced = _displaced,
+            Returned = _returned,
         };
     }
 
@@ -319,6 +321,7 @@ public sealed partial class Session : IDisposable
         _kv.Restore(state.Main, _restoreMedia);
         _spec?.Restore(state.Draft, _kv.Length);
         _livePromptLength = state.PromptLength;
+        (_displaced, _returned) = (state.Displaced, state.Returned);
         SetLiveAnchors(state.Anchors);
     }
 
@@ -327,6 +330,7 @@ public sealed partial class Session : IDisposable
     {
         _lastLogits = null;
         _livePromptLength = 0;
+        _displaced = _returned = false;
         SetLiveAnchors([]);
         _kv.Clear();
         _spec?.Clear();
@@ -437,6 +441,7 @@ public sealed partial class Session : IDisposable
             if (cachePrompt && lcp == tokens.Count && lcp == _kv.Length && _lastLogits != null)
             {
                 reused = lcp;
+                _returned |= _displaced;
                 _lastPrefix = new PrefixEvent { Source = PrefixSource.Live, HeldTokens = Held.Tokens, HeldBytes = Held.Bytes };
                 return _lastLogitsShared ? (float[])_lastLogits.Clone() : _lastLogits;
             }

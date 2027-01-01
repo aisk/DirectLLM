@@ -159,6 +159,13 @@ internal sealed partial class DiskPrefixStore
                 _writingNow = false;
                 throw;
             }
+            if (limits.Cancellation.IsCancellationRequested)
+            {
+                // Perhaps with the writer still at its file; nothing may be reserved or evicted for this write.
+                _writingNow = false;
+                Monitor.PulseAll(_jobs);
+                return new DiskWriteResult(0, 0, "cancelled");
+            }
         }
         try
         {
@@ -278,9 +285,10 @@ internal sealed partial class DiskPrefixStore
         }
         DateOnly day = Today;
         bool exempt = job.Trigger == DiskTriggers.StableHead && !Options.HardWriteCap;
-        if (!Ledger.TryReserve(need, WriteCapBytes, day, exempt, out refusal))
+        double share = limits?.CapShare ?? 1;
+        if (!Ledger.TryReserve(need, share < 1 ? (long)(share * WriteCapBytes) : WriteCapBytes, day, exempt, out refusal))
         {
-            return Refused(refusal!);
+            return Refused(share < 1 ? $"{refusal}; the rest is for conversations that came back" : refusal!);
         }
         long written = 0, spent = 0;
         int files = 0, previousPosition = 0;

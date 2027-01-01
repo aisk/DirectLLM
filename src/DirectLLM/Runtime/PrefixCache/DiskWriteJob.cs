@@ -36,6 +36,20 @@ internal sealed record DiskTierOptions
     /// conversation above it is written straight from the live cache.</summary>
     public long MaxQueuedBytes { get; init; } = 1L << 30;
 
+    /// <summary>The same without a RAM budget: the PC has no RAM to spare then.</summary>
+    public long MaxQueuedBytesWithoutRam { get; init; } = 256L << 20;
+
+    /// <summary>The bound on the queued jobs beside a RAM budget of <paramref name="budget"/>.</summary>
+    public long QueueLimit(long budget) => budget > 0 ? MaxQueuedBytes : MaxQueuedBytesWithoutRam;
+
+    /// <summary>T6: a conversation that nobody returned to yet is written only when reading it again takes this long. Else
+    /// every sub-agent's would be, which ends with its task.</summary>
+    public double SpillUnprovenSeconds { get; init; } = 30;
+
+    /// <summary>T6: such a conversation is written only while the day's writes, its own included, stay under this share of the
+    /// cap, so that those somebody returns to find room.</summary>
+    public double SpillUnprovenCapShare { get; init; } = 0.5;
+
     /// <summary>A write that a request waits for (T6) may be estimated at this share of the prefill it saves.</summary>
     public double SpillCostShare { get; init; } = 0.25;
 
@@ -71,6 +85,9 @@ internal sealed record DiskWriteLimits
 {
     /// <summary>The write may be estimated at this share of the prefix's prefill.</summary>
     public double CostShare { get; init; } = double.PositiveInfinity;
+
+    /// <summary>The day's writes may reach this share of their cap with it.</summary>
+    public double CapShare { get; init; } = 1;
 
     /// <summary>The write stops after twice its estimate, at least a second, and at most this.</summary>
     public required double Seconds { get; init; }

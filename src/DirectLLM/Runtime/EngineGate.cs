@@ -236,3 +236,24 @@ internal sealed class EngineGate
         }
     }
 }
+
+/// <summary>Says when a request waits for the gate, to the work that holds it and can stop early.</summary>
+internal sealed class RequestWatch : IDisposable
+{
+    // Not disposed: a last tick of the timer may still use it.
+    private readonly CancellationTokenSource _arrived = new();
+    private readonly Timer _timer;
+
+    public RequestWatch(EngineGate gate) => _timer = new Timer(_ =>
+    {
+        if (gate.Waiting > 0)
+        {
+            _arrived.Cancel();
+        }
+    }, null, 0, 50);
+
+    /// <summary>Cancelled once a request waits.</summary>
+    public CancellationToken Arrived => _arrived.Token;
+
+    public void Dispose() => _timer.Dispose();
+}

@@ -60,6 +60,10 @@ internal sealed class SessionSnapshot
     /// <summary>Whether the state came from a request with <c>cache_prompt: false</c>: never written to disk.</summary>
     public bool NoDisk { get; set; }
 
+    /// <summary>The conversation left the live cache before, and whether a request then returned to it (T6).</summary>
+    public bool Displaced { get; init; }
+    public bool Returned { get; init; }
+
     /// <summary>Positions in the cache.</summary>
     public int Length => Main.Length;
 

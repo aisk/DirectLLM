@@ -139,11 +139,6 @@ public sealed partial class Session
             bool back = l.Decision.RestoreEntryId == HeldEntryId;
             string? tooLarge = back ? null : SideKvRefusal(store, SidePositions(n, maxTokens, RestoreLength(store, l)));
             mayHold = tooLarge is null;
-            if (!back && tooLarge is null && HoldExpired(store))
-            {
-                ExpireHold(store, evicted, ref ev, ct);
-                l = Look(store, prompt, media, LiveCommonPrefix(tokens, media), cachePrompt);
-            }
             if (tooLarge is not null && cachePrompt && l.Decision.RestoreEntryId == 0 && l.Live.Keep >= store.Options.MinRestoreGain)
             {
                 // The request goes on with the conversation in the temporary KV: that one stays where it is.
@@ -182,6 +177,7 @@ public sealed partial class Session
             {
                 bool first = !target.WasRestored;
                 Resume(target.Snapshot);
+                _displaced = true;
                 store.Touch(target);
                 if (first)
                 {
@@ -226,6 +222,7 @@ public sealed partial class Session
         };
         LogEvictions(evicted);
         int result = cachePrompt ? LiveCommonPrefix(tokens, media) : 0;
+        NoteReturn(result, store.Options.ContinuationSlack);
         if (result < PrefixStore.EvictedPrefix && cachePrompt)
         {
             ev = ev with { LostTokens = store.WasEvicted(tokens, media is null ? null : media.KeyAt) };
@@ -237,6 +234,22 @@ public sealed partial class Session
         _lastPrefix = ev;
         GC.KeepAlive(copy);
         return result;
+    }
+
+    /// <summary>The live conversation left the live cache before (held, parked or written to disk).</summary>
+    private bool _displaced;
+
+    /// <summary>A request returned to it after that, so it is likely to be needed again (T6). Going on turn after turn while it
+    /// stays live does not show that: a sub-agent's tool loop does the same, and ends.</summary>
+    private bool _returned;
+
+    /// <summary>The next prompt shares <paramref name="common"/> tokens with the live state: a return to it when it goes on past
+    /// the last prompt's end, another conversation when it leaves it before.</summary>
+    private void NoteReturn(int common, int slack)
+    {
+        bool continues = common > 0 && common >= _livePromptLength - slack;
+        _displaced &= continues;
+        _returned = continues && (_returned || _displaced);
     }
 
     /// <summary>When the KV rows of the prompt reach <paramref name="kvReach"/> but the state can only resume at

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.TestSupport;
@@ -47,6 +48,7 @@ internal static class SpillScenarios
         {
             MinDiskTokens = 128, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
             MaxWriteBytesPerDay = dir.Allowance, HardWriteCap = true, SpillCostShare = 1000,
+            SpillUnprovenSeconds = 0, SpillUnprovenCapShare = 1,
         };
         disk.ReadBytesPerSecond = 2e9;
         return disk;
@@ -121,6 +123,8 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     [InlineData("cap", "today")]
     [InlineData("cost", "prefill")]
     [InlineData("io", "a failure injected by a test")]
+    [InlineData("state", "a state a test made up")]
+    [InlineData("new", "no request returned to it so far, and reading its 256 tokens again takes 2.6 s, under 30 s")]
     [InlineData("heads", "conversations are not kept there")]
     [InlineData("short", "under 2048")]
     public void AConversationTheDiskDoesNotTakeIsDroppedWithTheReason(string what, string reason)
@@ -131,12 +135,13 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         {
             "cap" => disk.Options with { MaxWriteBytesPerDay = 1 << 10 },
             "cost" => disk.Options with { SpillCostShare = 0 },
+            "new" => disk.Options with { SpillUnprovenSeconds = 30 },
             "short" => disk.Options with { MinDiskTokens = 2048 },
             _ => disk.Options,
         };
-        if (what == "io")
+        if (what is "io" or "state")
         {
-            disk.FileWrittenForTest = _ => throw new IOException(reason);
+            disk.FileWrittenForTest = _ => throw (what == "io" ? new IOException(reason) : new InvalidOperationException(reason));
         }
         using Session s = engine.CreateSession();
         int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 60);
@@ -146,7 +151,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         string line = Assert.Single(_log, l => l.Contains("dropped"));
         Assert.StartsWith($"prefix-cache: dropped {a.Length} tokens: not parked (no RAM for it); not written to disk (", line);
         Assert.Contains(reason, line);
-        Assert.Equal(what == "io" ? 1 : 0, disk.Nodes.Count);
+        Assert.Equal(what is "io" or "state" ? 1 : 0, disk.Nodes.Count);
         using Session fresh = engine.CreateSession();
         Assert.Equal(fresh.Sync(b, out _), logits);
     }
@@ -208,12 +213,206 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal((a.Length - 4, PrefixSource.Disk), (reused, s.LastPrefixSource));
     }
 
-    /// <summary>Nobody returned to a held conversation for half an hour: it goes to disk and frees its caches, at the idle
-    /// check or the next request, and stays held when the disk does not take it, a request arrives or a reply runs.</summary>
+    private static double Prefill(int tokens) => tokens / 100.0; // the rate of an engine without a plan that measured none
+
+    /// <summary>The bytes a write of a conversation of <paramref name="length"/> tokens takes when the folder holds
+    /// <paramref name="onDisk"/> of them: its new blocks, the last partial one again, and the anchor at its end.</summary>
+    private static long WriteBytes(Session s, int onDisk, int length)
+    {
+        KvRowLayout[] layouts = s.Kv.Layouts;
+        int blocks = (length + 255) / 256 - onDisk / 256;
+        long states = layouts.Where(l => l.Kind == KvLayerKind.Recurrent).Sum(l => 4L * l.StateFloats);
+        return DiskFormat.Page + blocks * DiskFormat.Pad(DiskFormat.BlockBytes(layouts, null)) + DiskFormat.Page + DiskFormat.Pad(states);
+    }
+
+    /// <summary>An agent's conversation with 20 short sub-agents between its turns: nothing is written for them, and for it
+    /// only what each turn added.</summary>
+    [Fact]
+    public void SubAgentsAreNotWritten()
+    {
+        using Engine engine = Load();
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(500) };
+        using Session s = engine.CreateSession();
+        int[] main = LongPrompts.Random(engine, 1, 600);
+        long expected = 0;
+        int onDisk = 0;
+        for (int turn = 0; turn < 4; turn++)
+        {
+            s.Sync(main, out int reused);
+            Assert.Equal(onDisk, reused);
+            expected += WriteBytes(s, onDisk, main.Length - 4);
+            onDisk = main.Length - 4;
+            for (int i = 0; i < 5; i++)
+            {
+                s.Sync(LongPrompts.Random(engine, 10 + 5 * turn + i, 200), out _);
+            }
+            main = [.. main[..onDisk], .. LongPrompts.Random(engine, 50 + turn, 40)];
+        }
+        s.Sync(main, out _);
+        output.WriteLine($"{expected >> 10} KiB for 4 turns of the main conversation, 0 for 20 sub-agents");
+        Assert.Equal(expected, disk.BytesWritten);
+        Assert.Equal(20, _log.Count(l => l.StartsWith("prefix-cache: dropped 200 tokens", StringComparison.Ordinal) && l.Contains("no request returned to it")));
+    }
+
+    /// <summary>Two long conversations that take turns write their new blocks only.</summary>
+    [Fact]
+    public void LongConversationsThatAlternateWriteTheirNewBlocks()
+    {
+        using Engine engine = Load();
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(500) };
+        using Session s = engine.CreateSession();
+        int[][] both = [LongPrompts.Random(engine, 1, 600), LongPrompts.Random(engine, 2, 600)];
+        int[] onDisk = [0, 0];
+        long expected = 0;
+        for (int turn = 0; turn < 6; turn++)
+        {
+            int c = turn % 2;
+            s.Sync(both[c], out int reused);
+            Assert.Equal(onDisk[c], reused);
+            Assert.Equal(expected, disk.BytesWritten);
+            expected += WriteBytes(s, onDisk[c], both[c].Length - 4);
+            onDisk[c] = both[c].Length - 4;
+            both[c] = [.. both[c][..onDisk[c]], .. LongPrompts.Random(engine, 10 + turn, 40)];
+        }
+        // The same prompt again: its end is there already.
+        int[] again = both[1][..(onDisk[1] + 4)];
+        s.Sync(both[0], out _);
+        s.Sync(again, out _);
+        long before = disk.BytesWritten;
+        s.Sync(LongPrompts.Random(engine, 30, 80), out _);
+        Assert.Equal(before, disk.BytesWritten);
+        Assert.Contains(_log, l => l == $"prefix-cache: kept on disk: {onDisk[1]} tokens, all of them there already");
+    }
+
+    /// <summary>A short conversation is written once a request returned to it after it was held, not for having been
+    /// held.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AConversationThatCameBackIsWritten(bool cameBack)
+    {
+        using Engine engine = Load(with: o => o with { KvFirst = true });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { SpillUnprovenSeconds = 30 };
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue;
+        int[] a = LongPrompts.Random(engine, 1, 260), title = LongPrompts.Random(engine, 2, 30), other = LongPrompts.Random(engine, 3, 100);
+        s.Sync(a, out _);
+        s.Sync([.. a, 5], out int reused); // turn after turn while live proves nothing
+        Assert.Equal(a.Length, reused);
+        HeldScenarios.Generate(s, title, 2);
+        Assert.Equal(0, s.HeldTokens);
+        if (cameBack)
+        {
+            s.Sync([.. a, 5, 6], out reused);
+            Assert.Equal(a.Length + 1, reused);
+        }
+        s.SideKvRoomForTest = 0;
+        s.Sync(other, out _);
+        Assert.Equal(cameBack, disk.Nodes.Count > 0);
+        Assert.Equal(!cameBack, _log.Any(l => l.Contains("no request returned to it so far")));
+    }
+
+    /// <summary>A conversation with an image comes back from disk for the same image only.</summary>
+    [Fact]
+    public void AConversationWithAnImageComesBack()
+    {
+        using Engine engine = Load();
+        SpillScenarios.Disk(_dir, engine);
+        int width = engine.Config.EmbeddingLength;
+        const int Start = 40, Grid = 4;
+        int[] text = LongPrompts.Random(engine, 1, 300), more = [.. text[..^4], .. LongPrompts.Random(engine, 3, 20)];
+        Prompt With(int[] tokens, ulong key)
+        {
+            var rng = new Random((int)key);
+            float[] rows = [.. Enumerable.Range(0, Grid * Grid * width).Select(_ => rng.NextSingle() - 0.5f)];
+            return new Prompt(tokens, new PromptMedia([new MediaSpan(Start, Grid, Grid, key, () => rows)]));
+        }
+        float[] expected;
+        int next;
+        using (Session alone = engine.CreateSession())
+        {
+            alone.Sync(With(text, 7), out _);
+            expected = (float[])alone.Sync(With(more, 7), out int kept).Clone();
+            Assert.Equal(text.Length - 4, kept);
+            next = alone.Kv.NextPosition;
+        }
+        using Session s = engine.CreateSession();
+        s.Sync(With(text, 7), out _);
+        s.Sync(LongPrompts.Random(engine, 2, 80), out _);
+        s.Sync(With(more, 8), out int reused);
+        Assert.NotEqual(PrefixSource.Disk, s.LastPrefixSource);
+        Assert.Equal(0, reused);
+        s.Sync(LongPrompts.Random(engine, 2, 80), out _);
+        Assert.Equal(expected, s.Sync(With(more, 7), out reused));
+        Assert.Equal((PrefixSource.Disk, text.Length - 4, next), (s.LastPrefixSource, reused, s.Kv.NextPosition));
+        Assert.Equal((7UL, 0UL), (s.Kv.MediaKey(Start), s.Kv.MediaKey(Start + Grid * Grid)));
+    }
+
+    /// <summary>Without the RAM to assemble it the conversation is read again.</summary>
+    [Fact]
+    public void ARestoreWithoutRamReadsThePromptAgain()
+    {
+        using Engine engine = Load();
+        SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 60);
+        using Session s = engine.CreateSession();
+        float[] expected = (float[])s.Sync(a, out _).Clone();
+        s.Sync(b, out _);
+        s.RamForTest = 1 << 20;
+        Assert.Equal(expected, s.Sync(a, out int reused));
+        Assert.Equal((0, PrefixSource.None), (reused, s.LastPrefixSource));
+        Assert.Contains(_log, l => l.StartsWith("prefix-cache: not restored from disk (it takes ", StringComparison.Ordinal));
+    }
+
+    /// <summary>The device goes while a conversation is written: the error reaches the request as from any other work, and the
+    /// folder is as after any write that stopped.</summary>
+    [Fact]
+    public void ADeviceLostDuringTheWriteLeavesTheFolderConsistent()
+    {
+        using Engine engine = Load();
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 60);
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        disk.FileWrittenForTest = _ => throw new Gpu.DeviceRemovedException("lost by a test");
+        Assert.Throws<Gpu.DeviceRemovedException>(() => s.Sync(b, out _));
+        disk.FileWrittenForTest = null;
+        Assert.False(disk.IsWritingNow);
+        Assert.Equal(disk.Nodes.Sum(n => n.Bytes), disk.BytesWritten);
+        Assert.Empty(Directory.EnumerateFiles(_dir.Path, "*.tmp", SearchOption.AllDirectories));
+        using Session next = engine.CreateSession();
+        next.Sync(a, out _);
+        next.Sync(b, out _);
+        next.Sync([.. a, 7], out int reused);
+        Assert.Equal((PrefixSource.Disk, a.Length - 4), (next.LastPrefixSource, reused));
+    }
+
+    [Fact]
+    public async Task ARequestThatWaitsIsNoticed()
+    {
+        var gate = new EngineGate();
+        Task waiting;
+        using (gate.Enter())
+        {
+            using var watch = new RequestWatch(gate);
+            Assert.False(watch.Arrived.IsCancellationRequested);
+            waiting = Task.Run(() => gate.Enter().Dispose());
+            Assert.True(watch.Arrived.WaitHandle.WaitOne(10_000));
+        }
+        await waiting.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    /// <summary>Nobody returned to a held conversation for half an hour: it goes to disk and frees its caches at the idle
+    /// check, and stays held when the disk does not take it, a request arrives or a reply runs. A request does not wait for
+    /// it.</summary>
     [Theory]
     [InlineData("idle")]
     [InlineData("request")]
     [InlineData("refused")]
+    [InlineData("error")]
     [InlineData("arrival")]
     [InlineData("turn")]
     public void AHoldEndsAfterHalfAnHour(string what)
@@ -232,7 +431,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         {
             using (engine.Gate.Enter())
             {
-                s.ExpireHoldWhenIdle(ct);
+                s.ExpireHold(ct);
             }
         }
         clock.Advance(TimeSpan.FromMinutes(29));
@@ -250,6 +449,14 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
                 Assert.Single(_log, l => l.Contains("still holding 260 tokens") && l.Contains("under 2048"));
                 Assert.Equal(a.Length, s.HeldTokens);
                 disk.Options = options;
+                clock.Advance(TimeSpan.FromMinutes(31));
+                Idle();
+                break;
+            case "error":
+                disk.FileWrittenForTest = _ => throw new InvalidOperationException("a state a test made up");
+                Idle();
+                disk.FileWrittenForTest = null;
+                Assert.True(s.HeldTokens >= a.Length - 4);
                 clock.Advance(TimeSpan.FromMinutes(31));
                 Idle();
                 break;
@@ -276,7 +483,9 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
                 break;
             case "request":
                 s.Sync([.. b, 9], out reused);
-                Assert.Equal((b.Length - 4, PrefixSource.Live), (reused, s.LastPrefixSource));
+                Assert.Equal((b.Length, PrefixSource.Live), (reused, s.LastPrefixSource));
+                Assert.Equal((a.Length, 0), (s.HeldTokens, disk.Nodes.Count));
+                Idle();
                 break;
             default:
                 Idle();
@@ -300,7 +509,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         {
             Engine e = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.StableHead | DiskTriggers.Unload } });
             DiskPrefixStore disk = SpillScenarios.Disk(_dir, e);
-            disk.Options = disk.Options with { MaxQueuedBytes = fromTheCache ? 0 : 1L << 30 };
+            disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = fromTheCache ? 0 : 1L << 30 };
             return e;
         }
         int[] prompt, other;

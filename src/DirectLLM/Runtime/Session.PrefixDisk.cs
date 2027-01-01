@@ -138,21 +138,27 @@ public sealed partial class Session
         _restoreSeconds = sw.Elapsed.TotalSeconds;
         _restoreLength = p;
         _restoredFromDisk = true;
+        // A conversation's end, not a prefix that several share: those are written up to a block boundary (T1, T2).
+        _displaced = p % PrefixChain.BlockTokens != 0;
         return ev with { Source = PrefixSource.Disk, RestoredBytes = r.Bytes, DiskReadSeconds = r.Seconds };
     }
 
     /// <summary>RAM and commit that stay free while a restore assembles a prefix in host memory.</summary>
     private const ulong RestoreReserve = 1UL << 30;
 
+    /// <summary>Test hook: the RAM available to a restore.</summary>
+    internal ulong? RamForTest { get; set; }
+
     /// <summary>Why a prefix of <paramref name="bytes"/> cannot be assembled in host memory before its upload, or null. One
     /// the RAM tier could hold always can.</summary>
-    private static string? RestoreRefusal(PrefixStore store, long bytes)
+    private string? RestoreRefusal(PrefixStore store, long bytes)
     {
-        if (bytes <= store.BudgetBytes || SystemMemory.Query() is not { Total: > 0 } ram)
+        SystemMemory.Info ram = SystemMemory.Query();
+        if (bytes <= store.BudgetBytes || (ram.Total == 0 && RamForTest is null))
         {
             return null;
         }
-        ulong available = Math.Min(ram.CommitAvailable, ram.Available + ram.SharedWorkingSet);
+        ulong available = RamForTest ?? Math.Min(ram.CommitAvailable, ram.Available + ram.SharedWorkingSet);
         return available >= (ulong)bytes + RestoreReserve ? null
             : $"it takes {Gib(bytes)} of RAM for the upload, {Gib((long)available)} is available and {Gib((long)RestoreReserve)} stays free";
     }
@@ -209,11 +215,12 @@ public sealed partial class Session
         }
         bool withDraft = _spec is { } spec && spec.Kv.Length >= target;
         long bytes = target * (DiskFormat.BlockBytes(_kv.Layouts, withDraft ? _spec!.Kv.Layouts : null) / PrefixChain.BlockTokens);
-        long most = Math.Max(disk.Options.MaxQueuedBytes, _engine.PrefixStore.BudgetBytes);
+        long budget = _engine.PrefixStore.BudgetBytes, most = Math.Max(disk.Options.QueueLimit(budget), budget);
         if (bytes > most)
         {
-            // Too large for a host copy that waits for the writer: the next request waits for the write instead.
-            if (WriteLive(disk, target, why, Waiting(disk, _engine.DisposeToken)) is { Refusal: { } refusal, Bytes: 0 })
+            // Too large for a host copy that waits for the writer, so written now, until a request arrives.
+            using var watch = new RequestWatch(_engine.Gate);
+            if (WriteLive(disk, target, why, Waiting(disk, watch.Arrived)) is { Refusal: { } refusal, Bytes: 0 })
             {
                 _engine.Log($"prefix-cache: not written to disk ({target} tokens): {refusal}");
             }
@@ -326,6 +333,16 @@ public sealed partial class Session
         {
             return $"{length} tokens can be restored, under {disk.Options.MinDiskTokens}";
         }
+        if (trigger == DiskTriggers.Replaced && !_returned)
+        {
+            double again = PrefixScore.Prefill(length, _engine.PrefixRates.PrefillTokensPerSecond), least = disk.Options.SpillUnprovenSeconds;
+            if (again < least)
+            {
+                return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"no request returned to it so far, and reading its {length} tokens again takes {again:F1} s, under {least:F0} s");
+            }
+            limits = limits with { CapShare = disk.Options.SpillUnprovenCapShare };
+        }
         try
         {
             if (_kv.IsRecurrent)
@@ -335,9 +352,14 @@ public sealed partial class Session
             _spec?.CatchUpPending();
             DiskWriteResult r = WriteLive(disk, length, trigger, limits);
             bytes = r.Bytes;
+            if (r is { Refusal: null, Bytes: 0 })
+            {
+                _engine.Log($"prefix-cache: kept on disk: {length} tokens, all of them there already");
+            }
             return r.Refusal is null ? null : r.Position > 0 ? $"only {r.Position} tokens of it: {r.Refusal}" : r.Refusal;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or OutOfMemoryException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or OutOfMemoryException or
+                                      (InvalidOperationException and not Gpu.DeviceRemovedException))
         {
             return e.Message;
         }
@@ -406,7 +428,8 @@ public sealed partial class Session
             {
                 return null;
             }
-            if (ParkBytes() > Math.Max(disk.Options.MaxQueuedBytes, _engine.PrefixStore?.BudgetBytes ?? 0))
+            long budget = _engine.PrefixStore?.BudgetBytes ?? 0;
+            if (ParkBytes() > Math.Max(disk.Options.QueueLimit(budget), budget))
             {
                 if (WriteConversation(disk, DiskTriggers.Unload, new DiskWriteLimits { Seconds = seconds }, out _) is { } refusal)
                 {

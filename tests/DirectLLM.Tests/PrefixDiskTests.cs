@@ -332,6 +332,46 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp", SearchOption.AllDirectories));
     }
 
+    /// <summary>Cancelled while the writer is at a file: nothing is reserved or evicted for it.</summary>
+    [Fact]
+    public void AWriteCancelledWhileTheWriterIsBusyDoesNothing()
+    {
+        using DiskPrefixStore s = Open();
+        using var atFile = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        s.FileWrittenForTest = _ =>
+        {
+            atFile.Set();
+            Assert.True(release.Wait(10_000));
+        };
+        Assert.True(s.Enqueue(Job(s, Tokens(5, 600), 600, KvOnly, DiskTriggers.Evicted)));
+        Assert.True(atFile.Wait(10_000));
+        long written = s.BytesWritten, counted = s.Ledger.WrittenOn(DateOnly.FromDateTime(DateTime.UtcNow));
+        using var cts = new CancellationTokenSource(100);
+        DiskWriteResult r = s.WriteNow(Job(s, Tokens(6, 600), 600, KvOnly, DiskTriggers.Replaced), Patient with { Cancellation = cts.Token });
+        Assert.Equal((0L, 0, "cancelled"), (r.Bytes, r.Position, r.Refusal));
+        Assert.False(s.IsWritingNow);
+        Assert.Equal((written, counted), (s.BytesWritten, s.Ledger.WrittenOn(DateOnly.FromDateTime(DateTime.UtcNow))));
+        release.Set();
+        Assert.True(s.Drain(TimeSpan.FromSeconds(30), now: true));
+        Assert.Equal(600, Assert.Single(s.Nodes).End);
+    }
+
+    /// <summary>A write that may take half of the day's cap leaves the other half to those that may take all of it.</summary>
+    [Fact]
+    public void AWriteMayBeKeptToAShareOfTheCap()
+    {
+        using DiskPrefixStore s = Open();
+        DiskWriteJob first = Job(s, Tokens(5, 600), 600, KvOnly, DiskTriggers.Replaced), second = Job(s, Tokens(6, 600), 600, KvOnly, DiskTriggers.Replaced);
+        long bytes = s.WriteNow(first, Patient).Bytes;
+        s.Options = Options with { MaxWriteBytesPerDay = 3 * bytes };
+        string refusal = s.WriteNow(second, Patient with { CapShare = 0.5 }).Refusal!;
+        Assert.Contains("the day's write cap", refusal);
+        Assert.Contains("for conversations that came back", refusal);
+        Assert.Equal(bytes, s.BytesWritten);
+        Assert.Null(s.WriteNow(second, Patient).Refusal);
+    }
+
     /// <summary>A write that would take too much of the prefill it saves is not begun.</summary>
     [Fact]
     public void AWriteThatCostsTooMuchIsNotBegun()
