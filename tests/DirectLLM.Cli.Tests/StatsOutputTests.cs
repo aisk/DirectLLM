@@ -39,6 +39,19 @@ public class StatsOutputTests
         }
     }
 
+    /// <summary>dllm plan: the disk cache has its own switch, whatever the RAM for parked conversations.</summary>
+    [Theory]
+    [InlineData(0L, 1L << 30, false)]
+    [InlineData(1L << 30, 0L, true)]
+    public void ThePlanShowsTheDiskCacheByItsOwnSetting(long ram, long disk, bool off)
+    {
+        string line = PlanCommand.DiskLine(new EngineOptions
+        {
+            PrefixCacheBytes = ram, PrefixCacheDiskBytes = disk, PrefixCacheDirectory = Path.GetTempPath(),
+        });
+        Assert.Equal(off, line == "Prefix cache on disk: off");
+    }
+
     [Fact]
     public void TheJsonCarriesTheRatesAndCounts()
     {

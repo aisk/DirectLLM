@@ -132,6 +132,7 @@ public sealed partial class StatusViewModel : ObservableObject
         IsDemoted = m.Demoted;
         PrefixCacheText = m.PrefixCache is { BudgetBytes: > 0 } p
             ? Loc.Format("Status_PrefixCache", p.Entries, G((ulong)p.Bytes), G((ulong)p.BudgetBytes))
+            : m.PrefixCache is { Disk: true } ? Loc.Get("Status_PrefixCacheDisk")
             : "";
         Report = m.Report ?? (m.RamTotal > 0 ? Loc.Format("Status_RamReport", G(m.RamAvailable), G(m.RamTotal)) : "");
     }

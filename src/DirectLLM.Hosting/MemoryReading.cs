@@ -28,11 +28,12 @@ public sealed record MemoryReading
     /// cache's line; null without either.</summary>
     public string? Report { get; init; }
 
-    /// <summary>The prefix cache's parked conversations, their bytes and its budget, and what is held in VRAM; null without either.</summary>
+    /// <summary>The prefix cache's parked conversations, their bytes and its budget, and what is held in VRAM; null without
+    /// either and without a disk tier.</summary>
     internal Runtime.PrefixCacheStatus? PrefixCache { get; init; }
 
     /// <summary>"prefix cache: 2 parked conversations, 1.6 of 8.0 GiB of RAM; 41200 tokens held in VRAM (1.3 GiB)"; without
-    /// a RAM budget the second part only.</summary>
+    /// a RAM budget the first part says whether conversations go to disk.</summary>
     internal static string Describe(Runtime.PrefixCacheStatus p)
     {
         var parts = new List<string>();
@@ -40,6 +41,10 @@ public sealed record MemoryReading
         {
             parts.Add($"{p.Entries} parked {(p.Entries == 1 ? "conversation" : "conversations")}, " +
                       $"{Models.Format.GiBNumber((ulong)p.Bytes)} of {Models.Format.GiBNumber((ulong)p.BudgetBytes)} GiB of RAM");
+        }
+        else if (p.Disk)
+        {
+            parts.Add("no RAM for parked conversations, long ones go to disk");
         }
         if (p.HeldTokens > 0)
         {

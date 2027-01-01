@@ -117,7 +117,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         {
             PrefixAnchorTests.SmallThresholds(first);
             Disk(first);
-            prompt = [.. LongPrompts.SystemBlock(first, 1, 1500), .. LongPrompts.Random(first, 2, 900)];
+            prompt = [.. LongPrompts.SystemBlock(first, 1, 400), .. LongPrompts.Random(first, 2, 300)];
             next = [.. prompt[..^2], .. LongPrompts.Random(first, 3, 50)];
             Session s = first.CreateSession();
             _ = s.Generate(prompt, new SamplingOptions { Temperature = 0 }, new GenerationOptions { MaxTokens = 1 }).ToList();
@@ -147,7 +147,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         PrefixAnchorTests.SmallThresholds(engine);
         DiskPrefixStore disk = Disk(engine);
         disk.Options = disk.Options with { ParkWriteDelaySeconds = 0 };
-        int[] a = [.. LongPrompts.SystemBlock(engine, 1, 1500), .. LongPrompts.Random(engine, 2, 900)];
+        int[] a = [.. LongPrompts.SystemBlock(engine, 1, 400), .. LongPrompts.Random(engine, 2, 300)];
         int[] b = LongPrompts.Random(engine, 4, 700);
         using Session s = engine.CreateSession();
         s.Sync(a, out _);

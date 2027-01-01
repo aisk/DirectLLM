@@ -24,6 +24,15 @@ internal sealed partial class DiskPrefixStore
         return true;
     }
 
+    /// <summary>Whether a job of <paramref name="bytes"/> fits a queue of <paramref name="maxQueuedBytes"/> now.</summary>
+    public bool HasRoomFor(long bytes, long maxQueuedBytes)
+    {
+        lock (_jobs)
+        {
+            return _queuedBytes + bytes <= maxQueuedBytes;
+        }
+    }
+
     /// <summary>Jobs queued and not yet written.</summary>
     public int Pending
     {
@@ -75,6 +84,11 @@ internal sealed partial class DiskPrefixStore
                         Monitor.PulseAll(_jobs);
                         return;
                     }
+                    if (_writingNow && !_stopping)
+                    {
+                        Monitor.Wait(_jobs);
+                        continue;
+                    }
                     if (_jobs.Count > 0)
                     {
                         DiskWriteJob first = _jobs.MinBy(j => j.NotBefore)!;
@@ -93,10 +107,10 @@ internal sealed partial class DiskPrefixStore
                     Monitor.Wait(_jobs);
                 }
             }
-            long written = 0;
+            bool yielded = false;
             try
             {
-                written = Write(job);
+                yielded = Write(job, null).Yielded;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
@@ -104,21 +118,80 @@ internal sealed partial class DiskPrefixStore
             }
             finally
             {
-                try
+                lock (_jobs)
                 {
-                    job.Done?.Invoke(written);
-                }
-                finally
-                {
-                    lock (_jobs)
+                    _writing = false;
+                    if (yielded)
                     {
-                        _writing = false;
-                        Monitor.PulseAll(_jobs);
+                        _jobs.Add(job); // its files so far are skipped then
+                        _queuedBytes += job.HeldBytes;
                     }
+                    Monitor.PulseAll(_jobs);
                 }
             }
         }
     }
+
+    /// <summary>Writes <paramref name="job"/> on the calling thread, for a request that waits: the writer thread makes way
+    /// after the file it is at, and the write stops at its deadline or when it is cancelled, after the last whole file (a
+    /// file under way at the deadline is given up). Throws as file IO does.</summary>
+    internal DiskWriteResult WriteNow(DiskWriteJob job, DiskWriteLimits limits)
+    {
+        long start = Time.GetTimestamp();
+        lock (_jobs)
+        {
+            _writingNow = true;
+            try
+            {
+                while (_writing && !limits.Cancellation.IsCancellationRequested)
+                {
+                    if (Time.GetElapsedTime(start).TotalSeconds >= limits.Seconds)
+                    {
+                        _writingNow = false;
+                        Monitor.PulseAll(_jobs);
+                        return new DiskWriteResult(0, 0, "another write is under way");
+                    }
+                    Monitor.Wait(_jobs, 50);
+                }
+            }
+            catch
+            {
+                _writingNow = false;
+                throw;
+            }
+        }
+        try
+        {
+            return Write(job, limits with { Seconds = Math.Max(0, limits.Seconds - Time.GetElapsedTime(start).TotalSeconds) });
+        }
+        finally
+        {
+            lock (_jobs)
+            {
+                _writingNow = false;
+                Monitor.PulseAll(_jobs);
+            }
+        }
+    }
+
+    /// <summary>Why a write stops before its next file; null: it goes on.</summary>
+    private string? StopReason(DiskWriteLimits? limits, long start, double deadline) =>
+        _abort ? "the disk cache closes"
+        : limits is null ? (_writingNow && !_stopping ? "a request waits for another write" : null)
+        : limits.Cancellation.IsCancellationRequested ? "cancelled"
+        : Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : null;
+
+    private static string SlowDisk(double deadline) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the disk took longer than {deadline:F0} s");
+
+    /// <summary>Ends a file at the deadline of the write (<see cref="Write(DiskWriteJob, DiskWriteLimits?)"/> catches it).</summary>
+    private sealed class DeadlineException : Exception;
+
+    /// <summary>Whether a request writes or waits for the writer thread to make way (tests).</summary>
+    internal bool IsWritingNow => _writingNow;
+
+    /// <summary>Called with every file named (tests).</summary>
+    internal Action<DiskNode>? FileWrittenForTest { get; set; }
 
     /// <summary>The disk-write admission (length, gain) of docs/design-prefix-cache.md, "Write triggers";
     /// pure.</summary>
@@ -141,17 +214,30 @@ internal sealed partial class DiskPrefixStore
     }
 
     /// <summary>Writes a job's new extents and anchors (skipping what the folder holds) and returns the bytes written.</summary>
-    internal long Write(DiskWriteJob job)
+    internal long Write(DiskWriteJob job) => Write(job, null).Bytes;
+
+    /// <summary>Writes a job's new extents and anchors (skipping what the folder holds), an anchor once the extents before
+    /// it are there, so a write that stops leaves prefixes that can be restored. With <paramref name="limits"/> a request
+    /// waits for it (<see cref="WriteNow"/>); without, refusals are logged here.</summary>
+    private DiskWriteResult Write(DiskWriteJob job, DiskWriteLimits? limits)
     {
-        var sw = Stopwatch.StartNew();
-        bool draft = job.Draft is { } d && job.DraftLayouts is { Length: > 0 } && d.Length >= job.Length;
-        KvRowLayout[]? draftLayouts = draft ? job.DraftLayouts : null;
+        long start = Time.GetTimestamp();
+        DiskWriteResult Refused(string reason)
+        {
+            if (limits is null)
+            {
+                _log($"prefix-cache: not written to disk ({job.Length} tokens): {reason}");
+            }
+            return new DiskWriteResult(0, 0, reason);
+        }
+
+        KvRowLayout[]? draftLayouts = job.DraftLayouts is { Length: > 0 } d ? d : null;
         long blockBytes = DiskFormat.Pad(DiskFormat.BlockBytes(job.Layouts, draftLayouts));
         int blocks = (job.Length + DiskFormat.BlockTokens - 1) / DiskFormat.BlockTokens;
         long estimate = blocks * blockBytes + job.Anchors.Sum(a => a.States.Sum(s => 4L * (s?.Length ?? 0)));
         if (!Admits(job.Length, estimate, job.PrefillTokensPerSecond, ReadBytesPerSecond ?? 1e9, Options, out string? refusal))
         {
-            return 0;
+            return new DiskWriteResult(0, 0, refusal);
         }
         // Where this chain's whole blocks already on disk end; the tail block is rewritten as part of the new extents.
         (int covered, HashSet<DiskNode> extended) = Covered(job);
@@ -171,54 +257,82 @@ internal sealed partial class DiskPrefixStore
         }
         if ((covered >= alignedEnd && tailOnDisk) && anchors.Count == 0)
         {
-            return 0;
+            return new DiskWriteResult(0, job.Length, null);
         }
         int perExtent = (int)Math.Clamp(DiskFormat.MaxExtentBytes / Math.Max(1, blockBytes), 1, DiskFormat.MaxExtentBlocks);
         int newBlocks = tailOnDisk ? 0 : blocks - covered / DiskFormat.BlockTokens;
         long need = newBlocks * blockBytes + (newBlocks + perExtent - 1) / perExtent * (long)DiskFormat.Page +
                     anchors.Sum(a => DiskFormat.Pad(a.States.Sum(s => 4L * (s?.Length ?? 0))) + DiskFormat.Page);
+        double deadline = double.PositiveInfinity;
+        // A drive's write rate is not measured before it writes; 0.2 GB/s is a slow SATA SSD.
+        double rate = double.IsNaN(_writeRate) ? ReadBytesPerSecond ?? 0.2e9 : _writeRate;
+        if (limits is not null)
+        {
+            double seconds = PrefixScore.Transfer(need, rate), prefill = PrefixScore.Prefill(job.Length, job.PrefillTokensPerSecond);
+            if (seconds > limits.CostShare * prefill)
+            {
+                return Refused(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"writing {MiB(need)} would take {seconds:F1} s against a {prefill:F1} s prefill"));
+            }
+            deadline = Math.Min(limits.Seconds, Math.Max(1, 2 * seconds));
+        }
         DateOnly day = Today;
         bool exempt = job.Trigger == DiskTriggers.StableHead && !Options.HardWriteCap;
         if (!Ledger.TryReserve(need, WriteCapBytes, day, exempt, out refusal))
         {
-            _log($"prefix-cache: not written to disk ({job.Length} tokens): {refusal}");
-            return 0;
+            return Refused(refusal!);
         }
         long written = 0, spent = 0;
-        int files = 0;
+        int files = 0, previousPosition = 0;
+        int reached = tailOnDisk ? job.Length : covered; // the end of the rows on disk
+        string? stopped = null;
+        var todo = new Queue<(int Position, UInt128 Hash, float[]?[] States)>(anchors.OrderBy(a => a.Position));
         try
         {
             if (!MakeRoom(need, extended, out refusal))
             {
-                _log($"prefix-cache: not written to disk ({job.Length} tokens): {refusal}");
-                return 0;
+                return Refused(refusal!);
             }
-            if (!tailOnDisk)
+            while ((stopped = StopReason(limits, start, deadline)) is null)
             {
-                for (int first = covered; first < job.Length && !_abort; first += perExtent * DiskFormat.BlockTokens)
+                if (todo.TryPeek(out var a) && a.Position <= reached)
                 {
-                    int end = Math.Min(job.Length, first + perExtent * DiskFormat.BlockTokens);
-                    written += WriteExtent(job, first, end, draftLayouts, ref spent);
-                    files++;
+                    written += WriteAnchor(job, a.Position, a.Hash, a.States,
+                        (a.Position - previousPosition) / Math.Max(1, job.PrefillTokensPerSecond), ref spent);
+                    previousPosition = a.Position;
+                    todo.Dequeue();
                 }
-            }
-            int previousPosition = 0;
-            foreach (var a in anchors.OrderBy(a => a.Position))
-            {
-                if (_abort)
+                else if (reached < job.Length)
+                {
+                    int end = Math.Min(job.Length, reached + perExtent * DiskFormat.BlockTokens);
+                    written += WriteExtent(job, reached, end, draftLayouts,
+                        () => Time.GetElapsedTime(start).TotalSeconds >= deadline, ref spent);
+                    reached = end;
+                }
+                else
                 {
                     break;
                 }
-                written += WriteAnchor(job, a.Position, a.Hash, a.States,
-                    (a.Position - previousPosition) / Math.Max(1, job.PrefillTokensPerSecond), ref spent);
-                previousPosition = a.Position;
                 files++;
             }
+        }
+        catch (DeadlineException)
+        {
+            stopped = SlowDisk(deadline);
         }
         finally
         {
             Ledger.Settle(spent - need, day);
         }
+        double elapsed = Time.GetElapsedTime(start).TotalSeconds;
+        if (limits is not null && spent >= 16L << 20 && elapsed > 0)
+        {
+            _writeRate = 0.7 * rate + 0.3 * spent / elapsed;
+        }
+        int position = stopped is null ? job.Length
+            : !job.Layouts.Any(l => l.Kind == KvLayerKind.Recurrent) ? reached
+            : job.Anchors.Where(a => a.Position <= reached && todo.All(t => t.Position != a.Position))
+                .Select(a => a.Position).DefaultIfEmpty(0).Max();
         if (written > 0)
         {
             string why = job.Trigger switch
@@ -228,12 +342,13 @@ internal sealed partial class DiskPrefixStore
                 DiskTriggers.ReturnedTo => "returned to",
                 DiskTriggers.Evicted => "evicted from RAM",
                 DiskTriggers.Unload => "unload",
+                DiskTriggers.Replaced => "replaced",
                 _ => job.Trigger.ToString(),
             };
-            _log($"prefix-cache: wrote {job.Length} tokens to disk ({MiB(written)} in {files} {(files == 1 ? "file" : "files")}, " +
-                 $"{sw.Elapsed.TotalSeconds:F2} s): {why}");
+            _log($"prefix-cache: wrote {(stopped is null ? "" : $"{position} of ")}{job.Length} tokens to disk ({MiB(written)} in {files} {(files == 1 ? "file" : "files")}, " +
+                 $"{elapsed:F2} s): {why}" + (stopped is null ? "" : $", stopped: {stopped}"));
         }
-        return written;
+        return new DiskWriteResult(written, position, stopped) { Yielded = stopped is not null && limits is null && !_abort };
     }
 
     /// <summary>How far the job's chain has whole blocks on disk from position 0, and the extents that hold them.</summary>
@@ -268,7 +383,8 @@ internal sealed partial class DiskPrefixStore
         }
     }
 
-    private long WriteExtent(DiskWriteJob job, int first, int end, KvRowLayout[]? draftLayouts, ref long spent)
+    private long WriteExtent(DiskWriteJob job, int first, int end, KvRowLayout[]? draftLayouts, Func<bool> expired,
+        ref long spent)
     {
         int count = (end - first + DiskFormat.BlockTokens - 1) / DiskFormat.BlockTokens;
         int lastTokens = end - (first + (count - 1) * DiskFormat.BlockTokens);
@@ -280,19 +396,24 @@ internal sealed partial class DiskPrefixStore
         var header = new ExtentHeader(IdentityBits, first, count, lastTokens, job.HashAt(first), draftLayouts is null ? 0 : job.Length,
             job.Layouts, draftLayouts, hashes, new ulong[count], job.HasMedia);
         string final = Path.Combine(Folder, DiskNode.PathOf(DiskNodeKind.Extent, header.EndHash));
+        (KvLayerState[] main, KvLayerState[]? draft) = job.Rows(first, end);
         long mainBytes = DiskFormat.BlockBytes(job.Layouts, null);
         long fileBytes = WriteFile(final, header.FileBytes, (h, buffer) =>
         {
             for (int i = 0; i < count; i++)
             {
+                if (expired())
+                {
+                    throw new DeadlineException();
+                }
                 Span<byte> block = buffer.Get(header.PaddedBlockBytes);
                 block.Clear();
                 int start = first + i * DiskFormat.BlockTokens;
                 int rows = header.TokensOf(i);
-                DiskFormat.PackBlock(job.Main.Layers, job.Layouts, start, rows, block[..(int)mainBytes]);
+                DiskFormat.PackBlock(main, job.Layouts, start, rows, block[..(int)mainBytes]);
                 if (draftLayouts is not null)
                 {
-                    DiskFormat.PackBlock(job.Draft!.Layers, draftLayouts, start, rows, block[(int)mainBytes..(int)header.BlockBytes]);
+                    DiskFormat.PackBlock(draft!, draftLayouts, start, rows, block[(int)mainBytes..(int)header.BlockBytes]);
                 }
                 header.BlockChecksums[i] = DiskFormat.Checksum(block[..(int)header.BlockBytes]);
                 RandomAccess.Write(h, block, header.OffsetOf(i));
@@ -419,6 +540,7 @@ internal sealed partial class DiskPrefixStore
             _index.Nodes[n.Key] = n;
             AddToMaps(n);
         }
+        FileWrittenForTest?.Invoke(n);
         AppendJournal(DiskIndex.EncodeAdd(n));
         if (_journal is { } j && j.Length > Options.CompactJournalBytes)
         {

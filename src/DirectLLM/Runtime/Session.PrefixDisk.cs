@@ -1,11 +1,14 @@
 using System.Diagnostics;
 using DirectLLM.Model;
+using DirectLLM.Runtime.Memory;
 using DirectLLM.Runtime.PrefixCache;
 
 namespace DirectLLM.Runtime;
 
 // Session: the disk tier (docs/design-prefix-cache.md, "Restore from disk", "Write triggers"): the restore plan beside
-// the RAM tier's entries, the restore from disk, and the writes a turn queues (T1, T2) or a park hands over (T3).
+// the RAM tier's entries, the restore from disk, the writes a turn queues (T1, T2) or a park hands over (T3), and the
+// conversation that neither VRAM nor RAM can keep, written from the live cache while the request that replaces it
+// waits (T6).
 public sealed partial class Session
 {
     /// <summary>The policy's entry id of a restore from disk.</summary>
@@ -64,8 +67,22 @@ public sealed partial class Session
         DiskPrefixStore disk = _engine.DiskStore!;
         var sw = Stopwatch.StartNew();
         double deadline = disk.Options.DiskCostShare * _diskPrefill;
+        if (RestoreRefusal(store, c.Bytes) is { } refusal)
+        {
+            _engine.Log($"prefix-cache: not restored from disk ({refusal}); reading the prompt again");
+            return ev;
+        }
         List<DiskCandidate> fallbacks = c.Anchor is null ? [] : _diskPlan!.Candidates.Where(x => x.Position < c.Position).ToList();
-        DiskReadResult r = disk.Read(c, fallbacks, _kv.Layouts, _spec?.Kv.Layouts, deadline);
+        DiskReadResult r;
+        try
+        {
+            r = disk.Read(c, fallbacks, _kv.Layouts, _spec?.Kv.Layouts, deadline);
+        }
+        catch (OutOfMemoryException e)
+        {
+            _engine.Log($"prefix-cache: not restored from disk ({e.Message}); reading the prompt again");
+            return ev;
+        }
         _diskRead = r;
         if (r.Deadline)
         {
@@ -117,10 +134,27 @@ public sealed partial class Session
         {
             _restoreMedia = null;
         }
+        KeepStoreBudget(store); // the anchor joined it
         _restoreSeconds = sw.Elapsed.TotalSeconds;
         _restoreLength = p;
         _restoredFromDisk = true;
         return ev with { Source = PrefixSource.Disk, RestoredBytes = r.Bytes, DiskReadSeconds = r.Seconds };
+    }
+
+    /// <summary>RAM and commit that stay free while a restore assembles a prefix in host memory.</summary>
+    private const ulong RestoreReserve = 1UL << 30;
+
+    /// <summary>Why a prefix of <paramref name="bytes"/> cannot be assembled in host memory before its upload, or null. One
+    /// the RAM tier could hold always can.</summary>
+    private static string? RestoreRefusal(PrefixStore store, long bytes)
+    {
+        if (bytes <= store.BudgetBytes || SystemMemory.Query() is not { Total: > 0 } ram)
+        {
+            return null;
+        }
+        ulong available = Math.Min(ram.CommitAvailable, ram.Available + ram.SharedWorkingSet);
+        return available >= (ulong)bytes + RestoreReserve ? null
+            : $"it takes {Gib(bytes)} of RAM for the upload, {Gib((long)available)} is available and {Gib((long)RestoreReserve)} stays free";
     }
 
     /// <summary>The disk line of <see cref="LogRestore"/>.</summary>
@@ -173,15 +207,30 @@ public sealed partial class Session
         {
             return;
         }
+        bool withDraft = _spec is { } spec && spec.Kv.Length >= target;
+        long bytes = target * (DiskFormat.BlockBytes(_kv.Layouts, withDraft ? _spec!.Kv.Layouts : null) / PrefixChain.BlockTokens);
+        long most = Math.Max(disk.Options.MaxQueuedBytes, _engine.PrefixStore.BudgetBytes);
+        if (bytes > most)
+        {
+            // Too large for a host copy that waits for the writer: the next request waits for the write instead.
+            if (WriteLive(disk, target, why, Waiting(disk, _engine.DisposeToken)) is { Refusal: { } refusal, Bytes: 0 })
+            {
+                _engine.Log($"prefix-cache: not written to disk ({target} tokens): {refusal}");
+            }
+            return;
+        }
+        if (!disk.HasRoomFor(bytes, most))
+        {
+            return; // the next turn tries again
+        }
         _engine.Model.FlushDevices();
         KvCacheState main = _kv.SavePrefix(target);
-        KvCacheState? draft = _spec is { } s && s.Kv.Length >= target ? s.Kv.SavePrefix(target) : null;
+        KvCacheState? draft = withDraft ? _spec!.Kv.SavePrefix(target) : null;
         var job = new DiskWriteJob
         {
-            Main = main,
-            Draft = draft,
+            Rows = DiskWriteJob.RowsOf(main, draft),
             Layouts = _kv.Layouts,
-            DraftLayouts = _spec?.Kv.Layouts,
+            DraftLayouts = draft is null ? null : _spec!.Kv.Layouts,
             Length = target,
             Root = prompt.Chain.Root,
             Boundaries = prompt.Boundaries,
@@ -225,18 +274,144 @@ public sealed partial class Session
         }
     }
 
-    /// <summary>T5: the live conversation as a job (a readback), or null (empty, <c>cache_prompt: false</c>, too short).</summary>
-    internal DiskWriteJob? UnloadJob()
+    // ------------------------------------------------------------------ from the live cache
+
+    /// <summary>The limits of a write that a request waits for.</summary>
+    private static DiskWriteLimits Waiting(DiskPrefixStore disk, CancellationToken ct) => new()
+    {
+        CostShare = disk.Options.SpillCostShare, Seconds = disk.Options.SpillSeconds, Cancellation = ct,
+    };
+
+    /// <summary>T6, under the gate: writes the current state (a conversation about to be replaced, or a held one that gives
+    /// way), which neither VRAM nor RAM keeps, to disk up to the point where its next prompt likely diverges.
+    /// Returns null when the disk holds it, else why not. Throws when <paramref name="ct"/> or the engine's end cancels it;
+    /// the conversation is still in the cache then.</summary>
+    private string? SpillLive(ref PrefixEvent ev, CancellationToken ct)
+    {
+        if (_engine.DiskStore is not { } disk)
+        {
+            return "off";
+        }
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _engine.DisposeToken);
+        string? refusal = WriteConversation(disk, DiskTriggers.Replaced, Waiting(disk, linked.Token), out long bytes);
+        linked.Token.ThrowIfCancellationRequested();
+        ev = ev with { WrittenBytes = ev.WrittenBytes + bytes };
+        return refusal;
+    }
+
+    /// <summary>The current state up to its restore point (the rule of <see cref="JobFor"/>), written from the cache, which
+    /// is cut to that point on a hybrid model.</summary>
+    private string? WriteConversation(DiskPrefixStore disk, DiskTriggers trigger, DiskWriteLimits limits, out long bytes)
+    {
+        bytes = 0;
+        if ((Triggers & trigger) == 0)
+        {
+            return "conversations are not kept there";
+        }
+        if (!disk.Ready)
+        {
+            return "its index is still loading";
+        }
+        if (_liveNoDisk)
+        {
+            return "cache_prompt was false";
+        }
+        if (_kv.Origin > 0)
+        {
+            return "its first rows left the sliding window";
+        }
+        int want = _livePromptLength > 0 ? Math.Clamp(_livePromptLength - RecurrentCheckpointTail, 0, _kv.Length) : _kv.Length;
+        int length = Math.Max(_kv.SettledLength(want), LiveAnchorAt(want)?.Position ?? 0);
+        if (length < disk.Options.MinDiskTokens)
+        {
+            return $"{length} tokens can be restored, under {disk.Options.MinDiskTokens}";
+        }
+        try
+        {
+            if (_kv.IsRecurrent)
+            {
+                Truncate(length); // its states there become an anchor
+            }
+            _spec?.CatchUpPending();
+            DiskWriteResult r = WriteLive(disk, length, trigger, limits);
+            bytes = r.Bytes;
+            return r.Refusal is null ? null : r.Position > 0 ? $"only {r.Position} tokens of it: {r.Refusal}" : r.Refusal;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or OutOfMemoryException)
+        {
+            return e.Message;
+        }
+    }
+
+    /// <summary>Writes the prefix [0, <paramref name="length"/>) of the live cache on this thread, one extent's rows at a
+    /// time: host memory holds at most two of those ranges (256 MiB each at most) and, on a hybrid model without an anchor
+    /// at <paramref name="length"/>, one copy of the states there, which the cache must hold.</summary>
+    private DiskWriteResult WriteLive(DiskPrefixStore disk, int length, DiskTriggers trigger, DiskWriteLimits limits)
+    {
+        _engine.Model.FlushDevices();
+        int[] tokens = _kv.History(length).ToArray();
+        Func<int, ulong>? key = _kv.HasMedia ? _kv.MediaKey : null;
+        UInt128[] boundaries = disk.Chain.Boundaries(tokens, key);
+        UInt128 end = disk.Chain.At(boundaries, tokens, key, length);
+        List<(int Position, UInt128 Hash, float[]?[] States)> anchors =
+            _anchors.Where(a => a.IsAlive && a.Position <= length).Select(a => (a.Position, a.Hash, a.States!)).ToList();
+        if (_kv.IsRecurrent && anchors.All(a => a.Position != length))
+        {
+            if (_kv.Length != length)
+            {
+                throw new InvalidOperationException($"no recurrent states at {length}, the cache holds {_kv.Length} tokens");
+            }
+            anchors.Add((length, end, _kv.SaveRecurrent()));
+        }
+        KvCache? draftKv = _spec is { } s && s.Kv.Length >= length ? s.Kv : null;
+        KvLayerState[]? main = null, draft = null;
+        int size = 0;
+        return disk.WriteNow(new DiskWriteJob
+        {
+            Rows = (first, to) =>
+            {
+                if (to - first != size)
+                {
+                    (main, draft, size) = (null, null, to - first);
+                }
+                main = _kv.SaveRows(first, to, main);
+                draft = draftKv?.SaveRows(first, to, draft);
+                return (main, draft);
+            },
+            Layouts = _kv.Layouts,
+            DraftLayouts = draftKv?.Layouts,
+            Length = length,
+            Root = disk.Chain.Root,
+            Boundaries = boundaries,
+            EndHash = end,
+            Anchors = anchors,
+            Trigger = trigger,
+            PrefillTokensPerSecond = _engine.PrefixRates.PrefillTokensPerSecond,
+            HasMedia = key is not null,
+        }, limits);
+    }
+
+    /// <summary>T5: the live conversation as a job (a readback), or null (empty, <c>cache_prompt: false</c>, too short). One
+    /// too large to wait for the writer in RAM is written here instead, for at most <paramref name="seconds"/>.</summary>
+    internal DiskWriteJob? UnloadJob(double seconds)
     {
         using (_engine.Gate.Enter())
         {
             if (!_disposed && _generation == _engine.Generation)
             {
-                EndHold(); // the long conversation is the one written; the other joins the parked ones
+                EndHold(spill: false); // the long conversation is the one written; the other joins the parked ones
             }
             if (_disposed || _generation != _engine.Generation || _kv.Length == 0 || _liveNoDisk ||
                 _engine.DiskStore is not { } disk || (Triggers & DiskTriggers.Unload) == 0)
             {
+                return null;
+            }
+            if (ParkBytes() > Math.Max(disk.Options.MaxQueuedBytes, _engine.PrefixStore?.BudgetBytes ?? 0))
+            {
+                if (WriteConversation(disk, DiskTriggers.Unload, new DiskWriteLimits { Seconds = seconds }, out _) is { } refusal)
+                {
+                    _engine.Log($"prefix-cache: not written to disk ({_kv.Length} tokens): {refusal}");
+                }
                 return null;
             }
             SessionSnapshot s = Park();
@@ -278,10 +453,9 @@ public sealed partial class Session
         }
         return new DiskWriteJob
         {
-            Main = s.Main,
-            Draft = s.Draft,
+            Rows = DiskWriteJob.RowsOf(s.Main, s.Draft),
             Layouts = layouts,
-            DraftLayouts = s.Draft is null ? null : DraftLayouts(s),
+            DraftLayouts = s.Draft is { } d && d.Length >= length ? s.DraftLayouts : null,
             Length = length,
             Root = disk.Chain.Root,
             Boundaries = boundaries,
@@ -294,7 +468,4 @@ public sealed partial class Session
             HeldBytes = s.Bytes,
         };
     }
-
-    /// <summary>The draft head's row layouts of a snapshot (from its saved rows: one KV layer per state).</summary>
-    private static KvRowLayout[]? DraftLayouts(SessionSnapshot s) => s.DraftLayouts;
 }

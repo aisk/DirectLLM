@@ -338,7 +338,6 @@ public class HeldConversationTests(ITestOutputHelper output)
         return Engine.Load(SyntheticModels.Qwen35Moe, o with
         {
             Context = 4096, PrefixCacheBytes = auto ? null : 0, RamLimit = auto ? 1L << 30 : null, KvFirst = kvFirst,
-            PrefixCacheDiskBytes = null, PrefixCacheDirectory = Path.Combine(Path.GetTempPath(), "dllm-tests", "never-opened"),
             Debug = o.Debug with { PrefixHold = key },
         });
     }

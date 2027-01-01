@@ -442,7 +442,7 @@ public sealed partial class Session : IDisposable
             }
             if (_engine.PrefixStore is { } store)
             {
-                lcp = ConsultPrefixCache(store, tokens, media, lcp, cachePrompt, maxTokens);
+                lcp = ConsultPrefixCache(store, tokens, media, lcp, cachePrompt, maxTokens, ct);
                 if (cachePrompt && lcp == tokens.Count && lcp == _kv.Length && _lastLogits is { } kept)
                 {
                     reused = lcp; // the held conversation came back at this very prompt
@@ -618,7 +618,7 @@ public sealed partial class Session : IDisposable
             : null;
         try
         {
-            GrowBesideHeld(tokens.Length);
+            GrowBesideHeld(tokens.Length, ct);
             _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken, decode, _spec,
                 media, mediaIndex);
             completed = true;

@@ -23,7 +23,7 @@ internal enum DiskTriggers
     Unload = 16,
 
     /// <summary>T6, replaced: the live conversation a request replaces when neither VRAM nor the RAM budget can keep
-    /// it (<see cref="Session.Displace"/>; nothing writes for it yet).</summary>
+    /// it (<see cref="Session.Displace"/>). The request waits for the write.</summary>
     Replaced = 32,
 
     /// <summary>System prompts and tools only.</summary>

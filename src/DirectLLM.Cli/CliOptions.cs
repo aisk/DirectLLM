@@ -76,7 +76,7 @@ internal static class CliOptions
     public static readonly Option<string?> VramLimit = new("--vram-limit") { Description = "VRAM to use at most, e.g. 6G (default: what is free)" };
     public static readonly Option<string?> RamLimit = new("--ram-limit") { Description = "RAM to count on for weights read on the host, e.g. 16G (default: what is free)" };
 
-    public static readonly Option<string?> PrefixCache = new("--prefix-cache") { Description = "RAM for conversations a request replaces in the KV cache, restored when a request continues them: auto (a quarter of the RAM the plan leaves free, at most 8G), off, or a size such as 4G" };
+    public static readonly Option<string?> PrefixCache = new("--prefix-cache") { Description = "RAM for conversations a request replaces in the KV cache, restored when a request continues them: auto (a quarter of the RAM the plan leaves free, at most 8G), off (parks nothing in RAM; --prefix-cache-disk is separate), or a size such as 4G" };
 
     public static readonly Option<string[]> Debug = new("--debug")
     {
@@ -104,7 +104,7 @@ internal static class CliOptions
     };
 
     /// <summary>The load options of every command that loads a model (besides the model, context and threads).</summary>
-    public static readonly Option<string?> PrefixCacheDisk = new("--prefix-cache-disk") { Description = "Disk for long prompt prefixes (an agent's system prompt and tools, conversations returned to), kept across restarts: auto (min(16G, 10% of the free space), off on a hard disk), off, or a size such as 16G" };
+    public static readonly Option<string?> PrefixCacheDisk = new("--prefix-cache-disk") { Description = "Disk for long prompt prefixes (an agent's system prompt and tools, conversations returned to or that neither VRAM nor RAM can keep), kept across restarts: auto (min(16G, 10% of the free space), off on a hard disk), off, or a size such as 16G" };
     public static readonly Option<string?> PrefixCacheDiskWrites = new("--prefix-cache-disk-writes") { Description = "The most the disk prefix cache writes in a day (UTC), to spare the SSD: auto (twice its size) or a size such as 32G. Counted in its folder, across restarts and for every process; past it only system prompts and tools are written" };
     public static readonly Option<string?> PrefixCacheDir = new("--prefix-cache-dir") { Description = "The disk prefix cache's folder (default: %LOCALAPPDATA%\\DirectLLM\\prefix-cache); put it on your fastest drive" };
     public static readonly Option<string?> HotExperts = new("--hot-experts") { Description = "on or off (default: on for run and serve, off for the dev measurement commands): after a load, upload the experts a MoE model's VRAM cache held last time while the engine is idle, so the first reply decodes at the warm speed (the lists are kept in %LOCALAPPDATA%\\DirectLLM\\hot-experts)" };

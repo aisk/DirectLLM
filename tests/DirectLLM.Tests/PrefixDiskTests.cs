@@ -93,7 +93,7 @@ public sealed class PrefixDiskTests : IDisposable
         UInt128[] b = s.Chain.Boundaries(tokens, null);
         return new DiskWriteJob
         {
-            Main = State(tokens, layouts),
+            Rows = DiskWriteJob.RowsOf(State(tokens, layouts)),
             Layouts = layouts,
             Length = length,
             Root = s.Chain.Root,
@@ -151,7 +151,7 @@ public sealed class PrefixDiskTests : IDisposable
         int[] prompt = [.. tokens, 5, 6];
         DiskReadResult r = ReadBest(s, prompt, KvOnly);
         Assert.Equal(1000, r.Position); // the tail block too
-        AssertRows(job.Main, r, KvOnly);
+        AssertRows(State(tokens, KvOnly), r, KvOnly);
         // A prompt that diverges at 700 reads blocks up to 512.
         int[] other = [.. tokens[..700], .. Tokens(9, 100)];
         DiskPlan plan = s.Plan(HashOf(s, other), other.Length - 1, recurrent: false);
@@ -263,6 +263,116 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Equal(512, r.Position);
         AssertRows(State(tokens, KvOnly), r, KvOnly);
         Assert.Empty(s.Nodes);
+    }
+
+    // ------------------------------------------------------------------ writes a request waits for
+
+    private static readonly DiskWriteLimits Patient = new() { Seconds = 60 };
+
+    /// <summary>Cancelled or out of time between two files: the prefix so far can be restored, at its last anchor on a hybrid
+    /// model, and the next write goes on from there.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public void AWriteThatStopsLeavesARestorablePrefix(bool cancel, bool hybrid)
+    {
+        using DiskPrefixStore s = Open();
+        var clock = new ManualClock(Noon);
+        s.Time = clock;
+        using var cts = new CancellationTokenSource();
+        KvRowLayout[] layouts = hybrid ? Layouts : KvOnly;
+        int[] tokens = Tokens(5, 4700);
+        DiskWriteJob job = Job(s, tokens, 4700, layouts, DiskTriggers.Replaced, hybrid ? [1024, 4000, 4700] : []);
+        int files = 0;
+        s.FileWrittenForTest = _ =>
+        {
+            if (++files == (hybrid ? 3 : 1)) // the first extent, and the anchors within it
+            {
+                cts.CancelAfter(cancel ? 0 : Timeout.Infinite);
+                Assert.True(!cancel || cts.Token.WaitHandle.WaitOne(10_000));
+                clock.Advance(TimeSpan.FromSeconds(cancel ? 0 : 2));
+            }
+        };
+        DiskWriteResult r = s.WriteNow(job, Patient with { Cancellation = cts.Token });
+        int position = hybrid ? 4000 : 4096;
+        Assert.Equal((position, cancel ? "cancelled" : "the disk took longer than 1 s"), (r.Position, r.Refusal));
+        Assert.Contains(_log, l => l.Contains($"wrote {position} of 4700 tokens") && l.Contains("replaced, stopped"));
+        Assert.Equal(position, ReadBest(s, [.. tokens, 1], layouts).Position);
+        Assert.Equal(s.Nodes.Sum(n => n.Bytes), s.Ledger.WrittenOn(DateOnly.FromDateTime(Noon.UtcDateTime)));
+        s.FileWrittenForTest = null;
+        Assert.Equal((4700, null), (s.WriteNow(job, Patient) is var rest ? (rest.Position, rest.Refusal) : default));
+        Assert.Equal(4700, ReadBest(s, [.. tokens, 1], layouts).Position);
+    }
+
+    /// <summary>A file that the deadline overtakes is given up, not waited for.</summary>
+    [Fact]
+    public void ASlowFileIsGivenUpAtTheDeadline()
+    {
+        using DiskPrefixStore s = Open();
+        var clock = new ManualClock(Noon);
+        s.Time = clock;
+        int[] tokens = Tokens(5, 2048);
+        DiskWriteJob job = Job(s, tokens, 2048, KvOnly, DiskTriggers.Replaced);
+        DiskRowSource rows = job.Rows;
+        job = new DiskWriteJob
+        {
+            Rows = (first, end) =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(5));
+                return rows(first, end);
+            },
+            Layouts = job.Layouts, Length = job.Length, Root = job.Root, Boundaries = job.Boundaries, EndHash = job.EndHash,
+            Trigger = job.Trigger, PrefillTokensPerSecond = 100,
+        };
+        DiskWriteResult r = s.WriteNow(job, Patient);
+        Assert.Equal((0, 0L, "the disk took longer than 1 s"), (r.Position, r.Bytes, r.Refusal));
+        Assert.Empty(s.Nodes);
+        Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp", SearchOption.AllDirectories));
+    }
+
+    /// <summary>A write that would take too much of the prefill it saves is not begun.</summary>
+    [Fact]
+    public void AWriteThatCostsTooMuchIsNotBegun()
+    {
+        using DiskPrefixStore s = Open();
+        s.ReadBytesPerSecond = 10_000;
+        DiskWriteJob job = Job(s, Tokens(5, 1000), 1000, KvOnly, DiskTriggers.Replaced); // 36 KiB, a prefill of 10 s
+        Assert.Contains("against a 10.0 s prefill", s.WriteNow(job, Patient with { CostShare = 0.25 }).Refusal);
+        Assert.Empty(s.Nodes);
+        Assert.Null(s.WriteNow(job, Patient with { CostShare = 0.5 }).Refusal);
+    }
+
+    /// <summary>The writer thread is at a long job when a request needs to write: it makes way after the file it is at and
+    /// finishes the job afterwards.</summary>
+    [Fact]
+    public void TheWriterMakesWayForARequest()
+    {
+        using DiskPrefixStore s = Open();
+        int[] background = Tokens(5, 4700), urgent = Tokens(6, 600);
+        var order = new List<int>();
+        using var first = new ManualResetEventSlim();
+        using var waiting = new ManualResetEventSlim();
+        s.FileWrittenForTest = n =>
+        {
+            lock (order)
+            {
+                order.Add(n.End);
+            }
+            if (!first.IsSet)
+            {
+                first.Set();
+                Assert.True(waiting.Wait(10_000));
+                Assert.True(SpinWait.SpinUntil(() => s.IsWritingNow, 10_000));
+            }
+        };
+        Assert.True(s.Enqueue(Job(s, background, 4700, KvOnly, DiskTriggers.Evicted)));
+        Assert.True(first.Wait(10_000));
+        waiting.Set();
+        Assert.Equal(600, s.WriteNow(Job(s, urgent, 600, KvOnly, DiskTriggers.Replaced), Patient).Position);
+        Assert.True(s.Drain(TimeSpan.FromSeconds(30), now: true));
+        Assert.Equal([4096, 600, 4700], order);
     }
 
     [Fact]

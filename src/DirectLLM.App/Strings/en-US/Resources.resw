@@ -2061,6 +2061,10 @@ Result:
     <value>prefix cache {0} · {1}/{2} GiB</value>
     <comment>Server page memory line; {0}: parked conversations, {1}: GiB they take, {2}: the budget in GiB.</comment>
   </data>
+  <data name="Status_PrefixCacheDisk" xml:space="preserve">
+    <value>prefix cache: disk only</value>
+    <comment>Server page memory line when no RAM is left for parked conversations: they are kept on disk.</comment>
+  </data>
   <data name="Status_RamFree" xml:space="preserve">
     <value>RAM {0} GiB free</value>
     <comment>Status bar; {0}: GiB available.</comment>

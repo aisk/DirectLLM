@@ -1921,6 +1921,9 @@
   <data name="Status_PrefixCache" xml:space="preserve">
     <value>前綴快取 {0} · {1}/{2} GiB</value>
   </data>
+  <data name="Status_PrefixCacheDisk" xml:space="preserve">
+    <value>前綴快取：僅磁碟</value>
+  </data>
   <data name="Status_RamFree" xml:space="preserve">
     <value>RAM 可用 {0} GiB</value>
   </data>

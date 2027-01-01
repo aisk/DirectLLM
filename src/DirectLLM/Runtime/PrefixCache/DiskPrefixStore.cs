@@ -25,6 +25,8 @@ internal sealed partial class DiskPrefixStore : IDisposable
     private bool _stopping, _abort, _disposed;
     private bool _writing;
     private bool _drainNow;
+    private volatile bool _writingNow; // a request waits for a write (WriteNow): the writer thread makes way
+    private double _writeRate = double.NaN; // of WriteNow, only used by it
     private Task? _measure;
     private double _readRate = double.NaN; // NaN: unknown; one atomic word, see ReadBytesPerSecond
 

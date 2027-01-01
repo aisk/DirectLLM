@@ -133,7 +133,7 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { PrefixHold = Bool(v) }, IsFlag = true },
         new("prefix-disk", "on / off", "on", "the prefix cache's disk tier: long prefixes kept on disk across restarts (its budget: --prefix-cache-disk, its folder: --prefix-cache-dir); off reads and writes nothing whatever the budget")
             { Apply = (t, v) => t with { PrefixDisk = Bool(v) }, IsFlag = true },
-        new("prefix-disk-write", "T1+T2+T3+T4+T5+T6", "all", "the disk tier's write triggers, joined by +: T1 a system prompt, T2 a prefix seen twice, T3 a parked conversation that was restored, T4 one evicted from RAM, T5 the conversations at unload, T6 one a request replaces that fits neither VRAM nor the RAM budget (not built yet: no effect)")
+        new("prefix-disk-write", "T1+T2+T3+T4+T5+T6", "all", "the disk tier's write triggers, joined by +: T1 a system prompt, T2 a prefix seen twice, T3 a parked conversation that was restored, T4 one evicted from RAM, T5 the conversations at unload, T6 one a request replaces that fits neither VRAM nor the RAM budget")
             { Apply = (t, v) => t with { PrefixDiskWrite = PrefixCache.DiskTriggersParser.Parse(v) } },
         new("prefix-disk-cap", "auto / size", "auto", "the most the disk tier writes in a day (UTC), for tests and development: wins over --prefix-cache-disk-writes and holds for system prompts too (0 writes nothing); auto leaves it to the option")
             { Apply = (t, v) => t with { PrefixDiskCap = Auto(v) ? null : Size(v) } },

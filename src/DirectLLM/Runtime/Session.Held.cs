@@ -201,7 +201,7 @@ public sealed partial class Session
     /// <summary>Before a forward pass of <paramref name="tokens"/> tokens: when the temporary KV cannot grow for it (a reply
     /// past what it was sized for), the held conversation gives way (<see cref="GiveWay"/>), so the request never fails for
     /// a hold.</summary>
-    private void GrowBesideHeld(int tokens)
+    private void GrowBesideHeld(int tokens, CancellationToken ct)
     {
         if (_held is null)
         {
@@ -222,15 +222,16 @@ public sealed partial class Session
         {
             var evicted = new List<Eviction>();
             var ev = new PrefixEvent();
-            GiveWay(positions, e.Message, evicted, ref ev);
+            GiveWay(positions, e.Message, evicted, ref ev, ct);
             LogEvictions(evicted);
         }
     }
 
     /// <summary>Under the gate: ends the hold in favour of the temporary KV, which stays the current state and grows to
     /// <paramref name="positions"/> positions if it can. The held conversation goes through the same steps as any
-    /// displaced one (<see cref="KeepOrDrop"/>), and its memory is released.</summary>
-    private void GiveWay(int positions, string why, List<Eviction> evicted, ref PrefixEvent ev)
+    /// displaced one (<see cref="KeepOrDrop"/>), and its memory is released. When <paramref name="ct"/> ends its write to
+    /// disk it stays held: the request ends there.</summary>
+    private void GiveWay(int positions, string why, List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct)
     {
         HeldState held = _held!;
         _engine.Log($"prefix-cache: the held conversation gives way ({why})");
@@ -238,26 +239,37 @@ public sealed partial class Session
         _spec?.SetAside();
         HeldState side = CurrentState();
         UseState(held);
+        bool stays = false;
         try
         {
             if (_engine.PrefixStore is { } store)
             {
                 _spec?.Resume();
-                ParkCurrent(store, null, evicted, ref ev);
+                ParkCurrent(store, null, evicted, ref ev, ct);
                 _engine.Model.FlushDevices();
             }
         }
+        catch (OperationCanceledException)
+        {
+            _engine.Model.FlushDevices();
+            _spec?.SetAside();
+            stays = true;
+            throw;
+        }
         finally
         {
-            _held = CurrentState();
+            _held = CurrentState() with { Bytes = held.Bytes };
             UseState(side);
-            ulong freed = DropHeld(giveBack: false);
+            ulong freed = stays ? 0 : DropHeld(giveBack: false);
             try
             {
                 _spec?.Resume();
-                // Before the expert cache grows back into what was freed.
-                _kv.Reserve(positions);
-                _spec?.Reserve(positions);
+                if (!stays)
+                {
+                    // Before the expert cache grows back into what was freed.
+                    _kv.Reserve(positions);
+                    _spec?.Reserve(positions);
+                }
             }
             catch (ContextOverflowException)
             {
@@ -308,9 +320,9 @@ public sealed partial class Session
         _engine.Log($"prefix-cache: back on the held conversation ({_kv.Length} tokens, kept in VRAM)");
     }
 
-    /// <summary>Under the gate: ends a hold, if there is one, with the temporary state parked in RAM when it is long
-    /// enough.</summary>
-    private void EndHold()
+    /// <summary>Under the gate: ends a hold, if there is one, with the temporary state kept outside VRAM when it is long
+    /// enough; not on disk without <paramref name="spill"/>.</summary>
+    private void EndHold(bool spill = true)
     {
         if (_held is null)
         {
@@ -320,20 +332,21 @@ public sealed partial class Session
         {
             var evicted = new List<Eviction>();
             var ev = new PrefixEvent();
-            ParkCurrent(store, null, evicted, ref ev);
+            ParkCurrent(store, null, evicted, ref ev, default, spill);
             LogEvictions(evicted);
         }
         ReturnToHeld();
     }
 
     /// <summary>Keeps the current state outside VRAM (<see cref="KeepOrDrop"/>) unless an entry covers it.</summary>
-    private void ParkCurrent(PrefixStore store, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev)
+    private void ParkCurrent(PrefixStore store, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev,
+        CancellationToken ct, bool spill = true)
     {
         if (store.Entries.Any(e => CoversLive(e.Snapshot, store.Options.ContinuationSlack)))
         {
             return;
         }
-        KeepOrDrop(store, ParkBytes(), _kv.Length, target, [], evicted, ref ev);
+        KeepOrDrop(store, ParkBytes(), _kv.Length, target, [], evicted, ref ev, ct, spill);
     }
 
     /// <summary>At the end of a request, also a failed or cancelled one: a temporary state too short to park (a title) goes at

@@ -1921,6 +1921,9 @@
   <data name="Status_PrefixCache" xml:space="preserve">
     <value>プレフィックスキャッシュ {0} · {1}/{2} GiB</value>
   </data>
+  <data name="Status_PrefixCacheDisk" xml:space="preserve">
+    <value>プレフィックスキャッシュ: ディスクのみ</value>
+  </data>
   <data name="Status_RamFree" xml:space="preserve">
     <value>RAM 空き {0} GiB</value>
   </data>

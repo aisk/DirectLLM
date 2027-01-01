@@ -32,6 +32,16 @@ internal sealed record DiskTierOptions
     /// <summary>T5: at most this long of writes at unload.</summary>
     public double UnloadWriteSeconds { get; init; } = 5;
 
+    /// <summary>Host memory the queued jobs may hold whatever the RAM tier's budget is (a larger budget allows more). A
+    /// conversation above it is written straight from the live cache.</summary>
+    public long MaxQueuedBytes { get; init; } = 1L << 30;
+
+    /// <summary>A write that a request waits for (T6) may be estimated at this share of the prefill it saves.</summary>
+    public double SpillCostShare { get; init; } = 0.25;
+
+    /// <summary>The longest a request waits for a write; less when twice the estimate is less.</summary>
+    public double SpillSeconds { get; init; } = 60;
+
     /// <summary>The cap on a UTC day's writes, counted for the whole folder (<see cref="DiskWriteLedger"/>); null: twice
     /// the budget. Past it only stable heads are written.</summary>
     public long? MaxWriteBytesPerDay { get; init; }
@@ -52,18 +62,45 @@ internal sealed record DiskTierOptions
     public double FreeSpaceShare { get; init; } = 0.05;
 }
 
+/// <summary>Per layer the rows of positions [<paramref name="first"/>, <paramref name="end"/>) of a conversation and of its
+/// draft head (null without one): states that hold at least those. They are read before the next call.</summary>
+internal delegate (KvLayerState[] Main, KvLayerState[]? Draft) DiskRowSource(int first, int end);
+
+/// <summary>What a write that a request waits for may take (<see cref="DiskPrefixStore.WriteNow"/>).</summary>
+internal sealed record DiskWriteLimits
+{
+    /// <summary>The write may be estimated at this share of the prefix's prefill.</summary>
+    public double CostShare { get; init; } = double.PositiveInfinity;
+
+    /// <summary>The write stops after twice its estimate, at least a second, and at most this.</summary>
+    public required double Seconds { get; init; }
+
+    /// <summary>Stops the write after the file in flight.</summary>
+    public CancellationToken Cancellation { get; init; }
+}
+
+/// <summary>What a write did: the bytes written, the longest prefix of the conversation the folder can restore afterwards
+/// as far as the write knows, and why that is not all of it (null: it is).</summary>
+internal readonly record struct DiskWriteResult(long Bytes, int Position, string? Refusal)
+{
+    /// <summary>A background write that made way for one a request waits for: it goes on later.</summary>
+    public bool Yielded { get; init; }
+}
+
 /// <summary>What the writer writes (docs/design-prefix-cache.md, "Write triggers"): rows [0, <see cref="Length"/>) of
-/// an immutable host state (a parked snapshot or a readback of the live cache), named by the prompt's chain hashes, and
-/// anchors at positions up to it.</summary>
+/// an immutable host state (a parked snapshot or a readback of the live cache) or of the live cache itself
+/// (<see cref="DiskPrefixStore.WriteNow"/>), named by the prompt's chain hashes, and anchors at positions up to it.</summary>
 internal sealed class DiskWriteJob
 {
-    public required KvCacheState Main { get; init; }
-
-    public KvCacheState? Draft { get; init; }
+    public required DiskRowSource Rows { get; init; }
 
     public required KvRowLayout[] Layouts { get; init; }
 
+    /// <summary>The draft head's layouts; null when it has no rows for the whole prefix.</summary>
     public KvRowLayout[]? DraftLayouts { get; init; }
+
+    /// <summary>The rows of whole host states.</summary>
+    public static DiskRowSource RowsOf(KvCacheState main, KvCacheState? draft = null) => (_, _) => (main.Layers, draft?.Layers);
 
     /// <summary>The prefix written.</summary>
     public required int Length { get; init; }
@@ -92,9 +129,6 @@ internal sealed class DiskWriteJob
 
     /// <summary>Host bytes the job holds (the queue's bound).</summary>
     public long HeldBytes { get; init; }
-
-    /// <summary>Called on the writer thread with the bytes written (0: nothing new, or skipped).</summary>
-    public Action<long>? Done { get; init; }
 
     /// <summary>The chain hash at a block boundary, at 0 or at <see cref="Length"/>; 0 (no name) elsewhere.</summary>
     public UInt128 HashAt(int position) => position == 0 ? Root

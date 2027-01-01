@@ -120,9 +120,10 @@ public sealed partial class Session
     /// prompt continues it, keeps the live state when the prompt would throw away a conversation worth keeping
     /// (<see cref="Displace"/>), and restores an entry that keeps more of the prompt than the live state
     /// (<see cref="PrefixCachePolicy.Decide"/>). Returns the common prefix of the prompt and the live cache afterwards
-    /// (0 when <paramref name="cachePrompt"/> is false). <paramref name="maxTokens"/>: the request's reply limit.</summary>
+    /// (0 when <paramref name="cachePrompt"/> is false). <paramref name="maxTokens"/>: the request's reply limit;
+    /// <paramref name="ct"/> also ends a write to disk that the request waits for.</summary>
     private int ConsultPrefixCache(PrefixStore store, IReadOnlyList<int> tokens, PromptMedia? media, int lcp,
-        bool cachePrompt, int? maxTokens)
+        bool cachePrompt, int? maxTokens, CancellationToken ct)
     {
         _restoreMedia = null;
         _restoredFromDisk = false;
@@ -141,7 +142,7 @@ public sealed partial class Session
             if (tooLarge is not null && cachePrompt && l.Decision.RestoreEntryId == 0 && l.Live.Keep >= store.Options.MinRestoreGain)
             {
                 // The request goes on with the conversation in the temporary KV: that one stays where it is.
-                GiveWay(n, tooLarge, evicted, ref ev);
+                GiveWay(n, tooLarge, evicted, ref ev, ct);
                 l = Look(store, prompt, media, LiveCommonPrefix(tokens, media), cachePrompt);
             }
             else if (back || tooLarge is not null)
@@ -152,7 +153,7 @@ public sealed partial class Session
                 }
                 if (_kv.Length >= store.Options.MinParkTokens)
                 {
-                    ParkCurrent(store, null, evicted, ref ev);
+                    ParkCurrent(store, null, evicted, ref ev, ct);
                 }
                 ReturnToHeld();
                 l = Look(store, prompt, media, LiveCommonPrefix(tokens, media), cachePrompt);
@@ -161,7 +162,7 @@ public sealed partial class Session
         if (l.Decision.ParkLive || l.Decision.NotParked == "over budget")
         {
             int positions = SidePositions(n, maxTokens, RestoreLength(store, l));
-            if (Displace(store, l, mayHold && _held is null ? positions : null, evicted, ref ev))
+            if (Displace(store, l, mayHold && _held is null ? positions : null, evicted, ref ev, ct))
             {
                 l = Look(store, prompt, media, 0, cachePrompt); // against the empty temporary KV
             }
@@ -266,11 +267,11 @@ public sealed partial class Session
 
     /// <summary>The request makes the live state lose a conversation worth keeping: the steps that can keep it, in order,
     /// until one does: hold it in VRAM and run the request in a temporary KV of <paramref name="sidePositions"/>
-    /// positions (null: not now), park it in RAM. When none can, the conversation is dropped with one log line that gives
-    /// every step's reason. True when it was held: the current state is an empty cache then, and the lookup is stale. A
-    /// state that an entry covers does not get here: its copy in RAM brings it back without a page of the expert
-    /// cache.</summary>
-    private bool Displace(PrefixStore store, in Lookup l, int? sidePositions, List<Eviction> evicted, ref PrefixEvent ev)
+    /// positions (null: not now), then those of <see cref="KeepOrDrop"/>. True when it was held: the current state is an
+    /// empty cache then, and the lookup is stale. A state that an entry covers does not get here: its copy in RAM brings it
+    /// back without a page of the expert cache.</summary>
+    private bool Displace(PrefixStore store, in Lookup l, int? sidePositions, List<Eviction> evicted, ref PrefixEvent ev,
+        CancellationToken ct)
     {
         var refused = new List<string>();
         if (sidePositions is { } positions && PrefersHold(store, l))
@@ -281,15 +282,17 @@ public sealed partial class Session
             }
             refused.Add($"not held in VRAM ({notHeld})");
         }
-        KeepOrDrop(store, l.Live.Bytes, l.Lost, Target(store, l), refused, evicted, ref ev);
+        KeepOrDrop(store, l.Live.Bytes, l.Lost, Target(store, l), refused, evicted, ref ev, ct);
         return false;
     }
 
     /// <summary>The steps that keep the current state outside VRAM, for every conversation that leaves it (displaced, or held
-    /// and giving way): park it in RAM. When none can, it is dropped, with one log line that gives the reasons in
-    /// <paramref name="refused"/> and of every step here. <paramref name="lost"/>: the tokens that are lost then.</summary>
+    /// and giving way): park it in RAM, write it to disk while the request waits (<see cref="SpillLive"/>, which
+    /// <paramref name="ct"/> ends with an exception, the state still live). When none can, it is dropped,
+    /// with one log line that gives the reasons in <paramref name="refused"/> and of every step here.
+    /// <paramref name="lost"/>: the tokens that are lost then.</summary>
     private void KeepOrDrop(PrefixStore store, long bytes, int lost, PrefixEntry? target, List<string> refused,
-        List<Eviction> evicted, ref PrefixEvent ev)
+        List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct, bool spill = true)
     {
         string? notParked = bytes > store.BudgetBytes ? OverBudget(bytes, store) : ParkLive(store, bytes, target, evicted, ref ev);
         if (notParked is null)
@@ -297,6 +300,11 @@ public sealed partial class Session
             return;
         }
         refused.Add($"not parked ({notParked})");
+        if ((spill ? SpillLive(ref ev, ct) : "no time for it") is not { } notWritten)
+        {
+            return;
+        }
+        refused.Add($"not written to disk ({notWritten})");
         _engine.Log($"prefix-cache: dropped {lost} tokens: {string.Join("; ", refused)}");
     }
 
@@ -472,12 +480,12 @@ public sealed partial class Session
 
     /// <summary>The anchor positions in (<paramref name="from"/>, <paramref name="until"/>) of the running prompt
     /// (docs/design-prefix-cache.md, "Anchors"): its template marks and the grid snapped down to block boundaries, and
-    /// the block boundaries the store wants; none below <see cref="PrefixAnchor.MinPosition"/>, none without RAM for
-    /// the prefix cache or with anchors off.</summary>
+    /// the block boundaries the store wants; none below <see cref="PrefixAnchor.MinPosition"/>, none when neither RAM nor
+    /// disk keeps prefixes or with anchors off.</summary>
     private List<Cut> AnchorCuts(int from, int until)
     {
         var cuts = new SortedDictionary<int, AnchorKind>();
-        if (_prompt is not { } prompt || _engine.PrefixStore is not { BudgetBytes: > 0 } store || !_engine.Options.Debug.PrefixAnchors)
+        if (_prompt is not { } prompt || _engine.PrefixStore is not { AnchorLimitBytes: > 0 } store || !_engine.Options.Debug.PrefixAnchors)
         {
             return [];
         }
@@ -529,6 +537,15 @@ public sealed partial class Session
         }
         store.Unwant(hash);
         AddLiveAnchor(anchor);
+        // Now, not after the prefill: a long prompt passes more positions than the store may hold anchors.
+        KeepStoreBudget(store);
+    }
+
+    private void KeepStoreBudget(PrefixStore store)
+    {
+        var evicted = new List<Eviction>();
+        store.KeepBudget(evicted);
+        LogEvictions(evicted);
     }
 
     /// <summary>Positions anchored by the running prefill (for its log line).</summary>
@@ -598,8 +615,8 @@ public sealed partial class Session
         }
     }
 
-    /// <summary>Adds <paramref name="anchor"/> to the live anchors; past <see cref="PrefixAnchor.MaxSessionAnchors"/>
-    /// one goes: a grid anchor before a wanted one before a mark, the one whose neighbours are closest together (the
+    /// <summary>Adds <paramref name="anchor"/> to the live anchors; past <see cref="PrefixAnchor.MaxSessionAnchors"/>, or
+    /// what the store has room for, one goes: a grid anchor before a wanted one before a mark, the one whose neighbours are closest together (the
     /// spacing stays even).</summary>
     private void AddLiveAnchor(PrefixAnchor anchor)
     {
@@ -610,7 +627,9 @@ public sealed partial class Session
         _anchors.Add(anchor);
         _anchors.Sort((x, y) => x.Position.CompareTo(y.Position));
         _engine.PrefixStore?.HoldLive(anchor);
-        while (_anchors.Count > PrefixAnchor.MaxSessionAnchors)
+        long room = (_engine.PrefixStore?.AnchorLimitBytes ?? 0) / Math.Max(1, anchor.Bytes);
+        int most = (int)Math.Clamp(room, 1, PrefixAnchor.MaxSessionAnchors);
+        while (_anchors.Count > most)
         {
             int victim = -1;
             int bestRank = int.MaxValue, bestGap = int.MaxValue;
@@ -648,12 +667,7 @@ public sealed partial class Session
                     $"({_anchoredTokens.Count} {(_anchoredTokens.Count == 1 ? "anchor" : "anchors")}, {bytes >> 20} MiB)");
         _lastPrefix = _lastPrefix with { AnchorTokens = _anchoredTokens.Count };
         _anchoredTokens.Clear();
-        if (store.Bytes > store.BudgetBytes)
-        {
-            var evicted = new List<Eviction>();
-            store.ShrinkTo(store.BudgetBytes, null, EvictionReason.OverBudget, evicted);
-            LogEvictions(evicted);
-        }
+        KeepStoreBudget(store);
     }
 
     /// <summary>A prompt with its chain hashes, computed on first use: the boundary hashes once, a position that is not

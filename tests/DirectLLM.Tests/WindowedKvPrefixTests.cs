@@ -93,7 +93,7 @@ public sealed class WindowedKvPrefixTests : IDisposable
             Turn(s, [.. prompt[..1030], .. LongPrompts.Random(first, 2, 270)]); // the prefix's second conversation
             Assert.True(first.DiskStore!.Drain(TimeSpan.FromSeconds(60), now: true));
             Assert.Equal(!trimmed, first.DiskStore.Nodes.Any(n => n.End == 1024));
-            Assert.Equal(trimmed, s.UnloadJob() is null);
+            Assert.Equal(trimmed, s.UnloadJob(5) is null);
             using Session fresh = first.CreateSession();
             expected = fresh.Sync(second, out _);
         }

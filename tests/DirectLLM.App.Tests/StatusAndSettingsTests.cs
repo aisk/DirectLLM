@@ -70,6 +70,11 @@ public class StatusViewModelTests
         host.Memory = new MemoryReading { RamAvailable = 8UL << 30, RamTotal = 32UL << 30 };
         await status.TickAsync();
         Assert.False(status.HasVram);
+
+        host.Memory = MemoryReading.From(null, new PrefixCacheStatus(0, 0, 0) { Disk = true });
+        await status.TickAsync();
+        Assert.Equal("prefix cache: disk only", status.PrefixCacheText);
+        Assert.Equal("prefix cache: no RAM for parked conversations, long ones go to disk", status.Report);
     }
 
     [Fact]

@@ -68,6 +68,30 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     /// evict; <see cref="ShrinkTo"/> does.</summary>
     public long BudgetBytes { get; set; } = budgetBytes;
 
+    /// <summary>What the anchors may hold when the budget is smaller. The disk tier sets it: it writes a hybrid
+    /// conversation's anchors, and without one it restores nothing. 0: the anchors only share the budget.</summary>
+    public long AnchorFloorBytes { get; set; }
+
+    /// <summary>The floor with a disk tier: four anchors of the 35B models.</summary>
+    public const long DiskAnchorBytes = 256L << 20;
+
+    /// <summary>The most bytes the anchors may hold.</summary>
+    public long AnchorLimitBytes => Math.Max(BudgetBytes, AnchorFloorBytes);
+
+    /// <summary>Evicts what is over the budget (the anchors' floor aside).</summary>
+    public void KeepBudget(List<Eviction> evicted)
+    {
+        if (Over(BudgetBytes, EvictionReason.OverBudget) > 0)
+        {
+            ShrinkTo(BudgetBytes, null, EvictionReason.OverBudget, evicted);
+        }
+    }
+
+    /// <summary>Bytes held beyond <paramref name="bytes"/>; the anchors count from where their floor ends, except when RAM
+    /// is short.</summary>
+    private long Over(long bytes, EvictionReason reason) => Bytes - bytes -
+        (reason == EvictionReason.RamPressure ? 0 : Math.Min(AnchorBytes, Math.Max(0, AnchorFloorBytes - BudgetBytes)));
+
     /// <summary>Bytes of the entries and the anchors.</summary>
     public long Bytes => Interlocked.Read(ref _bytes);
 
@@ -351,7 +375,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         Func<SessionSnapshot, bool>? covered, EvictionReason reason, List<Eviction> evicted)
     {
         DropUnreachableAnchors();
-        if (Bytes <= bytes && _entries.Count <= maxEntries)
+        if (Over(bytes, reason) <= 0 && _entries.Count <= maxEntries)
         {
             return;
         }
@@ -373,7 +397,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         }
         foreach (int i in PrefixScore.EvictionOrder(views, now, PrefixScore.RamHalfLife))
         {
-            if (Bytes <= bytes && _entries.Count <= maxEntries)
+            if (Over(bytes, reason) <= 0 && _entries.Count <= maxEntries)
             {
                 break;
             }
@@ -381,7 +405,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
             {
                 Evict(entries[i], reason, evicted);
             }
-            else if (Bytes > bytes)
+            else if (Over(bytes, reason) > 0)
             {
                 DropAnchor(anchors[i - entries.Count]);
             }

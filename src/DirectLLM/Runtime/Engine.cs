@@ -74,9 +74,10 @@ public sealed record EngineOptions
 
     /// <summary>Disk for the prefix cache (docs/design-prefix-cache.md): long prefixes (an agent's system prompt
     /// and tools, conversations that were returned to) are kept in <see cref="PrefixCacheDirectory"/> across restarts
-    /// and restored instead of read again. Null = auto (min(16 GiB, 10% of the volume's free space), off below
-    /// 2 GiB), 0 = off, else the most bytes the folder holds for every model together. Needs the RAM tier
-    /// (<see cref="PrefixCacheBytes"/> not 0) and <see cref="PrefixCacheDirectory"/>.</summary>
+    /// and restored instead of read again. A conversation that neither VRAM nor RAM can keep is written before another
+    /// one replaces it. Null = auto (min(16 GiB, 10% of the volume's free space), off below 2 GiB), 0 = off, else the
+    /// most bytes the folder holds for every model together. Needs <see cref="PrefixCacheDirectory"/>, not the RAM of
+    /// <see cref="PrefixCacheBytes"/>.</summary>
     public long? PrefixCacheDiskBytes { get; init; }
 
     /// <summary>The most the disk tier writes in a day (UTC), to spare the SSD. Null = auto (twice
@@ -196,6 +197,9 @@ internal sealed record PrefixCacheStatus(int Entries, long Bytes, long BudgetByt
     /// <summary>Tokens and bytes of the conversations held in VRAM beside a request's temporary KV.</summary>
     public int HeldTokens { get; init; }
     public long HeldBytes { get; init; }
+
+    /// <summary>Whether the disk tier is on: without a budget too, conversations go there then.</summary>
+    public bool Disk { get; init; }
 }
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
@@ -369,17 +373,19 @@ public sealed partial class Engine : IDisposable
             {
                 _rebuild = new Memory.LayerRebuildMonitor(governor.Policy);
             }
-            // Without a RAM budget the store stays empty: sessions still hold a conversation in VRAM.
+            // Without a RAM budget nothing is parked: sessions still hold a conversation in VRAM and write to disk.
             ulong budget = _plannedPrefixCache ?? 0;
-            if (budget > 0 || (options.KvFirst && options.Debug.PrefixHold))
+            bool hold = options.KvFirst && options.Debug.PrefixHold;
+            if (budget > 0 || hold || WantsDiskTier(options))
             {
                 PrefixStore = new PrefixStore((long)budget, new PrefixCacheOptions())
                 {
                     Identity = SnapshotIdentity.Of(File, options.Adapters, Config.Kv, mmproj),
                 };
-                if (budget > 0)
+                OpenDiskTier(options, mmproj);
+                if (budget == 0 && !hold && DiskStore is null)
                 {
-                    OpenDiskTier(options, mmproj);
+                    PrefixStore = null;
                 }
             }
             ContextSize = _build.ContextSize;
@@ -500,15 +506,14 @@ public sealed partial class Engine : IDisposable
     /// <summary>The disk tier's figures; null when it is off. Readable from any thread.</summary>
     internal PrefixDiskStatus? PrefixDiskStatus => DiskStore?.Status;
 
-    /// <summary>Opens the disk tier beside the RAM tier: its folder's salt names every prefix from now on, and RAM
-    /// entries evicted by the budget are handed to its writer (T4).</summary>
+    private static bool WantsDiskTier(EngineOptions options) =>
+        options.Debug.PrefixDisk && options.PrefixCacheDiskBytes != 0 && options.PrefixCacheDirectory is not null;
+
+    /// <summary>Opens the disk tier, with or without RAM for parked conversations: its folder's salt names every prefix
+    /// from now on, and RAM entries evicted by the budget are handed to its writer (T4).</summary>
     private void OpenDiskTier(EngineOptions options, string? mmproj)
     {
-        if (!options.Debug.PrefixDisk || options.PrefixCacheDiskBytes == 0 || PrefixStore is not { } store)
-        {
-            return;
-        }
-        if (options.PrefixCacheDirectory is not { } dir)
+        if (!WantsDiskTier(options) || PrefixStore is not { } store || options.PrefixCacheDirectory is not { } dir)
         {
             return;
         }
@@ -541,6 +546,7 @@ public sealed partial class Engine : IDisposable
             return;
         }
         store.Chain = disk.Chain;
+        store.AnchorFloorBytes = PrefixCache.PrefixStore.DiskAnchorBytes;
         Log($"prefix-cache: disk cache in {disk.Root} ({DiskPrefixStore.Gib(disk.BudgetBytes)} for every model, " +
             $"at most {DiskPrefixStore.MiB(disk.WriteCapBytes)} written a day" +
             (disk.ReadBytesPerSecond is { } r ? $", read {r / 1e9:F1} GB/s" : "") + ")");
@@ -551,7 +557,7 @@ public sealed partial class Engine : IDisposable
             if ((triggers & DiskTriggers.Evicted) != 0 &&
                 Session.JobFor(e.Snapshot, disk, DiskTriggers.Evicted, PrefixRates.PrefillTokensPerSecond, default) is { } job)
             {
-                disk.Enqueue(job, store.BudgetBytes / 4);
+                disk.Enqueue(job, Math.Max(disk.Options.MaxQueuedBytes, store.BudgetBytes / 4));
             }
         };
     }
@@ -583,7 +589,7 @@ public sealed partial class Engine : IDisposable
                 }
                 foreach (Session s in sessions)
                 {
-                    if (sw.Elapsed < budget && s.UnloadJob() is { } job)
+                    if (sw.Elapsed < budget && s.UnloadJob((budget - sw.Elapsed).TotalSeconds) is { } job)
                     {
                         disk.Enqueue(job);
                     }
@@ -640,8 +646,8 @@ public sealed partial class Engine : IDisposable
     /// <see cref="Gate"/>; it outlives device loss and layer rebuilds (its states fit any build of this model).</summary>
     internal PrefixStore? PrefixStore { get; set; }
 
-    /// <summary>The prefix cache's entries, bytes and budget, and what sessions hold in VRAM; null without RAM for it
-    /// and nothing held. Readable from any thread.</summary>
+    /// <summary>The prefix cache's entries, bytes and budget, and what sessions hold in VRAM; null without RAM for it,
+    /// nothing held and no disk tier. Readable from any thread.</summary>
     internal PrefixCacheStatus? PrefixCacheStatus
     {
         get
@@ -657,8 +663,8 @@ public sealed partial class Engine : IDisposable
                 tokens += t;
                 bytes += b;
             }
-            return p.BudgetBytes == 0 && tokens == 0 ? null
-                : new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) { HeldTokens = tokens, HeldBytes = bytes };
+            return p.BudgetBytes == 0 && tokens == 0 && DiskStore is null ? null
+                : new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) { HeldTokens = tokens, HeldBytes = bytes, Disk = DiskStore is not null };
         }
     }
 
