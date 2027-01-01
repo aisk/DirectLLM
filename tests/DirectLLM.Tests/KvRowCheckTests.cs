@@ -32,12 +32,12 @@ public class KvRowCheckTests
     {
         var r = Choose(Dense, (_, _) => false);
         Assert.Equal((AttnTileShape.Dot2HalfTq, TiledAttentionMode.Auto), (r.Paths.AttnTileShape, r.Paths.TiledAttention));
-        Assert.Equal(["Dot2HalfTq", "Grouped"], r.Ran);
+        Assert.Equal(["Pack", "Dot2HalfTq", "Grouped"], r.Ran);
         Assert.Empty(r.Log);
         // Off and per-head run, and check, nothing else.
-        Assert.Equal(["Grouped"], Choose(Dense, (_, _) => false, TiledAttentionMode.Off).Ran);
-        Assert.Equal(["PerHead"], Choose(Dense, (_, _) => false, TiledAttentionMode.PerHead).Ran);
-        Assert.Equal(["Dot2HalfTq", "PerHead"], Choose(Dense with { HeadCountKv = Dense.HeadCount / 2 }, (_, _) => false).Ran);
+        Assert.Equal(["Pack", "Grouped"], Choose(Dense, (_, _) => false, TiledAttentionMode.Off).Ran);
+        Assert.Equal(["Pack", "PerHead"], Choose(Dense, (_, _) => false, TiledAttentionMode.PerHead).Ran);
+        Assert.Equal(["Pack", "Dot2HalfTq", "PerHead"], Choose(Dense with { HeadCountKv = Dense.HeadCount / 2 }, (_, _) => false).Ran);
     }
 
     [Fact]
@@ -45,7 +45,7 @@ public class KvRowCheckTests
     {
         var shape = Choose(Dense, (f, p) => f == KvAttentionForm.Tiled && p.AttnTileShape != AttnTileShape.Dot2);
         Assert.Equal((AttnTileShape.Dot2, TiledAttentionMode.Auto), (shape.Paths.AttnTileShape, shape.Paths.TiledAttention));
-        Assert.Equal(["Dot2HalfTq", "Fp32", "Fp32HalfTq", "Dot2", "Grouped"], shape.Ran);
+        Assert.Equal(["Pack", "Dot2HalfTq", "Fp32", "Fp32HalfTq", "Dot2", "Grouped"], shape.Ran);
         Assert.Equal(3, shape.Log.Count);
 
         var tiled = Choose(Dense, (f, _) => f == KvAttentionForm.Tiled);
@@ -56,7 +56,11 @@ public class KvRowCheckTests
         Assert.Equal(TiledAttentionMode.PerHead, grouped.Paths.TiledAttention);
         Assert.Equal("PerHead", grouped.Ran[^1]);
 
-        Assert.Contains("fp16", Assert.Throws<InvalidOperationException>(() => Choose(Dense, (_, _) => true)).Message);
+        foreach (KvAttentionForm last in new[] { KvAttentionForm.Pack, KvAttentionForm.PerHead })
+        {
+            Assert.Contains("fp16", Assert.Throws<InvalidOperationException>(() =>
+                Choose(Dense, (f, _) => f == last, TiledAttentionMode.PerHead)).Message);
+        }
     }
 
     [Fact]
@@ -72,6 +76,69 @@ public class KvRowCheckTests
         Assert.Equal(TiledAttentionMode.Auto, r.Paths.TiledAttention);
         Assert.Equal(["SparseGrouped", "SparsePerHead"], r.Ran[^2..]);
         Assert.Throws<InvalidOperationException>(() => Choose(c, (f, _) => f >= KvAttentionForm.SparseGrouped));
+    }
+}
+
+/// <summary>The crash guard and the kept results of <see cref="KvCheckResults"/>, without a device.</summary>
+public class KvCheckResultsTests
+{
+    private const string Key = "card", Id = "kv-rows/q8h";
+
+    private static string? Check(string dir, string name, Func<CheckResult> run, bool last, string stamp = "s")
+    {
+        using var results = new KvCheckResults(Key, dir, Id, stamp, null, null);
+        return results.Check(name, run, last);
+    }
+
+    private static CheckResult Right() => new(true, 1e-7, null);
+
+    private static CheckResult NotRun() => throw new Xunit.Sdk.XunitException("the check ran");
+
+    /// <summary>What a process that died in the check of <paramref name="name"/> leaves.</summary>
+    private static void Crash(string dir, string name)
+    {
+        KernelFile file = KernelStore.Read(Key, dir) ?? new KernelFile { Key = Key };
+        file.Trying = new TryingMarker { Selector = Id, Candidate = name, ProcessId = int.MaxValue };
+        KernelStore.Save(file, dir);
+    }
+
+    [Fact]
+    public void ACheckIsMarkedWhileItRunsAndItsResultKept()
+    {
+        using var dir = new TempDir();
+        Assert.Null(Check(dir.Path, "a", () =>
+        {
+            Assert.Equal((Id, "a"), (KernelStore.Read(Key, dir.Path)!.Trying!.Selector, KernelStore.Read(Key, dir.Path)!.Trying!.Candidate));
+            return Right();
+        }, last: false));
+        Assert.Null(KernelStore.Read(Key, dir.Path)!.Trying);
+        Assert.Null(Check(dir.Path, "a", NotRun, last: false));
+        Assert.Equal("off", Check(dir.Path, "b", () => new CheckResult(false, 0.4, "off"), last: false));
+        Assert.Equal("off", Check(dir.Path, "b", NotRun, last: false));
+        // One that threw has no result, and neither have those of other sources.
+        Assert.Contains("busy", Check(dir.Path, "c", () => throw new TimeoutException("busy"), last: false));
+        Assert.Null(Check(dir.Path, "c", Right, last: false));
+        Assert.Null(Check(dir.Path, "b", Right, last: false, stamp: "t"));
+    }
+
+    [Fact]
+    public void ACheckThatEndedItsProcessIsRefused()
+    {
+        using var dir = new TempDir();
+        Check(dir.Path, "right", Right, last: false);
+        Crash(dir.Path, "tile");
+        Assert.Contains("crash guard", Check(dir.Path, "tile", NotRun, last: false));
+        Assert.Contains("crash guard", Check(dir.Path, "tile", NotRun, last: false, stamp: "t")); // other sources too
+
+        // With nothing to take its place it runs once more; a second crash in a row is the last.
+        Crash(dir.Path, "pack");
+        Assert.Null(Check(dir.Path, "pack", Right, last: true, stamp: "t"));
+        Crash(dir.Path, "head");
+        Assert.Contains("busy", Check(dir.Path, "head", () => throw new TimeoutException("busy"), last: true, stamp: "t"));
+        Crash(dir.Path, "head");
+        KernelStore.Load(Key, dir.Path);
+        Crash(dir.Path, "head");
+        Assert.Contains("crash guard", Check(dir.Path, "head", NotRun, last: true, stamp: "t"));
     }
 }
 
@@ -108,9 +175,9 @@ public abstract class KvRowCheckDeviceChecks(DeviceFixture fixture, ITestOutputH
         foreach (CandidateRecord r in stored.Candidates)
         {
             output.WriteLine($"{r.Name}: {r.Error:E1}");
-            Assert.InRange(r.Error!.Value, 1e-9, KvRowCheck.Tolerance);
+            Assert.InRange(r.Error!.Value, 0, r.Name.StartsWith("Pack") ? KvRowCheck.PackTolerance : KvRowCheck.Tolerance);
         }
-        Assert.Equal((window ? 4 : 2) + (sparse ? 1 : 0), stored.Candidates.Count);
+        Assert.Equal((hd == 64 ? 1 : 2) + (window ? 4 : 2) + (sparse ? 1 : 0), stored.Candidates.Count);
         Assert.Equal(("kept", "shared"), (file.Selector("attn-wave")!.Stamp, file.Selector("attn-wave")!.Chosen));
         KvRowCheck.Choose(gpu, paths, c, dir.Path, second.Add);
         Assert.Empty(second);

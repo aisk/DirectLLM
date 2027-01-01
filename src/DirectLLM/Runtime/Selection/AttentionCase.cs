@@ -24,8 +24,9 @@ internal sealed class AttentionCase : IDisposable
     /// <param name="amplitude">Factor on every other query row (from the first): with a large one their scores reach
     /// about +-100, so a wrong running maximum makes exp overflow instead of cancelling out.</param>
     /// <param name="rows">The formats of the cache's rows; null: fp16.</param>
+    /// <param name="keyScale">Factor on the keys.</param>
     public AttentionCase(GpuDevice d, int n, int pos0, int heads, int kv, int hd, Random rng, int slotsPerHead = 64,
-        float amplitude = 1f, KvFormats? rows = null)
+        float amplitude = 1f, KvFormats? rows = null, float keyScale = 1f)
     {
         (_d, _n, _pos0, Heads, KvHeads, HeadDim) = (d, n, pos0, heads, kv, hd);
         int len = pos0 + n;
@@ -43,7 +44,7 @@ internal sealed class AttentionCase : IDisposable
         // The reference takes the values the cache holds.
         rows ??= KvFormats.F16;
         _rotated = rows.K.RotationBlock(hd) > 0;
-        (_k, byte[] kRows) = Rows(Floats(len * kv * hd, rng), rows.K, hd);
+        (_k, byte[] kRows) = Rows([.. Floats(len * kv * hd, rng).Select(x => x * keyScale)], rows.K, hd);
         (_v, byte[] vRows) = Rows(Floats(len * kv * hd, rng), rows.V, hd);
         _qB = Buffer<float>(d, _q, "calib-attn-q");
         _kB = Buffer<byte>(d, kRows, "calib-attn-k");
@@ -69,7 +70,7 @@ internal sealed class AttentionCase : IDisposable
 
     /// <summary>Whether <see cref="Run"/> names every key a query reads, as Qwen4's QSA layers do
     /// (<see cref="GpuKernels.SparseAttention"/>); the result is the same.</summary>
-    public bool Sparse { get; init; }
+    public bool Sparse { get; set; }
 
     private static unsafe (float[] Values, byte[] Rows) Rows(float[] x, KvFormat format, int hd)
     {

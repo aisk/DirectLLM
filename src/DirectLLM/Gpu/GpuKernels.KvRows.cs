@@ -59,7 +59,7 @@ internal sealed partial class GpuKernels
 
     /// <summary>Stores fp16 <paramref name="rows"/> [n][nKv][hd] in the cache as <paramref name="format"/>; nothing for
     /// fp16, whose rows are there already.</summary>
-    private void PackKvRows(KvFormat format, GpuBufferRange rows, GpuBufferRange cache, int n, int pos0, int nKv, int hd)
+    internal void PackKvRows(KvFormat format, GpuBufferRange rows, GpuBufferRange cache, int n, int pos0, int nKv, int hd)
     {
         if (format.Coding == KvCoding.F16)
         {
