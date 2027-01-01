@@ -1981,6 +1981,9 @@
   <data name="Tray_Open" xml:space="preserve">
     <value>DirectLLM を開く</value>
   </data>
+  <data name="App_StillQuitting" xml:space="preserve">
+    <value>DirectLLM はまだ終了処理中です。しばらくしてからもう一度起動してください。</value>
+  </data>
   <data name="Tray_Quit" xml:space="preserve">
     <value>DirectLLM を終了</value>
   </data>

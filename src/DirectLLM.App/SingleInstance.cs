@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.UI.Dispatching;
@@ -14,7 +15,7 @@ internal static class SingleInstance
     /// runs on this thread whenever another launch is redirected here. False: the activation went to the running
     /// instance and this process should exit.</summary>
     /// <remarks>An instance that quits is no longer the running one (<see cref="Leave"/>): the next one waits here until it is
-    /// gone, as it still uses the GPU and the data folder.</remarks>
+    /// gone, as it still uses the GPU and the data folder. When that takes too long it says so and returns false.</remarks>
     public static bool Claim(string dataDir, Action show)
     {
         string key = "DirectLLM-" + Convert.ToHexStringLower(
@@ -28,11 +29,20 @@ internal static class SingleInstance
             return false;
         }
         _handover = new Services.InstanceHandover(key);
-        _handover.Take(TimeSpan.FromSeconds(15));
+        if (!_handover.Take(TimeSpan.FromSeconds(15)))
+        {
+            App.Log("the app that was quitting is still running after 15 s: this start ends");
+            AppInstance.GetCurrent().UnregisterKey(); // a launch while the message is open waits for the old process too
+            MessageBox(0, Localization.Loc.Get("App_StillQuitting"), "DirectLLM", 0x40); // MB_ICONINFORMATION
+            return false;
+        }
         DispatcherQueue queue = DispatcherQueue.GetForCurrentThread();
         instance.Activated += (_, _) => queue.TryEnqueue(() => show());
         return true;
     }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBox(nint window, string text, string caption, uint type);
 
     private static Services.InstanceHandover? _handover;
 

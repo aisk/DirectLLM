@@ -2129,6 +2129,9 @@ Result:
   <data name="Tray_Open" xml:space="preserve">
     <value>Open DirectLLM</value>
   </data>
+  <data name="App_StillQuitting" xml:space="preserve">
+    <value>DirectLLM is still shutting down. Start it again in a moment.</value>
+  </data>
   <data name="Tray_Quit" xml:space="preserve">
     <value>Quit DirectLLM</value>
   </data>

@@ -1981,6 +1981,9 @@
   <data name="Tray_Open" xml:space="preserve">
     <value>開啟 DirectLLM</value>
   </data>
+  <data name="App_StillQuitting" xml:space="preserve">
+    <value>DirectLLM 仍在結束，請稍後再啟動。</value>
+  </data>
   <data name="Tray_Quit" xml:space="preserve">
     <value>結束 DirectLLM</value>
   </data>
