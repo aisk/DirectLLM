@@ -17,11 +17,11 @@ public sealed class PrefixDiskTests : IDisposable
     private static readonly SnapshotIdentity Id = new("model", "content", "", "", "Q8_0", "rope", SnapshotIdentity.CurrentLayout,
         SnapshotIdentity.CurrentNumerics);
 
-    // One KV layer (8 + 8 bytes a row), one QSA layer (pools of 4), one recurrent layer (6 floats).
+    // One KV layer (3 + 4 bytes a row), one QSA layer (pools of 4), one recurrent layer (6 floats): a block is one page.
     private static readonly KvRowLayout[] Layouts =
     [
-        new(KvLayerKind.Kv, 8, 8, 0, 0, 0),
-        new(KvLayerKind.Qsa, 4, 4, 2, 4, 0),
+        new(KvLayerKind.Kv, 3, 4, 0, 0, 0),
+        new(KvLayerKind.Qsa, 2, 2, 2, 4, 0),
         new(KvLayerKind.Recurrent, 0, 0, 0, 0, 6),
     ];
 
@@ -31,7 +31,7 @@ public sealed class PrefixDiskTests : IDisposable
     {
         DiskPrefixStore s = DiskPrefixStore.Open(_root, budget, id ?? Id, Options, _log.Add, _log.Add, background: false)!;
         s.ReadBytesPerSecond = 2e9;
-        return _dir.Watch(s);
+        return s;
     }
 
     private static readonly DiskTierOptions Options = new()
@@ -604,9 +604,9 @@ public sealed class PrefixDiskTests : IDisposable
         using DiskPrefixStore s = Open();
         var clock = new ManualClock(Noon);
         s.Time = clock;
-        s.ReadBytesPerSecond = 10_000;
+        s.ReadBytesPerSecond = 5_000;
         s.FileWrittenForTest = _ => clock.Advance(TimeSpan.FromSeconds(8));
-        var limits = new DiskWriteLimits { CostShare = 0.5, Seconds = what == "wait" ? 7 : 60 }; // 3.7 s each, of 10
+        var limits = new DiskWriteLimits { CostShare = 0.5, Seconds = what == "wait" ? 7 : 60 }; // 4.1 s each, of 10
         Assert.Null(s.WriteNow(Job(s, Tokens(5, 1000), 1000, KvOnly, DiskTriggers.Evicted), limits).Refusal);
         DiskWriteResult r = s.WriteNow(Job(s, Tokens(6, 1000), 1000, KvOnly, DiskTriggers.Replaced),
             what == "apart" ? limits with { Waits = new() } : limits);
@@ -666,8 +666,8 @@ public sealed class PrefixDiskTests : IDisposable
     public void AWriteThatCostsTooMuchIsNotBegun()
     {
         using DiskPrefixStore s = Open();
-        s.ReadBytesPerSecond = 10_000;
-        DiskWriteJob job = Job(s, Tokens(5, 1000), 1000, KvOnly, DiskTriggers.Replaced); // 36 KiB, a prefill of 10 s
+        s.ReadBytesPerSecond = 5_000;
+        DiskWriteJob job = Job(s, Tokens(5, 1000), 1000, KvOnly, DiskTriggers.Replaced); // 20 KiB, a prefill of 10 s
         Assert.Contains("against a 10.0 s prefill", s.WriteNow(job, Patient with { CostShare = 0.25 }).Refusal);
         Assert.Empty(s.Nodes);
         Assert.Null(s.WriteNow(job, Patient with { CostShare = 0.5 }).Refusal);
@@ -956,16 +956,16 @@ public sealed class PrefixDiskTests : IDisposable
     public void OverTheBudgetTheLowestScoreLeavesFirstAndTailsBeforeHeads()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
-        using DiskPrefixStore s = Open(budget: 150_000);
+        using DiskPrefixStore s = Open(budget: 75_000);
         s.Time = clock;
-        // Each 2048-token KV-only prefix is 68 KiB (8 blocks of 8 KiB and a header): two fit.
+        // Each 2048-token KV-only prefix is 36 KiB (8 blocks of 4 KiB and a header): two fit.
         for (int i = 0; i < 4; i++)
         {
             s.Write(Job(s, Tokens(20 + i, 2048), 2048, KvOnly));
             clock.Advance(TimeSpan.FromDays(1));
         }
         long bytes = s.Nodes.Sum(n => n.Bytes);
-        Assert.True(bytes <= 150_000, $"{bytes}");
+        Assert.True(bytes <= 75_000, $"{bytes}");
         Assert.Equal(2, s.Nodes.Count);
         Assert.DoesNotContain(s.Nodes, n => n.Name == s.Chain.At(Tokens(20, 2048), null, [2048])[0]);
         Assert.Contains(_log, l => l.Contains("over budget", StringComparison.Ordinal));
@@ -982,7 +982,7 @@ public sealed class PrefixDiskTests : IDisposable
     public void AWriteDoesNotEvictWhatWasUsedInTheLastHour()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
-        using DiskPrefixStore s = Open(budget: 150_000); // two prefixes of 68 KiB
+        using DiskPrefixStore s = Open(budget: 75_000); // two prefixes of 36 KiB
         s.Time = clock;
         int[] a = Tokens(70, 2048), b = Tokens(71, 2048), c = Tokens(72, 2048);
         Assert.True(s.Write(Job(s, a, 2048, KvOnly)) > 0);
@@ -1006,11 +1006,11 @@ public sealed class PrefixDiskTests : IDisposable
     {
         var clock = new ManualClock(Noon);
         int[] a = Tokens(76, 2048), b = Tokens(77, 2048), c = Tokens(78, 2048);
-        using DiskPrefixStore s = Open(budget: 150_000); // two prefixes of 68 KiB
+        using DiskPrefixStore s = Open(budget: 75_000); // two prefixes of 36 KiB
         s.Time = clock;
         Assert.True(s.Write(Job(s, a, 2048, KvOnly)) > 0);
         Assert.True(s.Write(Job(s, b, 2048, KvOnly)) > 0);
-        using DiskPrefixStore other = Open(budget: 150_000);
+        using DiskPrefixStore other = Open(budget: 75_000);
         other.Time = clock;
         clock.Advance(TimeSpan.FromHours(3));
         ReadBest(other, [.. a, 1], KvOnly);
@@ -1047,15 +1047,15 @@ public sealed class PrefixDiskTests : IDisposable
     public void TheHeadOfARecentFileAndOfTheWriteStay()
     {
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
-        using DiskPrefixStore s = Open(budget: 170_000);
+        using DiskPrefixStore s = Open(budget: 86_000);
         s.Time = clock;
         int[] a = Tokens(73, 4096), other = Tokens(74, 2048);
-        s.Write(Job(s, a, 2048, KvOnly)); // 68 KiB
-        s.Write(Job(s, other, 2048, KvOnly)); // 68 KiB
+        s.Write(Job(s, a, 2048, KvOnly)); // 36 KiB
+        s.Write(Job(s, other, 2048, KvOnly)); // 36 KiB
         DiskNode head = s.Nodes.Single(n => n.Name == s.Chain.At(a, null, [2048])[0]);
         head.Saved = 1e-6; // the lowest score, so only the rule keeps it
         clock.Advance(TimeSpan.FromHours(3));
-        Assert.True(s.Write(Job(s, a, 3072, KvOnly)) > 0); // 36 KiB more: over the budget with other
+        Assert.True(s.Write(Job(s, a, 3072, KvOnly)) > 0); // 20 KiB more: over the budget with other
         Assert.Equal([0, 2048], s.Nodes.Select(n => n.First).Order());
         Assert.Contains(head, s.Nodes);
         clock.Advance(TimeSpan.FromMinutes(10));
@@ -1073,10 +1073,10 @@ public sealed class PrefixDiskTests : IDisposable
     {
         using DiskPrefixStore s = Open();
         s.Time = new ManualClock(Noon);
-        s.Options = Options with { MaxWriteBytesPerDay = 120_000, HardWriteCap = false };
+        s.Options = Options with { MaxWriteBytesPerDay = 62_000, HardWriteCap = false };
         int[] a = Tokens(80, 3072), b = Tokens(81, 2048);
-        Assert.True(s.Write(Job(s, a, 2048, KvOnly, DiskTriggers.Evicted)) > 0); // 68 KiB
-        Assert.True(s.Write(Job(s, a, 3072, KvOnly, DiskTriggers.Evicted)) > 0); // 36 KiB more
+        Assert.True(s.Write(Job(s, a, 2048, KvOnly, DiskTriggers.Evicted)) > 0); // 36 KiB
+        Assert.True(s.Write(Job(s, a, 3072, KvOnly, DiskTriggers.Evicted)) > 0); // 20 KiB more
         Assert.Equal(0, s.Write(Job(s, b, 2048, KvOnly, DiskTriggers.Evicted)));
         Assert.Contains(_log, l => l.Contains("write cap", StringComparison.Ordinal));
         s.Options = s.Options with { HardWriteCap = true };

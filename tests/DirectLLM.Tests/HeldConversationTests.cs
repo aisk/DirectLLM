@@ -513,14 +513,14 @@ public class HeldConversationTests(ITestOutputHelper output)
     [Fact]
     public void AnUnloadDuringAHoldWritesTheLongConversation()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "dllm-tests", "hold-unload-" + Guid.NewGuid().ToString("N")[..8]);
-        Engine LoadDisk()
+        using var dir = new PrefixDiskDir(nameof(AnUnloadDuringAHoldWritesTheLongConversation), 1L << 20);
+        Engine LoadDisk(DiskTriggers triggers)
         {
             EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu, log: output.WriteLine);
             Engine e = Engine.Load(SyntheticModels.Qwen3, o with
             {
-                PrefixCacheDiskBytes = 64L << 20, PrefixCacheDirectory = dir,
-                Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Unload },
+                PrefixCacheDiskBytes = 64L << 20, PrefixCacheDirectory = dir.Path,
+                Debug = o.Debug with { PrefixDiskWrite = triggers },
             });
             PrefixStore store = HeldScenarios.SmallStore(e);
             store.Chain = e.DiskStore!.Chain;
@@ -533,37 +533,26 @@ public class HeldConversationTests(ITestOutputHelper output)
             e.DiskStore.ReadBytesPerSecond = 2e9;
             return e;
         }
-        try
+        int[] a, b;
+        using (Engine engine = LoadDisk(DiskTriggers.Unload))
         {
-            int[] a, b;
-            using (Engine engine = LoadDisk())
-            {
-                a = LongPrompts.Random(engine, 1, 600);
-                b = LongPrompts.Random(engine, 2, 300);
-                using Session s = engine.CreateSession();
-                s.Sync(a, out _);
-                s.Sync(b, out _);
-                Assert.Equal(a.Length, s.HeldTokens);
-                engine.SaveAtUnload();
-                Assert.Equal((a.Length, b.Length), (s.HeldTokens, s.Kv.Length)); // each was written from its own caches
-            }
-            using Engine again = LoadDisk();
-            using Session next = again.CreateSession();
-            next.Sync([.. a, 7], out int reused);
-            Assert.Equal(PrefixSource.Disk, next.LastPrefixSource);
-            Assert.InRange(reused, a.Length - Session.RecurrentCheckpointTail, a.Length);
-            next.Clear();
-            next.Sync([.. b, 7], out reused);
-            Assert.Equal((PrefixSource.Disk, b.Length - Session.RecurrentCheckpointTail), (next.LastPrefixSource, reused));
+            a = LongPrompts.Random(engine, 1, 255);
+            b = LongPrompts.Random(engine, 2, 200);
+            using Session s = engine.CreateSession();
+            s.Sync(a, out _);
+            s.Sync(b, out _);
+            Assert.Equal(a.Length, s.HeldTokens);
+            engine.SaveAtUnload();
+            Assert.Equal((a.Length, b.Length), (s.HeldTokens, s.Kv.Length)); // each was written from its own caches
         }
-        finally
-        {
-            if (Directory.Exists(dir))
-            {
-                output.WriteLine($"{new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) >> 10} KiB on disk");
-                Directory.Delete(dir, recursive: true);
-            }
-        }
+        using Engine again = LoadDisk(DiskTriggers.None); // what it restores is not written again
+        using Session next = again.CreateSession();
+        next.Sync([.. a, 7], out int reused);
+        Assert.Equal(PrefixSource.Disk, next.LastPrefixSource);
+        Assert.InRange(reused, a.Length - Session.RecurrentCheckpointTail, a.Length);
+        next.Clear();
+        next.Sync([.. b, 7], out reused);
+        Assert.Equal((PrefixSource.Disk, b.Length - Session.RecurrentCheckpointTail), (next.LastPrefixSource, reused));
     }
 
     /// <summary>A held conversation with an image keeps its media keys and its M-RoPE positions; the same text with another

@@ -204,7 +204,7 @@ internal sealed partial class DiskPrefixStore
             _log($"prefix-cache: the drive's read speed is not measured: {refusal}");
             return false;
         }
-        Interlocked.Add(ref _bytesWritten, bytes);
+        CountWritten(bytes);
         return true;
     }
 

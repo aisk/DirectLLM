@@ -747,7 +747,7 @@ internal sealed partial class DiskPrefixStore
             using (SafeFileHandle h = DiskFiles.CreateWrite(tmp, length))
             {
                 spent += length;
-                Interlocked.Add(ref _bytesWritten, length);
+                CountWritten(length);
                 fill(h, buffer);
                 DiskFiles.Flush(h);
             }

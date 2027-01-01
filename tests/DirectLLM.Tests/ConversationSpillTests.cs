@@ -44,7 +44,7 @@ internal static class SpillScenarios
             Chain = opened.Chain, Identity = opened.Identity, AnchorFloorBytes = opened.AnchorFloorBytes,
             OnEviction = opened.OnEviction,
         };
-        DiskPrefixStore disk = dir.Watch(engine.DiskStore!);
+        DiskPrefixStore disk = engine.DiskStore!;
         Assert.True(disk.WaitReady(TimeSpan.FromSeconds(120)));
         disk.Options = new DiskTierOptions
         {
@@ -1431,7 +1431,7 @@ public sealed class ConversationSpillQwen4Tests(ITestOutputHelper output)
             PrefixCacheDiskBytes = 2 * allowance, PrefixCacheDirectory = dir.Path,
             Debug = new DebugOptions { PrefixDiskWrite = DiskTriggers.Replaced, PrefixDiskCap = allowance },
         });
-        Assert.True(dir.Watch(engine.DiskStore!).WaitReady(TimeSpan.FromSeconds(60)));
+        Assert.True(engine.DiskStore!.WaitReady(TimeSpan.FromSeconds(60)));
         // The default rules refuse the write at 16K: no request returned to the conversation yet, its prefill is short, and
         // it takes more than half of the day's cap.
         engine.DiskStore!.Options = engine.DiskStore.Options with

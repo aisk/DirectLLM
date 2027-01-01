@@ -168,6 +168,16 @@ internal sealed partial class DiskPrefixStore : IDisposable
 
     private long _bytesWritten;
 
+    /// <summary>Called with the cache folder and the bytes of every file any store of the process starts to write, also one
+    /// that it gives up, and of a measurement's scratch file (tests).</summary>
+    internal static Action<string, long>? WrittenForTest { get; set; }
+
+    private void CountWritten(long bytes)
+    {
+        Interlocked.Add(ref _bytesWritten, bytes);
+        WrittenForTest?.Invoke(Root, bytes);
+    }
+
     private DateOnly Today => DateOnly.FromDateTime(Time.GetUtcNow().UtcDateTime);
 
     /// <summary>Waits until the index is loaded (tests).</summary>

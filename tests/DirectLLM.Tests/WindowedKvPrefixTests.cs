@@ -35,7 +35,6 @@ public sealed class WindowedKvPrefixTests : IDisposable
         });
         PrefixAnchorTests.SmallThresholds(engine);
         engine.PrefixStore!.Chain = engine.DiskStore!.Chain;
-        _dir.Watch(engine.DiskStore);
         Assert.True(engine.DiskStore.WaitReady(TimeSpan.FromSeconds(120)));
         engine.DiskStore.Options = new DiskTierOptions
         {

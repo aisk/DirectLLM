@@ -42,7 +42,7 @@ public sealed class PrefixDiskModelTests : IDisposable
 
     private static DiskPrefixStore Disk(PrefixDiskDir dir, Engine engine)
     {
-        DiskPrefixStore disk = dir.Watch(engine.DiskStore!);
+        DiskPrefixStore disk = engine.DiskStore!;
         Assert.True(disk.WaitReady(TimeSpan.FromSeconds(120))); // the index loads on the thread pool, which a full test run keeps busy
         disk.Options = Lowered(dir.Allowance);
         disk.ReadBytesPerSecond = 2e9;
