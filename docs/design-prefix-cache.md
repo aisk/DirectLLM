@@ -408,6 +408,7 @@ Drives of the dev machine: two SATA SSDs read 547 and 552 MB/s (`dllm cache benc
 | Idea | Expected gain | Gate |
 |---|---|---|
 | **Pipelined disk read**: several reads in flight, uploading checked blocks while the next ones are read | The total close to the slower of disk and upload. On a SATA SSD at most the upload (0.14 s of 1.5 s) | A measurement on an NVMe drive |
+| **Dropped conversations**: remember the hash of a conversation that was dropped, so that a second prefill of it proves that it comes back (T6) | One prefill less for a conversation of under 30 s that returns | Such conversations in practice |
 | **Prefetch**: read a queued prompt's extents (at most 512 MiB) while another request runs | The read time of that request (1 to 1.6 s on SATA) | As the pipelined read |
 | **Idle preload**: after a load, read the best-scoring head whose restore takes over 0.5 s into RAM | The first request restores at upload speed | As the pipelined read |
 | **RAM entries by blocks**: native segments shared between entries, parking only new rows (delta parks), uploading only rows the live state lacks | A repeated side request costs the restore only; a longer entry's eviction keeps its shorter prefix; blocks on a fast disk need no RAM copy | Swaps that are felt, or RAM budgets that prove tight. Swaps are at most 2.3% of the prefill |

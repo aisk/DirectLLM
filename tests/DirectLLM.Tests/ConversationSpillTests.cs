@@ -217,12 +217,13 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
 
     /// <summary>The bytes a write of a conversation of <paramref name="length"/> tokens takes when the folder holds
     /// <paramref name="onDisk"/> of them: its new blocks, the last partial one again, and the anchor at its end.</summary>
-    private static long WriteBytes(Session s, int onDisk, int length)
+    private static long WriteBytes(Session s, int onDisk, int length, bool hybrid = true)
     {
         KvRowLayout[] layouts = s.Kv.Layouts;
         int blocks = (length + 255) / 256 - onDisk / 256;
         long states = layouts.Where(l => l.Kind == KvLayerKind.Recurrent).Sum(l => 4L * l.StateFloats);
-        return DiskFormat.Page + blocks * DiskFormat.Pad(DiskFormat.BlockBytes(layouts, null)) + DiskFormat.Page + DiskFormat.Pad(states);
+        return DiskFormat.Page + blocks * DiskFormat.Pad(DiskFormat.BlockBytes(layouts, null)) +
+               (hybrid ? DiskFormat.Page + DiskFormat.Pad(states) : 0);
     }
 
     /// <summary>An agent's conversation with 20 short sub-agents between its turns: nothing is written for them, and for it
@@ -253,6 +254,37 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         output.WriteLine($"{expected >> 10} KiB for 4 turns of the main conversation, 0 for 20 sub-agents");
         Assert.Equal(expected, disk.BytesWritten);
         Assert.Equal(20, _log.Count(l => l.StartsWith("prefix-cache: dropped 200 tokens", StringComparison.Ordinal) && l.Contains("no request returned to it")));
+    }
+
+    /// <summary>The default rule: a conversation of 30 s is written unproven into the first half of the day's cap, the next one
+    /// does not fit there, and the first one's new blocks may go past it once it came back.</summary>
+    [Fact]
+    public void TheDefaultRuleKeepsHalfOfTheCapForConversationsThatCameBack()
+    {
+        using Engine engine = Load("qwen3");
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        var defaults = new DiskTierOptions();
+        Assert.Equal((30, 0.5), (defaults.SpillUnprovenSeconds, defaults.SpillUnprovenCapShare));
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 3010), b = LongPrompts.Random(engine, 2, 3010), sub = LongPrompts.Random(engine, 3, 200);
+        long first = WriteBytes(s, 0, a.Length - 4, hybrid: false);
+        disk.Options = disk.Options with
+        {
+            SpillUnprovenSeconds = defaults.SpillUnprovenSeconds, SpillUnprovenCapShare = defaults.SpillUnprovenCapShare,
+            MaxWriteBytesPerDay = 2 * first,
+        };
+        s.Sync(sub, out _);
+        s.Sync(a, out _);
+        Assert.Equal(0, disk.BytesWritten);
+        Assert.Contains(_log, l => l.Contains("dropped 200 tokens") && l.Contains("takes 2.0 s, under 30 s"));
+        s.Sync(b, out _);
+        Assert.Equal(first, disk.BytesWritten);
+        int[] a2 = [.. a[..^4], .. LongPrompts.Random(engine, 4, 30)];
+        s.Sync(a2, out int reused);
+        Assert.Equal((PrefixSource.Disk, a.Length - 4, first), (s.LastPrefixSource, reused, disk.BytesWritten));
+        Assert.Contains(_log, l => l.Contains("dropped 3010 tokens") && l.Contains("for conversations that came back"));
+        s.Sync(sub, out _);
+        Assert.Equal(first + WriteBytes(s, a.Length - 4, a2.Length - 4, hybrid: false), disk.BytesWritten);
     }
 
     /// <summary>Two long conversations that take turns write their new blocks only.</summary>

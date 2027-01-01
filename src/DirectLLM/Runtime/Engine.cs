@@ -476,7 +476,7 @@ public sealed partial class Engine : IDisposable
     private double _prefillRate;
 
     /// <summary>The prefix cache's rates: this model's prefill rate (a moving average of prefills of 1024 tokens or
-    /// more; the plan's estimate before), the upload rate, and the disk's (<see cref="PrefixRates"/>).</summary>
+    /// more; a constant before the first of them), the upload rate, and the disk's (<see cref="PrefixRates"/>).</summary>
     internal PrefixRates PrefixRates => new(
         _prefillRate > 0 ? _prefillRate : (Placement is null ? 100 : PrefixRates.Default.PrefillTokensPerSecond),
         PrefixRates.Default.UploadBytesPerSecond,
