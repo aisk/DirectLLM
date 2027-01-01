@@ -1017,6 +1017,22 @@ On Qwen3-0.6B (64 positions) rotation lowered the KL about tenfold (2K: 4.9e-3 r
 
 The rule, set before the run: per 32 wins a model with at most 0.6 times the flips and 0.6 times the KL of per head, and is taken if it wins two of the three and has more flips on none. It won none and had more flips on two, so **the format is one scale per head**. It needed at most 6, 10 and 8 flips on the three models and had 16, 17 and 21. In all it had 54 against 41, too few to call it worse. A few positions carry the 16K KL means (medians 1e-5 to 3e-4). fp16 loaded twice on Qwen4 agrees 100% at KL 0. Commands: `dllm dev kvq -m <model> --at 4K,16K --variants kv-rot,kv-rot-b32 --prefix-cache-disk off` (on the 8B also `v-rot-b32`, on Qwen4 a second run with `off`). Not run: 32K, the needle, and K alone per 32 (`k-rot-b32`). The per-head rows cannot be compared with the older table above: the test text, this repository's docs, has changed since.
 
+**Speed on the CPU (2027-01-02).** Ryzen 7 5700X, `--device cpu`, prefix caches and speculation off; tok/s, medians of 3 runs an arm that alternate with the others, after a discarded one. "Before" is b5881033, from before the KV work of that day; "fp16" and "q8" are 4a893572:
+
+| Model | Case | Before (fp16) | fp16 | q8 | q8 over fp16 |
+|---|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | prefill to 1K | 200.4 | 210.3 | 293.1 | +39% |
+| | decode at 1K | 34.3 | 32.1 (repeat: 35.1) | 39.7 | +24% (to the repeat: +13%) |
+| | prefill to 4K | 74.5 | 73.3 | 148.3 | +102% |
+| | decode at 4K | 19.9 | 19.9 | 27.3 | +38% |
+| Qwen3-8B Q4_K_M | prefill of 483 tokens | 31.3 | 31.5 | 33.5 | +6% |
+| | decode of 64 tokens after them | 6.31 | 6.29 | 6.36 | +1% |
+
+- q8 was faster in every case, with ranges that do not overlap fp16's.
+- fp16 is not slower than before by more than 3% in any confirmed case. The lower decode at 1K in the table was not confirmed by the repeat (6 runs an arm, reverse order, fp16 only): 35.1 tok/s before and after. q8 was not in the repeat, so its gain there is nearer 13% than 24%.
+- The 8B wrote the same text with fp16 on both builds.
+- Limits: two dense models, no MoE or hybrid one, and the 8B only at a short context, where the KV is a small part of what a token reads. The large gains are the 0.6B's.
+
 **The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions). Since 2027-01-02 `attn_group.hlsl` reads q8 rows itself: `attnq8` times the engine's kernels, rotations included, and the draft kernel the table above was measured with (`attn_group_q8.hlsl`, scales in buffers of their own, no rotation) is gone. If q8 KV is dropped, they go, and the tables above stay as its record.
 
 **If it is built.** The design that was measured, for whoever takes it up:
