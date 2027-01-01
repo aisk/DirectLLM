@@ -385,7 +385,7 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
         var read = new HashSet<int>();
         for (int t = 0; t < n; t++)
         {
-            int[] cells = [.. Enumerable.Range(0, capacity).Where(c => c % 7 != 3).OrderBy(_ => rng.Next()).Take(stride - 20 * t).Order()];
+            int[] cells = [.. Enumerable.Range(0, capacity).Where(c => c % 7 != 3).OrderBy(_ => rng.Next()).Take(Math.Max(1, stride - 20 * t)).Order()];
             count[t] = (uint)cells.Length;
             for (int i = 0; i < cells.Length; i++)
             {

@@ -106,8 +106,8 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         double groupedErr = ErrorMetrics.L2Rel(grouped, cpu), perHeadErr = ErrorMetrics.L2Rel(perHead, cpu);
         output.WriteLine($"rms rel err: grouped vs per-head {kernelsErr:E2}, grouped vs CPU {groupedErr:E2}, " +
             $"per-head vs CPU {perHeadErr:E2}");
-        // The two kernels differ only in their order of summation, which may turn a stored value of q8 rows a step.
-        Assert.True(kernelsErr < (q8 ? 1e-3 : 1e-4), $"grouped vs per-head: {kernelsErr}");
+        // The two kernels differ only in their order of summation.
+        Assert.True(kernelsErr < 1e-4, $"grouped vs per-head: {kernelsErr}");
         // The CPU quantizes activations to Q8_K, the GPU does not (SyntheticModelGpuTests: 2e-2 to 4e-2).
         Assert.True(groupedErr < 8e-2, $"grouped vs CPU: {groupedErr}");
     }
