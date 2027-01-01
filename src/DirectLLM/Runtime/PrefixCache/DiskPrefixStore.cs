@@ -27,6 +27,7 @@ internal sealed partial class DiskPrefixStore : IDisposable
     /// <summary>The cache closes and its time is over: the file at hand is given up at its next block.</summary>
     private volatile bool _giveUp;
     private bool _writing;
+    private long _evictedBytes;
     private bool _drainNow;
     private volatile bool _writingNow; // a request waits for a write (WriteNow): the writer thread makes way
     private double _writeRate = double.NaN; // of WriteNow, only used by it

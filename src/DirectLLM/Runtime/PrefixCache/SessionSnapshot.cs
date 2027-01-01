@@ -109,6 +109,9 @@ internal sealed class SessionSnapshot
         return Math.Max(best, AnchorAt(length)?.Position ?? 0);
     }
 
+    /// <summary>Where the next prompt of the conversation likely resumes: the checkpoint before the generation prompt.</summary>
+    public int ResumeLength => SettledLength(PromptLength > 0 ? Math.Max(0, PromptLength - Session.RecurrentCheckpointTail) : Length);
+
     /// <summary>Whether every layer has its rows from position 0 on, as the disk tier's blocks need.</summary>
     public bool FromStart => Main.Layers.All(l => l.Start == 0);
 

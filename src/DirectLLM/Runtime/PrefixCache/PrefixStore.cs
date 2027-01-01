@@ -13,9 +13,6 @@ internal sealed class PrefixEntry(long id, SessionSnapshot snapshot, DateTimeOff
     /// <summary>Times the entry was restored (its hit count).</summary>
     public int Restores { get; set; }
 
-    /// <summary>Whether the entry was restored at least once (the disk tier's trigger T3).</summary>
-    public bool WasRestored => Restores > 0;
-
     /// <summary>When it was parked.</summary>
     public DateTimeOffset Created { get; } = now;
 
@@ -60,7 +57,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 {
     private readonly List<PrefixEntry> _entries = new();
     private readonly Dictionary<UInt128, PrefixAnchor> _anchors = new();
-    private readonly Queue<(UInt128 Hash, int Length)> _evicted = new();
+    private readonly Queue<(UInt128 Hash, int Length, int Resume, UInt128 ResumeHash)> _evicted = new();
     private readonly LinkedList<UInt128> _wanted = new();
     private long _nextId = 1;
     private long _clock;
@@ -94,8 +91,10 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 
     /// <summary>Bytes held beyond <paramref name="bytes"/>; the anchors count from where their floor ends, except when RAM
     /// is short.</summary>
-    private long Over(long bytes, EvictionReason reason) => Bytes - bytes -
-        (reason == EvictionReason.RamPressure ? 0 : Math.Min(AnchorBytes, Math.Max(0, AnchorFloorBytes - BudgetBytes)));
+    private long Over(long bytes, EvictionReason reason) => Over(Bytes, AnchorBytes, bytes, reason);
+
+    private long Over(long held, long anchors, long bytes, EvictionReason reason) => held - bytes -
+        (reason == EvictionReason.RamPressure ? 0 : Math.Min(anchors, Math.Max(0, AnchorFloorBytes - BudgetBytes)));
 
     /// <summary>Bytes of the entries and the anchors.</summary>
     public long Bytes => Interlocked.Read(ref _bytes);
@@ -323,7 +322,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         }
         int[] head = prompt.Take(EvictedPrefix).ToArray();
         UInt128 hash = Chain.At(head, mediaKey, [EvictedPrefix])[0];
-        foreach ((UInt128 h, int length) in _evicted)
+        foreach ((UInt128 h, int length, _, _) in _evicted)
         {
             if (h == hash)
             {
@@ -332,6 +331,12 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         }
         return 0;
     }
+
+    /// <summary>Whether a prompt of <paramref name="length"/> tokens with the chain hashes <paramref name="hashAt"/> goes on
+    /// with an evicted conversation from where its next turn resumes (<see cref="SessionSnapshot.ResumeLength"/>), past the
+    /// <paramref name="kept"/> tokens that are still there.</summary>
+    public bool ContinuesEvicted(int kept, int length, Func<int, UInt128> hashAt) =>
+        _evicted.Any(e => e.Resume > kept && e.Resume <= length && hashAt(e.Resume) == e.ResumeHash);
 
     /// <summary>Whether <paramref name="newer"/> makes <paramref name="older"/> useless: its tokens start with all of
     /// the older's, and it can resume at the older's prompt (less <paramref name="slack"/>), where the older's
@@ -409,20 +414,38 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
             bool pinned = (keep?.Snapshot.Anchors.Contains(a) ?? false) || (keep2?.Snapshot.Anchors.Contains(a) ?? false);
             views.Add(new ScoreView(a.Uses, Saved(a, rates), a.Bytes, Pinned: pinned));
         }
+        // What goes, in the order of the scores; then the entries first, which go to disk with their anchors.
+        var goneEntries = new List<PrefixEntry>();
+        var goneAnchors = new List<PrefixAnchor>();
+        (long held, long heldAnchors, int count) = (Bytes, AnchorBytes, _entries.Count);
         foreach (int i in PrefixScore.EvictionOrder(views, now, PrefixScore.RamHalfLife))
         {
-            if (Over(bytes, reason) <= 0 && _entries.Count <= maxEntries)
+            bool over = Over(held, heldAnchors, bytes, reason) > 0;
+            if (!over && count <= maxEntries)
             {
                 break;
             }
             if (i < entries.Count)
             {
-                Evict(entries[i], reason, evicted);
+                goneEntries.Add(entries[i]);
+                held -= entries[i].Snapshot.Bytes;
+                count--;
             }
-            else if (Over(bytes, reason) > 0)
+            else if (over)
             {
-                DropAnchor(anchors[i - entries.Count]);
+                PrefixAnchor a = anchors[i - entries.Count];
+                goneAnchors.Add(a);
+                held -= a.Bytes;
+                heldAnchors -= a.Bytes;
             }
+        }
+        foreach (PrefixEntry e in goneEntries)
+        {
+            Evict(e, reason, evicted);
+        }
+        foreach (PrefixAnchor a in goneAnchors)
+        {
+            DropAnchor(a);
         }
         DropUnreachableAnchors();
     }
@@ -454,9 +477,11 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         evicted.Add(new Eviction(1, e.Snapshot.Length, e.Snapshot.Bytes, reason));
         if (reason != EvictionReason.Superseded && e.Snapshot.Length >= EvictedPrefix)
         {
-            UInt128 hash = Chain.At(e.Snapshot.Tokens[..EvictedPrefix],
-                e.Snapshot.Main.Keys is null ? null : e.Snapshot.MediaKey, [EvictedPrefix])[0];
-            _evicted.Enqueue((hash, e.Snapshot.Length));
+            SessionSnapshot s = e.Snapshot;
+            Func<int, ulong>? key = s.Main.Keys is null ? null : s.MediaKey;
+            int resume = s.ResumeLength;
+            UInt128[] boundaries = Chain.Boundaries(s.Tokens, key);
+            _evicted.Enqueue((Chain.At(boundaries, s.Tokens, key, EvictedPrefix), s.Length, resume, Chain.At(boundaries, s.Tokens, key, resume)));
             while (_evicted.Count > EvictedKept)
             {
                 _evicted.Dequeue();

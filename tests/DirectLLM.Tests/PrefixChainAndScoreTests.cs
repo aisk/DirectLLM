@@ -161,9 +161,32 @@ public class PrefixChainAndScoreTests
         clock.Advance(TimeSpan.FromMinutes(1));
         store.Add(Snap(Tokens(20_000, 2000), 40), null, evicted);
         Assert.Equal([0, 20_000], store.Entries.Select(e => e.Snapshot.Tokens[0]));
-        Assert.True(a.WasRestored);
+        Assert.Equal(1, a.Restores);
         Assert.Equal(T0.AddHours(3), a.LastUsedTime);
         Assert.Equal(T0, a.Created);
+    }
+
+    /// <summary>An anchor ranks below its entry and both go: the entry leaves first, so that it can be written with the
+    /// anchor.</summary>
+    [Fact]
+    public void AnEvictedEntryStillHasItsAnchors()
+    {
+        var anchor = new PrefixAnchor(1024, 1, [new float[16 << 20]], AnchorKind.Grid);
+        bool? alive = null;
+        var store = new PrefixStore(1L << 30, new PrefixCacheOptions())
+        {
+            Time = new ManualClock(T0), OnEviction = (e, _) => alive = e.Snapshot.Anchors[0].IsAlive,
+        };
+        SessionSnapshot s = Snap(Tokens(0, 9000), 1);
+        store.Add(new SessionSnapshot(s.Main, null, 0, [anchor]), null, []);
+        store.ShrinkTo(8L << 20, null, EvictionReason.RamPressure, []); // the anchor is enough
+        Assert.Equal((1, false), (store.Count, anchor.IsAlive));
+
+        var again = new PrefixAnchor(1024, 1, [new float[16 << 20]], AnchorKind.Grid);
+        store.Clear(EvictionReason.Superseded, []);
+        store.Add(new SessionSnapshot(s.Main, null, 0, [again]), null, []);
+        store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+        Assert.Equal((true, 0, false), (alive, store.Count, again.IsAlive));
     }
 
     private static SessionSnapshot Snap(int[] tokens, int mib) => new(new KvCacheState

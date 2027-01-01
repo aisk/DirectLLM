@@ -154,6 +154,7 @@ internal sealed class MemoryGovernor : IDisposable
     private void Check(long now, bool idle)
     {
         _nextSample = now + Ticks(Policy.SampleInterval);
+        IsIdleCheck = idle;
         try
         {
             MemorySnapshot s = _probe.Sample();
@@ -237,6 +238,12 @@ internal sealed class MemoryGovernor : IDisposable
 
     private bool _ramLowBefore;
 
+    /// <summary>Whether the check under way is the idle one (<see cref="OnIdle"/>).</summary>
+    public bool IsIdleCheck { get; private set; }
+
+    /// <summary>The last sample.</summary>
+    public MemorySnapshot Last => (MemorySnapshot)_last;
+
     /// <summary>Shrinks the RAM items when available RAM or commit headroom stays under the reserve
     /// (<see cref="MemoryPolicy.RamShrinkBytes"/>). Returns the bytes released.</summary>
     private ulong CheckRam(MemorySnapshot s)
@@ -247,6 +254,16 @@ internal sealed class MemoryGovernor : IDisposable
         if (bytes == 0)
         {
             return 0;
+        }
+        // What the writer still holds comes back without a further shrink, if there is time for it.
+        if (!Policy.RamCritical(s))
+        {
+            ulong coming = HostCacheComing?.Invoke() ?? 0;
+            if (coming >= bytes)
+            {
+                return 0;
+            }
+            bytes -= coming;
         }
         // Parked conversations go first (one costs a prefill to lose, an arena slot decode speed for the rest of the
         // session), all but the newest; the newest goes after the arena.
@@ -327,6 +344,9 @@ internal sealed class MemoryGovernor : IDisposable
     /// <summary>The prefix cache's parked conversations in RAM (the engine's): releases at least the bytes asked (or
     /// all it may), keeping the newest entry when told; returns the bytes released. Null: none.</summary>
     public Func<ulong, bool, ulong>? HostCache { get; set; }
+
+    /// <summary>Bytes of released parked conversations whose memory is free once they are written to disk.</summary>
+    public Func<ulong>? HostCacheComing { get; set; }
 
     private ulong ReleaseHostCache(ulong bytes, bool keepNewest)
     {

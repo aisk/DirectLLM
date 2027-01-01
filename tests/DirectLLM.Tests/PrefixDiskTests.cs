@@ -304,7 +304,7 @@ public sealed class PrefixDiskTests : IDisposable
 
     // ------------------------------------------------------------------ writes a request waits for
 
-    private static readonly DiskWriteLimits Patient = new() { Seconds = 60 };
+    private static DiskWriteLimits Patient => new() { Seconds = 60 };
 
     /// <summary>Cancelled or out of time between two files: the prefix so far can be restored, at its last anchor on a hybrid
     /// model, and the next write goes on from there.</summary>
@@ -480,6 +480,61 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp", SearchOption.AllDirectories));
     }
 
+    /// <summary>The client leaves while a file is written: a request gives it up before the next block, other writes finish
+    /// it.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ACancelledRequestGivesUpItsFile(bool inFile)
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(5, 2048);
+        DiskWriteJob job = Job(s, tokens, 2048, KvOnly, DiskTriggers.Replaced);
+        DiskRowSource rows = job.Rows;
+        using var cts = new CancellationTokenSource();
+        job = new DiskWriteJob
+        {
+            Rows = (first, end) =>
+            {
+                cts.Cancel();
+                return rows(first, end);
+            },
+            Layouts = job.Layouts, Length = job.Length, Root = job.Root, Boundaries = job.Boundaries, EndHash = job.EndHash,
+            Trigger = job.Trigger, PrefillTokensPerSecond = 100,
+        };
+        DiskWriteResult r = s.WriteNow(job, Patient with { Waits = new(), Cancellation = cts.Token, CancelInFile = inFile });
+        Assert.Equal(inFile ? (0, "cancelled") : (2048, null), (r.Position, r.Refusal));
+        Assert.Equal(inFile ? 0 : 1, s.Nodes.Count);
+        Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp", SearchOption.AllDirectories));
+    }
+
+    /// <summary>Two writes of one request: together at most the share of the prefill both save, and one longest wait.</summary>
+    [Theory]
+    [InlineData("cost", "against a 10.0 s prefill, after the request's other writes")]
+    [InlineData("wait", "the request waited 8 s for other writes")]
+    [InlineData("apart", null)]
+    public void TheWritesOfARequestShareTheirLimits(string what, string? refusal)
+    {
+        using DiskPrefixStore s = Open();
+        var clock = new ManualClock(Noon);
+        s.Time = clock;
+        s.ReadBytesPerSecond = 10_000;
+        s.FileWrittenForTest = _ => clock.Advance(TimeSpan.FromSeconds(8));
+        var limits = new DiskWriteLimits { CostShare = 0.5, Seconds = what == "wait" ? 7 : 60 }; // 3.7 s each, of 10
+        Assert.Null(s.WriteNow(Job(s, Tokens(5, 1000), 1000, KvOnly, DiskTriggers.Evicted), limits).Refusal);
+        DiskWriteResult r = s.WriteNow(Job(s, Tokens(6, 1000), 1000, KvOnly, DiskTriggers.Replaced),
+            what == "apart" ? limits with { Waits = new() } : limits);
+        if (refusal is null)
+        {
+            Assert.Null(r.Refusal);
+        }
+        else
+        {
+            Assert.Contains(refusal, r.Refusal);
+        }
+        Assert.Equal(refusal is null ? 2 : 1, s.Nodes.Count);
+    }
+
     /// <summary>Cancelled while the writer is at a file: nothing is reserved or evicted for it.</summary>
     [Fact]
     public void AWriteCancelledWhileTheWriterIsBusyDoesNothing()
@@ -538,6 +593,7 @@ public sealed class PrefixDiskTests : IDisposable
     public void TheWriterMakesWayForARequest()
     {
         using DiskPrefixStore s = Open();
+        s.Time = new ManualClock(Noon); // no deadline on a busy machine
         int[] background = Tokens(5, 4700), urgent = Tokens(6, 600);
         var order = new List<int>();
         using var first = new ManualResetEventSlim();

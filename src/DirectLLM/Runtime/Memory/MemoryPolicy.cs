@@ -104,6 +104,11 @@ internal sealed record MemoryPolicy
     /// <summary>Whether available RAM is under the reserve (one low sample; <see cref="RamShrinkBytes"/> wants two).</summary>
     public bool RamLow(MemorySnapshot s) => s.RamTotal > 0 && s.RamAvailable < RamReserve;
 
+    /// <summary>Whether RAM is so short that no memory may wait for a write to free it: under half of the reserve, physical or
+    /// commit, or Windows signals low memory.</summary>
+    public bool RamCritical(MemorySnapshot s) => s.RamLowNotified == true ||
+        (s.RamTotal > 0 && s.RamAvailable < RamReserve / 2) || (s.CommitAvailable > 0 && s.CommitAvailable < RamReserve / 2);
+
     /// <summary>The RAM to release from the arena now (0 = none): when available RAM is under the reserve in this
     /// sample and the one before (<paramref name="lowBefore"/>), or Windows signals low memory
     /// (<see cref="MemorySnapshot.RamLowNotified"/>, at once: its threshold is far below the reserve), or commit

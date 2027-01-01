@@ -13,7 +13,7 @@ internal enum DiskTriggers
     /// <summary>T2, seen twice: a prefix two conversations arrived at.</summary>
     SeenTwice = 2,
 
-    /// <summary>T3, returned to: a parked conversation that was restored at least once.</summary>
+    /// <summary>T3, returned to: a parked conversation that a request returned to.</summary>
     ReturnedTo = 4,
 
     /// <summary>T4, evicted: a parked conversation that the RAM budget or RAM pressure evicted, by the rule of

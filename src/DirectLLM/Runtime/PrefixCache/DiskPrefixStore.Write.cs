@@ -19,9 +19,45 @@ internal sealed partial class DiskPrefixStore
             }
             _jobs.Add(job);
             _queuedBytes += job.HeldBytes;
+            _evictedBytes += EvictedBytes(job);
             Monitor.PulseAll(_jobs);
         }
         return true;
+    }
+
+    private static long EvictedBytes(DiskWriteJob job) => job.Trigger == DiskTriggers.Evicted ? job.HeldBytes : 0;
+
+    /// <summary>Host bytes of conversations that left the RAM tier and are freed once the writer has written them.</summary>
+    public long EvictedBytesHeld
+    {
+        get
+        {
+            lock (_jobs)
+            {
+                return _evictedBytes;
+            }
+        }
+    }
+
+    /// <summary>Drops every queued job, for the memory they hold; the one being written goes on. Returns the host bytes of
+    /// the dropped ones.</summary>
+    public long DropQueued()
+    {
+        int count;
+        long bytes;
+        lock (_jobs)
+        {
+            (count, bytes) = (_jobs.Count, _queuedBytes);
+            _evictedBytes -= _jobs.Sum(EvictedBytes);
+            _jobs.Clear();
+            _queuedBytes = 0;
+            Monitor.PulseAll(_jobs);
+        }
+        if (count > 0)
+        {
+            _log($"prefix-cache: {count} {(count == 1 ? "write" : "writes")} to disk dropped ({MiB(bytes)}): RAM is critically short");
+        }
+        return bytes;
     }
 
     /// <summary>Whether a job of <paramref name="bytes"/> fits a queue of <paramref name="maxQueuedBytes"/> now.</summary>
@@ -74,7 +110,7 @@ internal sealed partial class DiskPrefixStore
         _ready.Wait();
         while (true)
         {
-            DiskWriteJob job;
+            DiskWriteJob? job;
             lock (_jobs)
             {
                 while (true)
@@ -91,16 +127,16 @@ internal sealed partial class DiskPrefixStore
                     }
                     if (_jobs.Count > 0)
                     {
-                        DiskWriteJob first = _jobs.MinBy(j => j.NotBefore)!;
-                        TimeSpan wait = first.NotBefore - Time.GetUtcNow();
+                        job = _jobs.MinBy(j => j.NotBefore)!;
+                        TimeSpan wait = job.NotBefore - Time.GetUtcNow();
                         if (wait <= TimeSpan.Zero || _stopping || _drainNow)
                         {
-                            job = first;
-                            _jobs.Remove(first);
-                            _queuedBytes -= first.HeldBytes;
+                            _jobs.Remove(job);
+                            _queuedBytes -= job.HeldBytes;
                             _writing = true;
                             break;
                         }
+                        job = null;
                         Monitor.Wait(_jobs, wait < TimeSpan.FromSeconds(1) ? wait : TimeSpan.FromSeconds(1));
                         continue;
                     }
@@ -131,15 +167,23 @@ internal sealed partial class DiskPrefixStore
                         _jobs.Add(job); // its files so far are skipped then
                         _queuedBytes += job.HeldBytes;
                     }
+                    else
+                    {
+                        _evictedBytes -= EvictedBytes(job);
+                    }
                     Monitor.PulseAll(_jobs);
                 }
             }
+            Action? released = yielded ? null : job.Released;
+            job = null; // its states are garbage from here on
+            released?.Invoke();
         }
     }
 
     /// <summary>Writes <paramref name="job"/> on the calling thread, for a request that waits: the writer thread makes way
     /// after the file it is at, and the write stops at its deadline or when it is cancelled, after the last whole file (a
-    /// file under way at the deadline is given up). Throws as file IO does.</summary>
+    /// file under way at the deadline is given up). The limits hold for it and the writes before it with the same
+    /// <see cref="DiskWriteLimits.Waits"/>. Throws as file IO does.</summary>
     internal DiskWriteResult WriteNow(DiskWriteJob job, DiskWriteLimits limits)
     {
         if (!limits.AtUnload)
@@ -160,11 +204,28 @@ internal sealed partial class DiskPrefixStore
         return r.Refusal is null ? r : r with { Position = Math.Max(r.Position, Restorable(job)) };
     }
 
-    private const string CutShort = "cut short";
+    private const string CutShort = "cut short", Closes = "the disk cache closes";
 
     private DiskWriteResult WriteWaiting(DiskWriteJob job, DiskWriteLimits limits)
     {
         long start = Time.GetTimestamp();
+        try
+        {
+            return WriteNow(job, limits, start);
+        }
+        finally
+        {
+            limits.Waits.Waited += Time.GetElapsedTime(start).TotalSeconds;
+        }
+    }
+
+    private DiskWriteResult WriteNow(DiskWriteJob job, DiskWriteLimits limits, long start)
+    {
+        double left = limits.Seconds - limits.Waits.Waited;
+        if (left <= 0)
+        {
+            return new DiskWriteResult(0, 0, WaitedEnough(limits.Waits));
+        }
         lock (_jobs)
         {
             _writingNow = true;
@@ -172,7 +233,7 @@ internal sealed partial class DiskPrefixStore
             {
                 while (_writing && !limits.Cancellation.IsCancellationRequested)
                 {
-                    if (Time.GetElapsedTime(start).TotalSeconds >= limits.Seconds)
+                    if (Time.GetElapsedTime(start).TotalSeconds >= left)
                     {
                         _writingNow = false;
                         Monitor.PulseAll(_jobs);
@@ -196,7 +257,7 @@ internal sealed partial class DiskPrefixStore
         }
         try
         {
-            return Write(job, limits with { Seconds = Math.Max(0, limits.Seconds - Time.GetElapsedTime(start).TotalSeconds) });
+            return Write(job, limits with { Seconds = Math.Max(0, left - Time.GetElapsedTime(start).TotalSeconds) });
         }
         finally
         {
@@ -210,16 +271,26 @@ internal sealed partial class DiskPrefixStore
 
     /// <summary>Why a write stops before its next file; null: it goes on.</summary>
     private string? StopReason(DiskWriteLimits? limits, long start, double deadline) =>
-        _abort ? "the disk cache closes"
+        _abort ? Closes
         : limits is null ? (_writingNow && !_stopping ? "a request waits for another write" : null)
         : limits.Cancellation.IsCancellationRequested ? (limits.AtUnload ? CutShort : "cancelled")
         : Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : null;
 
+    /// <summary>Why a write gives up the file it is at; null: it goes on.</summary>
+    private string? StopInFile(DiskWriteLimits? limits, long start, double deadline) =>
+        _giveUp ? Closes
+        : limits is null ? null
+        : (limits.AtUnload || limits.CancelInFile) && limits.Cancellation.IsCancellationRequested ? (limits.AtUnload ? CutShort : "cancelled")
+        : Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : null;
+
+    private static string WaitedEnough(DiskWaits waits) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the request waited {waits.Waited:F0} s for other writes");
+
     private static string SlowDisk(double deadline) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the disk took longer than {deadline:F0} s");
 
-    /// <summary>Ends a file at the deadline of the write (<see cref="Write(DiskWriteJob, DiskWriteLimits?, bool)"/> catches it).</summary>
-    private sealed class DeadlineException : Exception;
+    /// <summary>Ends a write within a file (<see cref="Write(DiskWriteJob, DiskWriteLimits?, bool)"/> catches it).</summary>
+    private sealed class StopException(string reason) : Exception(reason);
 
     /// <summary>Whether a request writes or waits for the writer thread to make way (tests).</summary>
     internal bool IsWritingNow => _writingNow;
@@ -256,9 +327,10 @@ internal sealed partial class DiskPrefixStore
     private DiskWriteResult Write(DiskWriteJob job, DiskWriteLimits? limits, bool aim = true)
     {
         long start = Time.GetTimestamp();
-        DiskWriteResult Refused(string reason)
+        // once: the next turns of a conversation repeat the reason, but an evicted one is lost here.
+        DiskWriteResult Refused(string reason, bool once = false)
         {
-            if (limits is null)
+            if (limits is null && (!once || job.Trigger == DiskTriggers.Evicted || FirstRefusal(job)))
             {
                 _log($"prefix-cache: not written to disk ({job.Length} tokens): {reason}");
             }
@@ -273,7 +345,7 @@ internal sealed partial class DiskPrefixStore
         int perExtent = DiskFormat.ExtentBlocks(blockBytes);
         if (!Admits(job.Length, estimate, job.PrefillTokensPerSecond, ReadBytesPerSecond ?? 1e9, Options, out string? refusal))
         {
-            return new DiskWriteResult(0, 0, refusal) { NotWorth = true };
+            return Refused(refusal!, once: true) with { NotWorth = true };
         }
         // A drive's rates are not measured before it is used; 0.2 GB/s is a slow SATA SSD.
         const double Slow = 0.2e9;
@@ -283,8 +355,7 @@ internal sealed partial class DiskPrefixStore
         if (!DiskRestorePolicy.Accepts(job.Length, read, (blocks + perExtent - 1) / perExtent + 1, rates, Options,
             out double cost, out double saved))
         {
-            string reason = $"it would not be restored: {DiskRestorePolicy.Estimate(cost, saved)}";
-            return (limits is null && !FirstRefusal(job) ? new DiskWriteResult(0, 0, reason) : Refused(reason)) with { NotWorth = true };
+            return Refused($"it would not be restored: {DiskRestorePolicy.Estimate(cost, saved)}", once: true) with { NotWorth = true };
         }
         // Where this chain's whole blocks already on disk end; the tail block is rewritten as part of the new extents.
         (int covered, HashSet<DiskNode> extended) = Covered(job);
@@ -321,14 +392,15 @@ internal sealed partial class DiskPrefixStore
                     (tail ? DiskFormat.Pad(tailBytes) + DiskFormat.Page : 0);
         double deadline = double.PositiveInfinity;
         double rate = double.IsNaN(_writeRate) ? ReadBytesPerSecond ?? Slow : _writeRate;
-        double estimated = PrefixScore.Transfer(need, rate);
+        DiskWaits waits = limits?.Waits ?? new DiskWaits();
+        double seconds = PrefixScore.Transfer(need, rate);
         if (limits is { AtUnload: true })
         {
-            if (estimated > limits.Seconds && job.Layouts.Any(l => l.Kind == KvLayerKind.Recurrent))
+            if (seconds > limits.Seconds && job.Layouts.Any(l => l.Kind == KvLayerKind.Recurrent))
             {
                 // Rows without an anchor after them cannot be restored: to the last one that is worth it instead, or nothing.
                 string late = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"writing {MiB(need)} would take about {estimated:F0} s, and there are {limits.Seconds:F0} s for it");
+                    $"writing {MiB(need)} would take about {seconds:F0} s, and there are {limits.Seconds:F0} s for it");
                 long room = (long)(limits.Seconds * rate);
                 int reach = aim ? job.Anchors.Where(a => a.Position < job.Length &&
                     PrefixScore.Prefill(a.Position, job.PrefillTokensPerSecond) >= Options.SpillUnprovenSeconds &&
@@ -344,13 +416,18 @@ internal sealed partial class DiskPrefixStore
         }
         else if (limits is not null)
         {
-            double seconds = estimated, prefill = PrefixScore.Prefill(job.Length, job.PrefillTokensPerSecond);
-            if (seconds > limits.CostShare * prefill)
+            double prefill = PrefixScore.Prefill(job.Length, job.PrefillTokensPerSecond);
+            if (waits.Writing + seconds > limits.CostShare * (waits.Prefill + prefill))
             {
                 return Refused(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"writing {MiB(need)} would take {seconds:F1} s against a {prefill:F1} s prefill"));
+                    $"writing {MiB(need)} would take {seconds:F1} s against a {prefill:F1} s prefill") +
+                    (waits.Writing > 0 ? ", after the request's other writes" : ""));
             }
-            deadline = Math.Min(limits.Seconds, Math.Max(1, 2 * seconds));
+            deadline = Math.Min(limits.Seconds, Math.Max(1, 2 * (waits.Estimated + seconds)) - waits.Writing);
+            if (deadline <= 0)
+            {
+                return Refused(WaitedEnough(waits));
+            }
         }
         DateOnly day = Today;
         bool exempt = job.Trigger == DiskTriggers.StableHead && !Options.HardWriteCap;
@@ -372,7 +449,7 @@ internal sealed partial class DiskPrefixStore
             }
             if (limits is { AtUnload: true })
             {
-                _log(SavingLine(job.Length, estimated));
+                _log(SavingLine(job.Length, seconds));
             }
             while ((stopped = StopReason(limits, start, deadline)) is null)
             {
@@ -387,8 +464,7 @@ internal sealed partial class DiskPrefixStore
                 {
                     int end = Math.Min(job.Length, reached + perExtent * DiskFormat.BlockTokens);
                     written += WriteExtent(job, reached, end, draftLayouts,
-                        () => _giveUp || Time.GetElapsedTime(start).TotalSeconds >= deadline ||
-                              limits is { AtUnload: true, Cancellation.IsCancellationRequested: true }, ref spent);
+                        () => StopInFile(limits, start, deadline), ref spent);
                     reached = end;
                 }
                 else if (tail)
@@ -404,12 +480,14 @@ internal sealed partial class DiskPrefixStore
                 files++;
             }
         }
-        catch (DeadlineException)
+        catch (StopException e)
         {
-            stopped = Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : StopReason(limits, start, deadline);
+            stopped = e.Message;
         }
         finally
         {
+            waits.Writing += Time.GetElapsedTime(start).TotalSeconds;
+            waits.Estimated += spent > 0 ? seconds : 0;
             Ledger.Settle(spent - need, day);
         }
         if (reached >= job.Length && todo.Count == 0 && !tail)
@@ -427,6 +505,7 @@ internal sealed partial class DiskPrefixStore
                 .Select(a => a.Position).DefaultIfEmpty(0).Max();
         if (written > 0)
         {
+            waits.Prefill += PrefixScore.Prefill(position, job.PrefillTokensPerSecond);
             string why = job.Trigger switch
             {
                 DiskTriggers.StableHead => "stable head",
@@ -482,12 +561,13 @@ internal sealed partial class DiskPrefixStore
             {
                 _jobs.Remove(j);
                 _queuedBytes -= j.HeldBytes;
+                _evictedBytes -= EvictedBytes(j);
             }
             return taken;
         }
     }
 
-    /// <summary>The ends of the background jobs that the restore rule refused, by trigger.</summary>
+    /// <summary>The ends of the background jobs that the gain or the restore rule refused, by trigger.</summary>
     private readonly HashSet<(DiskTriggers, UInt128)> _refused = [];
 
     /// <summary>Whether no shorter state of the job's conversation was refused before: its turns repeat the log line
@@ -544,7 +624,10 @@ internal sealed partial class DiskPrefixStore
         }
     }
 
-    private long WriteExtent(DiskWriteJob job, int first, int end, KvRowLayout[]? draftLayouts, Func<bool> expired,
+    /// <summary>The tokens of <paramref name="job"/>'s prefix whose whole blocks are on disk.</summary>
+    public int OnDisk(DiskWriteJob job) => Covered(job).End;
+
+    private long WriteExtent(DiskWriteJob job, int first, int end, KvRowLayout[]? draftLayouts, Func<string?> stop,
         ref long spent)
     {
         int count = (end - first + DiskFormat.BlockTokens - 1) / DiskFormat.BlockTokens;
@@ -563,9 +646,9 @@ internal sealed partial class DiskPrefixStore
         {
             for (int i = 0; i < count; i++)
             {
-                if (expired())
+                if (stop() is { } reason)
                 {
-                    throw new DeadlineException();
+                    throw new StopException(reason);
                 }
                 Span<byte> block = buffer.Get(header.PaddedBlockBytes);
                 block.Clear();

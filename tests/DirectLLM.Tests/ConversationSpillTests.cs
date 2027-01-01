@@ -357,21 +357,23 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
 
     /// <summary>A RAM budget for one conversation: what it evicts is written by the rule of what leaves VRAM without a budget,
     /// so the disk gets the same files: the long conversation, no sub-agent.</summary>
-    [Theory]
-    [InlineData("budget")]
-    [InlineData("full queue")]
-    [InlineData("pressure")]
-    [InlineData("resize")]
-    public void ASmallBudgetWritesWhatNoneWrites(string how)
+    [Fact]
+    public void ASmallBudgetWritesWhatNoneWrites()
     {
-        (HashSet<(DiskNodeKind, int, int)> Files, long Bytes, int Reused) none = Run(false), small = Run(true);
+        (HashSet<(DiskNodeKind, int, int)> Files, long Bytes, int Reused) none = Run(null);
         Assert.NotEmpty(none.Files);
         Assert.Equal(256, none.Reused);
-        Assert.Equal(none.Files, small.Files);
-        Assert.Equal((none.Bytes, none.Reused), (small.Bytes, small.Reused));
-
-        (HashSet<(DiskNodeKind, int, int)>, long, int) Run(bool budget)
+        foreach (string how in new[] { "budget", "full queue", "pressure", "resize" })
         {
+            (HashSet<(DiskNodeKind, int, int)> Files, long Bytes, int Reused) small = Run(how);
+            Assert.Equal(none.Files, small.Files);
+            Assert.Equal((none.Bytes, none.Reused), (small.Bytes, small.Reused));
+        }
+
+        (HashSet<(DiskNodeKind, int, int)>, long, int) Run(string? how)
+        {
+            bool budget = how is not null;
+            _log.Clear();
             using var dir = new PrefixDiskDir(nameof(ASmallBudgetWritesWhatNoneWrites), 2L << 20);
             EngineOptions o = SpillScenarios.Options(dir, ComputeDevice.Cpu, _log.Enqueue);
             using Engine engine = Engine.Load(SyntheticModels.All["qwen35moe"](),
@@ -449,6 +451,191 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Contains(_log, l => l.Contains("evicted from RAM are not on disk: no request returned to it so far"));
     }
 
+    /// <summary>A short conversation that is read again after its eviction came back: the next eviction writes it. Another one
+    /// with the same beginning did not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnEvictedConversationThatIsReadAgainCameBack(bool same)
+    {
+        using Engine engine = Load("qwen3", with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(1000) };
+        PrefixStore store = engine.PrefixStore!;
+        store.BudgetBytes = 1L << 30;
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 256), b = LongPrompts.Random(engine, 2, 256);
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+        s.Sync(same ? [.. a, 7] : [.. a[..236], .. LongPrompts.Random(engine, 3, 20)], out int reused);
+        Assert.Equal(0, reused);
+        s.Sync(LongPrompts.Random(engine, 4, 256), out _);
+        store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+        Assert.Equal(same ? [253] : [], disk.Nodes.Select(n => n.End));
+    }
+
+    /// <summary>Two conversations in RAM that take turns 20 times: each is written once, when it first came back, and again
+    /// only when what is missing on disk takes long to read. A prefix that another conversation shares is no return.</summary>
+    [Fact]
+    public void ConversationsThatAlternateInRamAreWrittenOnce()
+    {
+        using Engine engine = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.ReturnedTo } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { SpillUnprovenSeconds = 30, ParkWriteDelaySeconds = 0 };
+        engine.PrefixStore!.BudgetBytes = 1L << 30;
+        using Session s = engine.CreateSession();
+        int[][] both = [LongPrompts.Random(engine, 1, 260), LongPrompts.Random(engine, 2, 260)];
+        void Turn(int c, int added)
+        {
+            both[c] = [.. both[c][..^4], .. LongPrompts.Random(engine, 100 + both[c].Length, added + 4)];
+            s.Sync(both[c], out _);
+            Assert.Equal(PrefixSource.Restored, s.LastPrefixSource);
+            Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        }
+        s.Sync(both[0], out _);
+        s.Sync(both[1], out _);
+        s.Sync([.. both[0][..200], .. LongPrompts.Random(engine, 3, 60)], out _);
+        Assert.Equal(PrefixSource.Restored, s.LastPrefixSource);
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, disk.BytesWritten);
+
+        long expected = 2 * WriteBytes(s, 0, 256);
+        for (int i = 0; i < 20; i++)
+        {
+            Turn(i % 2, 20);
+        }
+        Assert.Equal(expected, disk.BytesWritten);
+        Assert.Equal(2, disk.Nodes.Count(n => n.Kind == DiskNodeKind.Anchor));
+        // 456 tokens are parked and 256 on disk.
+        disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(200) };
+        Turn(0, 20);
+        Assert.Equal(expected + WriteBytes(s, 256, 456), disk.BytesWritten);
+        output.WriteLine($"{disk.BytesWritten >> 10} KiB for 21 switches");
+    }
+
+    /// <summary>RAM is short when a request parks: what it evicts and the conversation it replaces share one deadline.
+    /// When the client leaves, the entries not evicted yet stay.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ARequestWaitsOnceForAllItsWrites(bool cancel)
+    {
+        using Engine engine = Load("qwen3", with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted | DiskTriggers.Replaced } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(50));
+        disk.Time = clock;
+        PrefixStore roomy = engine.PrefixStore!;
+        roomy.BudgetBytes = 1L << 30;
+        using Session s = engine.CreateSession();
+        for (int i = 0; i < 4; i++)
+        {
+            s.Sync(LongPrompts.Random(engine, 1 + i, 200), out _);
+        }
+        Assert.Equal(3, roomy.Count);
+        var store = new PrefixStore(1L << 30, roomy.Options with { CommitReserve = 1UL << 60 })
+        {
+            Chain = roomy.Chain, Identity = roomy.Identity, OnEviction = roomy.OnEviction,
+        };
+        foreach (PrefixEntry e in roomy.Entries)
+        {
+            store.Add(e.Snapshot, null, []);
+        }
+        engine.PrefixStore = store;
+        using var cts = new CancellationTokenSource();
+        disk.FileWrittenForTest = _ =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(0.7)); // of 1 s
+            if (cancel)
+            {
+                cts.Cancel();
+            }
+        };
+        int[] next = LongPrompts.Random(engine, 9, 200);
+        if (cancel)
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => s.Sync(next, out _, cts.Token));
+            Assert.Equal((2, 1, 200), (store.Count, disk.Nodes.Count, s.Kv.Length));
+            return;
+        }
+        s.Sync(next, out _);
+        Assert.Equal((0, 2), (store.Count, disk.Nodes.Count));
+        Assert.Single(_log, l => l.Contains("evicted from RAM are not on disk: the request waited 1 s for other writes"));
+        Assert.Single(_log, l => l.Contains("dropped 200 tokens") && l.Contains("the request waited 1 s for other writes"));
+    }
+
+    /// <summary>The memory governor takes the parked conversations. A reply never waits for the disk: the writer gets them, and
+    /// their memory counts as on its way until they are written; without room in the queue, or when RAM is critically short,
+    /// they are dropped. Between turns they are written at once.</summary>
+    [Theory]
+    [InlineData("reply")]
+    [InlineData("full")]
+    [InlineData("idle")]
+    public void PressureDoesNotStallAReply(string what)
+    {
+        using Engine engine = Load("qwen3", with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        PrefixStore store = engine.PrefixStore!;
+        store.BudgetBytes = 1L << 30;
+        using Session s = engine.CreateSession();
+        s.Sync(LongPrompts.Random(engine, 1, 200), out _);
+        s.Sync(LongPrompts.Random(engine, 2, 200), out _);
+        long parked = store.Bytes;
+        if (what is "full" or "idle")
+        {
+            store.BudgetBytes = parked;
+            disk.Options = disk.Options with { MaxQueuedBytes = 0 };
+        }
+        using var atFile = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim(what == "idle");
+        disk.FileWrittenForTest = _ =>
+        {
+            atFile.Set();
+            Assert.True(release.Wait(30_000));
+        };
+        ulong Evict(ulong bytes, bool critical)
+        {
+            using (engine.Gate.Enter())
+            {
+                return engine.EvictForRam(bytes, keepNewest: false, idle: true, critical);
+            }
+        }
+        if (what == "idle")
+        {
+            Assert.Equal((ulong)parked, Evict(ulong.MaxValue, critical: false));
+            Assert.Equal((0, 1, 0L), (store.Count, disk.Nodes.Count, disk.EvictedBytesHeld));
+            return;
+        }
+        using (IEnumerator<TokenPiece> reply = s.Generate([.. LongPrompts.Random(engine, 2, 200), 7], SamplingOptions.Greedy,
+                   new GenerationOptions { MaxTokens = 4 }).GetEnumerator())
+        {
+            Assert.True(reply.MoveNext());
+            SessionSnapshot snapshot = store.Entries[0].Snapshot;
+            Assert.Equal((ulong)parked, Evict(ulong.MaxValue, critical: false));
+            if (what == "full")
+            {
+                Assert.Single(_log, l => l.Contains("evicted from RAM are not on disk: the queue has no room, and a reply is running"));
+            }
+            else
+            {
+                Assert.Equal((0, parked), (store.Count, disk.EvictedBytesHeld));
+                Assert.True(atFile.Wait(30_000)); // that one is being written, this one is queued, and the next comes too late
+                store.Add(snapshot, null, []);
+                Evict(1, critical: false);
+                store.Add(snapshot, null, []);
+                Assert.Equal((ulong)(2 * parked), Evict(ulong.MaxValue, critical: true));
+                Assert.Equal((0, parked), (store.Count, disk.EvictedBytesHeld));
+                Assert.Single(_log, l => l.Contains("1 write to disk dropped"));
+                Assert.Single(_log, l => l.Contains("evicted from RAM are not on disk: RAM is critically short during a reply"));
+            }
+            Assert.True(reply.MoveNext());
+        }
+        release.Set();
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        Assert.Equal(0, disk.EvictedBytesHeld);
+        Assert.Equal(what switch { "reply" => 1, _ => 0 }, disk.Nodes.Count);
+    }
+
     /// <summary>Two long conversations that take turns write their new blocks only.</summary>
     [Fact]
     public void LongConversationsThatAlternateWriteTheirNewBlocks()
@@ -460,7 +647,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         int[][] both = [LongPrompts.Random(engine, 1, 260), LongPrompts.Random(engine, 2, 260)];
         int[] onDisk = [0, 0];
         long expected = 0;
-        for (int turn = 0; turn < 4; turn++)
+        for (int turn = 0; turn < 3; turn++)
         {
             int c = turn % 2;
             s.Sync(both[c], out int reused);
@@ -472,9 +659,9 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         }
         // The same prompt again: its end is there already.
         int[] again = both[1][..(onDisk[1] + 4)];
-        s.Sync(LongPrompts.Random(engine, 31, 80), out _);
         s.Sync(again, out _);
         long before = disk.BytesWritten;
+        Assert.Equal(expected, before);
         s.Sync(LongPrompts.Random(engine, 30, 80), out _);
         Assert.Equal(before, disk.BytesWritten);
         Assert.Contains(_log, l => l == $"prefix-cache: kept on disk: {onDisk[1]} tokens, all of them there already");

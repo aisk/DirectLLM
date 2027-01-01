@@ -555,13 +555,49 @@ public sealed partial class Engine : IDisposable
         store.OnEviction = KeepEvicted;
     }
 
-    /// <summary>The longest a write waits that <see cref="KeepEvicted"/> does under RAM pressure; null: as T6.</summary>
-    private double? _evictionSeconds;
+    /// <summary>Under the gate: the limits of the writes that what runs now waits for, all of them together; null outside a
+    /// <see cref="WaitForWrites"/>.</summary>
+    internal DiskWriteLimits? Waits { get; private set; }
+
+    /// <summary>Under the gate: until the result is disposed, the writes of this engine share one deadline and one cost check
+    /// (<see cref="DiskTierOptions.SpillSeconds"/> or <paramref name="seconds"/>, <paramref name="waits"/> what they took
+    /// before), and <paramref name="ct"/> or the engine's end stops them, <paramref name="inFile"/> before the next
+    /// block.</summary>
+    internal WriteScope WaitForWrites(CancellationToken ct, DiskWaits waits, bool inFile, double? seconds = null)
+    {
+        if (DiskStore is not { } disk)
+        {
+            return default;
+        }
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, DisposeToken);
+        DiskWriteLimits limits = Session.Waiting(disk, linked.Token);
+        var scope = new WriteScope(this, Waits, linked);
+        Waits = limits with { Waits = waits, CancelInFile = inFile, Seconds = seconds ?? limits.Seconds };
+        return scope;
+    }
+
+    /// <summary>Ends a <see cref="WaitForWrites"/>.</summary>
+    internal readonly struct WriteScope(Engine engine, DiskWriteLimits? outer, CancellationTokenSource linked) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (linked is not null)
+            {
+                engine.Waits = outer;
+                linked.Dispose();
+            }
+        }
+    }
+
+    /// <summary>The memory governor evicts: whether RAM is so short that nothing may wait for the writer, and the limits of a
+    /// write on this thread, which only an idle engine does.</summary>
+    private (bool Critical, DiskWriteLimits? Now)? _pressure;
 
     /// <summary>T4, under the gate: a parked conversation that leaves RAM is written when the rule of one that leaves VRAM
     /// says so (<see cref="Session.NotWorthWriting"/>). The writer thread does it when the budget evicts and its queue has
-    /// room. Otherwise it is written now, as T6 does it: RAM is short or the queue is full, so its memory has to go before
-    /// what it gives way to comes.</summary>
+    /// room. Otherwise it is written now, as T6 does it, within the limits of the request that waits
+    /// (<see cref="Waits"/>): RAM is short or the queue is full, so its memory has to go before what it gives way to comes.
+    /// The memory governor does not stall a reply: see <see cref="EvictForRam"/>.</summary>
     private void KeepEvicted(PrefixEntry e, EvictionReason reason)
     {
         if (DiskStore is not { Ready: true } disk || PrefixStore is not { } store)
@@ -576,22 +612,33 @@ public sealed partial class Engine : IDisposable
             return;
         }
         string? refusal;
+        int onDisk = 0;
         try
         {
-            if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Evicted, rate, default, Session.CapShareOf(e.Returned, disk.Options)) is not { } job)
+            if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Evicted, rate, default, out refusal, Session.CapShareOf(e.Returned, disk.Options)) is { } job)
             {
-                return;
-            }
-            refusal = Session.NotWorthWriting(job.Length, e.Returned, rate, disk.Options);
-            if (refusal is null)
-            {
-                long queue = Math.Max(disk.Options.QueueLimit(store.BudgetBytes), store.BudgetBytes / 4);
-                if (reason == EvictionReason.OverBudget && disk.Enqueue(job, queue))
+                refusal = Session.NotWorthWriting(job.Length, e.Returned, rate, disk.Options);
+                if (refusal is null)
                 {
-                    return;
+                    bool critical = _pressure is { Critical: true };
+                    job.Released = _pressure is null ? null
+                        : () => Task.Run(Session.ReleaseHostMemory); // not at the writer's low priority
+                    if ((reason == EvictionReason.OverBudget || _pressure is not null) && !critical &&
+                        disk.Enqueue(job, disk.Options.EvictionQueue(store.BudgetBytes)))
+                    {
+                        return;
+                    }
+                    if (_pressure is { Now: null })
+                    {
+                        refusal = critical ? "RAM is critically short during a reply" : "the queue has no room, and a reply is running";
+                    }
+                    else
+                    {
+                        DiskWriteLimits limits = _pressure?.Now ?? Waits ?? Session.Waiting(disk, DisposeToken);
+                        DiskWriteResult r = disk.WriteNow(job, limits);
+                        (refusal, onDisk) = (r.Refusal, r.Position);
+                    }
                 }
-                DiskWriteLimits limits = Session.Waiting(disk, DisposeToken);
-                refusal = disk.WriteNow(job, limits with { Seconds = _evictionSeconds ?? limits.Seconds }).Refusal;
             }
         }
         catch (Exception x) when (x is IOException or UnauthorizedAccessException or OutOfMemoryException or InvalidOperationException)
@@ -600,7 +647,8 @@ public sealed partial class Engine : IDisposable
         }
         if (refusal is not null)
         {
-            _log($"prefix-cache: {e.Snapshot.Length} tokens evicted from RAM are not on disk: {refusal}");
+            _log($"prefix-cache: {e.Snapshot.Length} tokens evicted from RAM are not on disk" +
+                 (onDisk > 0 ? $", only the first {onDisk}" : "") + $": {refusal}");
         }
     }
 
@@ -636,9 +684,9 @@ public sealed partial class Engine : IDisposable
         List<UnloadSave> left = LiveSessions().SelectMany(s => s.UnloadSaves(disk)).ToList();
         foreach (PrefixEntry e in PrefixStore?.Entries ?? [])
         {
-            if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Unload, rate, default) is { } job)
+            if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Unload, rate, default, out _) is { } job)
             {
-                left.Add(new UnloadSave(job.Length, e.Snapshot.Returned, limits => disk.WriteNow(job, limits)));
+                left.Add(new UnloadSave(job.Length, e.Returned, limits => disk.WriteNow(job, limits)));
             }
             else if (!e.Snapshot.NoDisk && e.Snapshot.Length >= o.MinDiskTokens)
             {
@@ -650,8 +698,8 @@ public sealed partial class Engine : IDisposable
         double others = 0;
         while (true)
         {
-            left.AddRange(disk.TakeConversations().Select(job =>
-                new UnloadSave(job.Length, job.Trigger == DiskTriggers.ReturnedTo, limits => disk.WriteNow(job, limits))));
+            left.AddRange(disk.TakeConversations().Select(job => // queued by the rule of T6
+                new UnloadSave(job.Length, Returned: true, limits => disk.WriteNow(job, limits))));
             if (left.Count == 0)
             {
                 return;
@@ -877,6 +925,8 @@ public sealed partial class Engine : IDisposable
         _log($"prefix-cache: the rebuilt model leaves {plan.PrefixCacheBytes >> 20} MiB of RAM for parked conversations " +
              $"(was {store.BudgetBytes >> 20} MiB, {_plannedPrefixCache >> 20} MiB at the load)");
         var evicted = new List<Eviction>();
+        // All of them together, also when no request's limits hold already.
+        using WriteScope wait = Waits is null ? WaitForWrites(default, new DiskWaits(), inFile: true) : default;
         long freed = store.Resize((long)plan.PrefixCacheBytes, evicted);
         if (freed > 0)
         {

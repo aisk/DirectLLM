@@ -175,14 +175,9 @@ public sealed partial class Session
             double t0 = sw.Elapsed.TotalSeconds;
             try
             {
-                bool first = !target.WasRestored;
                 Resume(target.Snapshot);
                 _displaced = true;
                 store.Touch(target);
-                if (first)
-                {
-                    QueueReturnedTo(target);
-                }
                 ev = ev with { Source = PrefixSource.Restored, RestoredBytes = target.Snapshot.Bytes };
             }
             catch (Exception e) when (e is not Gpu.DeviceRemovedException)
@@ -223,9 +218,15 @@ public sealed partial class Session
         LogEvictions(evicted);
         int result = cachePrompt ? LiveCommonPrefix(tokens, media) : 0;
         NoteReturn(result, store.Options.ContinuationSlack);
-        if (target is not null)
+        if (target is not null && _returned)
         {
-            target.Returned |= _returned;
+            bool first = !target.Returned;
+            target.Returned = true;
+            QueueReturnedTo(target, first);
+        }
+        if (!_returned && cachePrompt && _prompt is { } whole && store.ContinuesEvicted(result, n, whole.HashAt))
+        {
+            _returned = true; // read again after an eviction
         }
         if (result < PrefixStore.EvictedPrefix && cachePrompt)
         {
@@ -317,7 +318,7 @@ public sealed partial class Session
     private bool KeepOrDrop(PrefixStore store, long bytes, int lost, PrefixEntry? target, List<string> refused,
         List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct, bool spill = true, bool mayDrop = true)
     {
-        string? notParked = bytes > store.BudgetBytes ? OverBudget(bytes, store) : ParkLive(store, bytes, target, evicted, ref ev);
+        string? notParked = bytes > store.BudgetBytes ? OverBudget(bytes, store) : ParkLive(store, bytes, target, evicted, ref ev, ct);
         if (notParked is null)
         {
             return true;
@@ -337,9 +338,10 @@ public sealed partial class Session
     /// <summary>Parks the live state as the newest entry, after making room for it in RAM (<see cref="MakeRoom"/>);
     /// <paramref name="target"/> (the entry about to be restored) is not evicted. Returns null, or why it is not
     /// parked.</summary>
-    private string? ParkLive(PrefixStore store, long bytes, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev)
+    private string? ParkLive(PrefixStore store, long bytes, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev,
+        CancellationToken ct)
     {
-        if (MakeRoom(store, bytes, target, evicted) is { } refusal)
+        if (MakeRoom(store, bytes, target, evicted, ct) is { } refusal)
         {
             return refusal;
         }
@@ -365,8 +367,9 @@ public sealed partial class Session
 
     /// <summary>Evicts entries (least recently used first, never <paramref name="keep"/>) until a park of
     /// <paramref name="bytes"/> leaves the commit headroom and the available RAM above
-    /// <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not.</summary>
-    private static string? MakeRoom(PrefixStore store, long bytes, PrefixEntry? keep, List<Eviction> evicted)
+    /// <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not. Throws when <paramref name="ct"/> ends
+    /// the request: no more entries go for it.</summary>
+    private static string? MakeRoom(PrefixStore store, long bytes, PrefixEntry? keep, List<Eviction> evicted, CancellationToken ct)
     {
         ulong need = (ulong)bytes + store.Options.CommitReserve;
         SystemMemory.Info ram = SystemMemory.Query();
@@ -382,6 +385,7 @@ public sealed partial class Session
             PrefixEntry victim = store.Entries.Where(e => e != keep).MinBy(e => e.LastUsed)!;
             store.ShrinkTo(store.Bytes - victim.Snapshot.Bytes, keep, EvictionReason.RamPressure, evicted);
             ReleaseHostMemory();
+            ct.ThrowIfCancellationRequested();
             ram = SystemMemory.Query();
         }
         return Fits(ram) ? null

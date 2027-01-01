@@ -88,6 +88,8 @@ With KV first (`EngineOptions.KvFirst`, on by default; the debug key `prefix-hol
 
 **Governor** ([design-memory.md](design-memory.md)). Under RAM pressure `MemoryGovernor.HostCache` releases parked entries except the newest, then slots of the RAM expert arena, then the newest entry: a parked prefix costs one prefill to lose, an arena slot costs decode speed for the rest of the session. The hook applies the same reading of available RAM, so the permanently low figure of an mmap model does not empty the store. Evictions under pressure run an aggressive full collection so that the large object heap returns the memory at once.
 
+A reply does not wait for the disk (`Engine.EvictForRam`). An entry worth writing goes to the writer, and its memory is freed once it is written; the governor counts it as on its way and takes nothing more for it. It is dropped, with a log line, when the queue has no room, or when RAM is critically short: under half of the governor's reserve, physical or commit, or Windows signals low memory. Then the queued jobs are dropped too. Only on an idle engine between turns does the governor write what the queue has no room for itself, for at most 5 s together (`UnloadWriteSeconds`) and until a request arrives.
+
 ## Chains and blocks
 
 Every tier names a prefix by a chained hash (`PrefixChain`). The hash at position `p` covers the token ids and media keys at `[0, p)`:
@@ -98,7 +100,7 @@ h(p) = H(h(b), tokens [b, p), their media keys)     b = the largest multiple of 
 H    = SHA-256 truncated to 128 bits; ids as little-endian int32, a media key after a -1 marker
 ```
 
-Two logs have the same hash at `p` exactly when they share that prefix. A **block** is `BlockTokens` = 256 positions; a prompt is hashed at its block boundaries (80 hashes for 20K tokens, under a millisecond). The salt is the cache folder's, or random per process without a disk tier. The RAM tier matches entries by comparing token logs, which it holds anyway, and uses hashes for anchors, wanted positions and evicted conversations (the last 16, by their first block, to report that a request lost a prefix). The disk stores no tokens and matches by hash alone.
+Two logs have the same hash at `p` exactly when they share that prefix. A **block** is `BlockTokens` = 256 positions; a prompt is hashed at its block boundaries (80 hashes for 20K tokens, under a millisecond). The salt is the cache folder's, or random per process without a disk tier. The RAM tier matches entries by comparing token logs, which it holds anyway, and uses hashes for anchors, wanted positions and evicted conversations (the last 16: by their first block, to report that a request lost a prefix, and by the point where they resume, to tell that they came back). The disk stores no tokens and matches by hash alone.
 
 K and V rows, indexer keys and the draft layer's rows at position `i` depend only on tokens `[0, i]`, so a shorter prefix of stored rows is a truncation. 256 is a multiple of the largest QSA pool size, so pooled indexer keys also cut at a block boundary. A match on disk costs up to 255 tokens read again.
 
@@ -206,12 +208,14 @@ Not in the key: the context size (a prefix of `p` tokens fits any context of at 
 |---|---|---|
 | T1 stable head | The prompt up to its first end of turn (system prompt and tools), snapped down to a block boundary, with its anchors | After the reply of the request that prefilled it |
 | T2 seen twice | The prefix where the prompt left another conversation (live or parked) inside that one's prompt | As T1 |
-| T3 returned to | A parked conversation restored for the first time | 10 s after the restore (`ParkWriteDelaySeconds`) |
-| T4 evicted | An entry that the RAM budget, a rebuild that leaves less RAM, or RAM pressure evicts (not one superseded), by the rule of T6: it came back before or takes 30 s to read | By the writer, at once. Before the eviction, like T6, under RAM pressure or when the queue would hold more than 1 GiB (`MaxQueuedBytes`; 256 MiB without a RAM budget) or, if that is more, a quarter of the RAM budget; the memory governor waits at most 5 s |
+| T3 returned to | A parked conversation the first time a request returns to it; after that only when what is not on disk yet takes 30 s or more to read again (`SpillUnprovenSeconds`). Not a restore of a prefix that another conversation shares | 10 s after the restore (`ParkWriteDelaySeconds`), if the queue has room |
+| T4 evicted | An entry that the RAM budget, a rebuild that leaves less RAM, or RAM pressure evicts (not one superseded), by the rule of T6: it came back before or takes 30 s to read | By the writer, at once. When the queue would hold more than 1 GiB (`MaxQueuedBytes`; 256 MiB without a RAM budget) or, if that is more, a quarter of the RAM budget, and when a park or a rebuild needs the RAM: before the eviction, [the request waits](#a-conversation-that-only-the-disk-can-keep) as in T6. For the memory governor see [Host memory](#host-memory) |
 | T5 unload | The conversations of the open sessions, the parked ones and those queued for the writer, the most valuable first | At a graceful unload or exit: [the unload waits](#saving-at-unload) |
 | T6 replaced | A conversation that a request replaces, or a held one that gives way, when neither VRAM nor the RAM budget keeps it, and it came back before or takes 30 s to read | Before it is replaced: [the request waits](#a-conversation-that-only-the-disk-can-keep) |
 
 The scope setting limits the disk to T1 and T2 ("System prompts and tools only"); the default is all six. `--debug prefix-disk-write=T1+T3` picks triggers. A raw prompt has no end of turn and so no stable head. On a hybrid model T1 and T2 need a live anchor exactly at the end of the prefix. T3 to T6 write up to the restore point 4 tokens before the end of the last prompt, where the next turn diverges, with the states there as a tail anchor.
+
+T3 is there for what a crash would lose; a conversation in RAM is written anyway when it is evicted or at the unload. So two conversations that alternate in RAM cost one write each, not their new blocks and a tail anchor of 50 to 63 MiB at every switch. A conversation's older tail anchors stay until the age limit or the budget takes them: the index does not tell them from anchors that other prompts resume at.
 
 Every write must also pass:
 
@@ -219,6 +223,8 @@ Every write must also pass:
 - prefilling it takes at least `MinDiskGainSeconds` = 2 longer than reading it back;
 - the day's write cap ([Daily write cap](#daily-write-cap)); past it only stable heads are written;
 - the budget and the free-space floor, after eviction ([Disk budget](#disk-budget)).
+
+The quarter-of-the-prefill check of T6 is not among them for what the writer does in the background, T4 included: nobody waits there, and the rule of what comes back, the gain and the day's cap bound the writes.
 
 An ordinary turn of the conversation that stays live is never written, nor the state of a request with `cache_prompt: false`.
 
@@ -232,12 +238,13 @@ At a 256K context the experts and the KV leave no RAM to park in, and the conver
 
 - **What.** The prefix up to the restore point; the rest is the reply, which the next prompt renders again. On a hybrid model the states at that point are the tail anchor. They come last, since the cache has to be cut to the point for them: a write that is refused, or stops before, leaves the reply. Only blocks the folder does not hold are written, with the partial last block and the tail anchor, so a conversation that comes back and is replaced again costs its new tokens.
 - **Host memory.** One extent's rows at a time (at most 256 MiB), in a buffer that is used again; the shorter last extent takes its own, so at most two, and one copy of the states.
-- **Which.** One that came back: it was held, parked or on disk before, and a request then returned to it. Going on turn after turn while it stays live does not count, since a sub-agent's tool loop does that too. Any other only when reading it again takes 30 s or more (`SpillUnprovenSeconds`) and the day's writes stay under half of the cap with it (`SpillUnprovenCapShare`), so that the ones that come back find room. Without this rule fifty sub-agents of 7K to 20K tokens would write 10 to 25 GiB a day (*derived*). An entry evicted from RAM (T4) follows the same rule (`Session.NotWorthWriting`), so a small RAM budget neither writes more than none nor loses a conversation that none would have written.
-- **Restorable.** Nothing is written that the rule of [Restore from disk](#restore-from-disk) would refuse for a request that finds nothing in the cache, at the measured read rate. A background write logs this once per conversation.
+- **Which.** One that came back: it was held, parked or on disk before, and a request then returned to it. Going on turn after turn while it stays live does not count, since a sub-agent's tool loop does that too. Any other only when reading it again takes 30 s or more (`SpillUnprovenSeconds`) and the day's writes stay under half of the cap with it (`SpillUnprovenCapShare`), so that the ones that come back find room. Without this rule fifty sub-agents of 7K to 20K tokens would write 10 to 25 GiB a day (*derived*). An entry evicted from RAM (T4) follows the same rule (`Session.NotWorthWriting`), so a small RAM budget loses no conversation that none would have written. The store remembers the last 16 evicted conversations by the hash where their next turn resumes: one that is read again from there came back too.
+- **Restorable.** Nothing is written that the rule of [Restore from disk](#restore-from-disk) would refuse for a request that finds nothing in the cache, at the measured read rate. A background write logs this and a gain that is too small once per conversation, for an evicted one each time, since it is lost.
 - **Cost.** Nothing is written when the new bytes at the folder's rate would take more than a quarter of the prefill they save (`SpillCostShare`). The rate is the measured read rate, 0.2 GB/s before there is one, and moves with each such write of 16 MiB or more.
+- **One wait per request.** The conversation replaced and what a park, a rebuild or a full queue evicts for the same request share the cost check and the deadline (`DiskWaits`): together their writes may take a quarter of the prefills they save and one deadline. What is not written by then is dropped with its log line.
 - **Deadline.** Twice that estimate, at least 1 s and at most 60 s (`SpillSeconds`), checked before every block. The file at hand is then given up. The writer thread makes way after the file it is at and finishes its job later.
 - **Order.** Extents ascend, and an anchor is written as soon as the rows before it are there, so a write that stops leaves a prefix that can be restored.
-- **Cancellation.** When the client leaves, the write ends after the file at hand, and the conversation is still live (or held).
+- **Cancellation.** When the client leaves, the write ends before its next block, the file at hand is given up, and the conversation is still live (or held). Of the parked ones only the one being evicted is lost.
 - **Refused** by the cap, the room, the cost, the deadline or an IO error, or for a conversation with a `cache_prompt: false` prompt or dropped window rows: the conversation is dropped as before, and its log line gives the reason.
 
 The restore still assembles the prefix in host memory before the upload. One larger than the RAM budget is restored only when that leaves 1 GiB of RAM and commit.

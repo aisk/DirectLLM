@@ -33,7 +33,8 @@ public sealed partial class Engine
         {
             m.Event += e => MemoryEvent?.Invoke(e);
             m.Sampled = OnMemorySample;
-            m.HostCache = PrefixStore is null ? null : ReleasePrefixCache;
+            m.HostCache = PrefixStore is null ? null : (bytes, keepNewest) => ReleasePrefixCache(m, bytes, keepNewest);
+            m.HostCacheComing = () => (ulong)(DiskStore?.EvictedBytesHeld ?? 0);
             if (m.Policy.Enabled)
             {
                 // Twice per sample interval, so a sample is at most half an interval late; first after IdleAfter.
@@ -92,11 +93,11 @@ public sealed partial class Engine
         }
     }
 
-    /// <summary>The governor's RAM pressure hook (under the gate): evicts parked conversations, oldest first, until
-    /// <paramref name="bytes"/> are freed, keeping the newest when <paramref name="keepNewest"/>.</summary>
-    private ulong ReleasePrefixCache(ulong bytes, bool keepNewest)
+    /// <summary>The governor's RAM pressure hook (under the gate): <see cref="EvictForRam"/>, unless the pressure is none for
+    /// the parked conversations.</summary>
+    private ulong ReleasePrefixCache(Memory.MemoryGovernor governor, ulong bytes, bool keepNewest)
     {
-        if (PrefixStore is not { Count: > 0 } store)
+        if (PrefixStore is not { } store)
         {
             return 0;
         }
@@ -108,18 +109,40 @@ public sealed partial class Engine
         {
             return 0;
         }
+        return EvictForRam(bytes, keepNewest, idle: governor.IsIdleCheck,
+            critical: governor.Policy.RamCritical(governor.Last with
+            {
+                RamAvailable = ram.Total > 0 ? ram.Available + ram.SharedWorkingSet : governor.Last.RamAvailable,
+            }));
+    }
+
+    /// <summary>Under the gate: evicts parked conversations, oldest first, until <paramref name="bytes"/> are freed, keeping
+    /// the newest when <paramref name="keepNewest"/>. A reply does not wait for the disk: those worth it go to the writer,
+    /// which frees their memory, and when its queue has no room or RAM is <paramref name="critical"/>, nowhere. Critical also
+    /// drops what is queued. Only between turns (<paramref name="idle"/>) they are written here instead, for at most
+    /// <see cref="PrefixCache.DiskTierOptions.UnloadWriteSeconds"/> together and until a request arrives.</summary>
+    internal ulong EvictForRam(ulong bytes, bool keepNewest, bool idle, bool critical)
+    {
+        PrefixCache.PrefixStore store = PrefixStore!;
+        long freed = critical ? DiskStore?.DropQueued() ?? 0 : 0;
+        if (store.Count == 0)
+        {
+            return (ulong)freed;
+        }
         var evicted = new List<PrefixCache.Eviction>();
-        long target = Math.Max(0, store.Bytes - (long)Math.Min(bytes, long.MaxValue));
-        // This can run between the tokens of a reply, so a write to disk gets no more time than one at the unload.
-        _evictionSeconds = DiskStore?.Options.UnloadWriteSeconds;
-        long freed;
+        long target = Math.Max(0, store.Bytes - Math.Max(0, (long)Math.Min(bytes, long.MaxValue) - freed));
+        bool waits = idle && !LiveSessions().Any(s => s.InTurn);
+        using RequestWatch? watch = waits ? new RequestWatch(Gate) : null;
+        using WriteScope wait = watch is null ? default
+            : WaitForWrites(watch.Arrived, new PrefixCache.DiskWaits(), inFile: false, DiskStore?.Options.UnloadWriteSeconds);
+        _pressure = (critical, watch is null ? null : Waits);
         try
         {
-            freed = store.ShrinkTo(target, keepNewest ? store.Newest : null, PrefixCache.EvictionReason.RamPressure, evicted);
+            freed += store.ShrinkTo(target, keepNewest ? store.Newest : null, PrefixCache.EvictionReason.RamPressure, evicted);
         }
         finally
         {
-            _evictionSeconds = null;
+            _pressure = null;
         }
         if (freed > 0)
         {

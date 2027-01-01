@@ -116,6 +116,38 @@ public class MemoryGovernorRamTests
         Assert.False(calls[^1].KeepNewest);
     }
 
+    /// <summary>Parked conversations on their way to disk free their memory soon: no more is taken for that, unless RAM is
+    /// critically short.</summary>
+    [Fact]
+    public void WhatTheWriterStillHoldsIsNotReleasedTwice()
+    {
+        var probe = new FakeProbe { Next = Ram(1.5) };
+        var clock = new Clock();
+        var g = new MemoryGovernor(probe, new MemoryPolicy(), _ => { }, () => clock.Now);
+        var calls = new List<ulong>();
+        g.HostCache = (bytes, _) =>
+        {
+            calls.Add(bytes);
+            return bytes;
+        };
+        ulong coming = 3 * GiB;
+        g.HostCacheComing = () => coming;
+        void Step()
+        {
+            clock.Advance(1.1);
+            g.OnStepBoundary();
+        }
+        Step();
+        Step();
+        Assert.Empty(calls);
+        coming = GiB;
+        Step();
+        Assert.Equal([(ulong)(1.5 * GiB)], calls);
+        probe.Next = Ram(0.9);
+        Step();
+        Assert.Equal((ulong)(3.1 * GiB), calls[^1], 1024.0);
+    }
+
     [Fact]
     public void TheLowMemoryNotificationShrinksTheArenaAtOnce()
     {

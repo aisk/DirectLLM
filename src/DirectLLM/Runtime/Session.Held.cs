@@ -28,6 +28,9 @@ public sealed partial class Session
 
     private HeldState? _held;
 
+    /// <summary>Whether a request runs on this session, also between its forward passes.</summary>
+    internal bool InTurn => _inTurn;
+
     /// <summary>A reply is being generated: between its forward passes the gate is free, but the state is in use.</summary>
     private volatile bool _inTurn;
 
@@ -233,6 +236,7 @@ public sealed partial class Session
         {
             var evicted = new List<Eviction>();
             var ev = new PrefixEvent();
+            using Engine.WriteScope wait = WaitForWrites(ct);
             GiveWay(positions, e.Message, evicted, ref ev, ct);
             LogEvictions(evicted);
         }
@@ -314,6 +318,7 @@ public sealed partial class Session
         }
         var evicted = new List<Eviction>();
         var ev = new PrefixEvent();
+        using Engine.WriteScope wait = _engine.WaitForWrites(ct, new DiskWaits(), inFile: false);
         try
         {
             GiveWay(_kv.Length, $"nobody returned to it for {store.Options.HoldLimit.TotalMinutes:F0} minutes", evicted, ref ev,
@@ -380,6 +385,7 @@ public sealed partial class Session
         {
             var evicted = new List<Eviction>();
             var ev = new PrefixEvent();
+            using Engine.WriteScope wait = _engine.Waits is null ? _engine.WaitForWrites(default, new DiskWaits(), inFile: false) : default;
             ParkCurrent(store, null, evicted, ref ev, default, spill);
             LogEvictions(evicted);
         }

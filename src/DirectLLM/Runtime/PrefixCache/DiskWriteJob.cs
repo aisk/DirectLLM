@@ -46,6 +46,9 @@ internal sealed record DiskTierOptions
     /// <summary>The bound on the queued jobs beside a RAM budget of <paramref name="budget"/>.</summary>
     public long QueueLimit(long budget) => budget > 0 ? MaxQueuedBytes : MaxQueuedBytesWithoutRam;
 
+    /// <summary>The bound for parked conversations (T3, T4) on their way: of a large budget a quarter.</summary>
+    public long EvictionQueue(long budget) => Math.Max(QueueLimit(budget), budget / 4);
+
     /// <summary>T4 and T6: a conversation that nobody returned to yet is written only when reading it again takes this long. Else
     /// every sub-agent's would be, which ends with its task.</summary>
     public double SpillUnprovenSeconds { get; init; } = 30;
@@ -57,7 +60,7 @@ internal sealed record DiskTierOptions
     /// <summary>A write that a request waits for (T6, and T4 when the queue has no room) may be estimated at this share of the prefill it saves.</summary>
     public double SpillCostShare { get; init; } = 0.25;
 
-    /// <summary>The longest a request waits for a write; less when twice the estimate is less.</summary>
+    /// <summary>The longest a request waits for its writes together; less when twice their estimates are less.</summary>
     public double SpillSeconds { get; init; } = 60;
 
     /// <summary>The cap on a UTC day's writes, counted for the whole folder (<see cref="DiskWriteLedger"/>); null: twice
@@ -84,20 +87,40 @@ internal sealed record DiskTierOptions
 /// draft head (null without one): states that hold at least those. They are read before the next call.</summary>
 internal delegate (KvLayerState[] Main, KvLayerState[]? Draft) DiskRowSource(int first, int end);
 
+/// <summary>What the writes that one request waits for took so far: they share one deadline and one cost check.</summary>
+internal sealed class DiskWaits
+{
+    /// <summary>Seconds waited, for the writer thread to make way included.</summary>
+    public double Waited { get; set; }
+
+    /// <summary>Seconds of the writes alone, and what they were estimated at.</summary>
+    public double Writing { get; set; }
+    public double Estimated { get; set; }
+
+    /// <summary>The prefill that what was written saves.</summary>
+    public double Prefill { get; set; }
+}
+
 /// <summary>What a write that a request waits for may take (<see cref="DiskPrefixStore.WriteNow"/>).</summary>
 internal sealed record DiskWriteLimits
 {
-    /// <summary>The write may be estimated at this share of the prefix's prefill.</summary>
+    /// <summary>What was waited before; the limits below hold for all of it together.</summary>
+    public DiskWaits Waits { get; init; } = new();
+
+    /// <summary>The writes may be estimated at this share of the prefills they save.</summary>
     public double CostShare { get; init; } = double.PositiveInfinity;
 
     /// <summary>The day's writes may reach this share of their cap with it.</summary>
     public double CapShare { get; init; } = 1;
 
-    /// <summary>The write stops after twice its estimate, at least a second, and at most this.</summary>
+    /// <summary>The writes stop after twice their estimates, at least a second, and at most this.</summary>
     public required double Seconds { get; init; }
 
     /// <summary>Stops the write after the file in flight; at once <see cref="AtUnload"/>.</summary>
     public CancellationToken Cancellation { get; init; }
+
+    /// <summary>The cancellation stops it before its next block instead, and the file in flight is given up.</summary>
+    public bool CancelInFile { get; init; }
 
     /// <summary>The write of an unload: announced in the log, all of <see cref="Seconds"/> may be used, and on a hybrid model
     /// nothing is started that cannot reach an anchor in that time. Its result says what can be restored even when nothing
@@ -177,8 +200,11 @@ internal sealed class DiskWriteJob
     {
         Rows = Rows, Layouts = Layouts, DraftLayouts = DraftLayouts, Length = position, Root = Root, Boundaries = Boundaries,
         EndHash = hash, Anchors = Anchors.Where(a => a.Position <= position).ToList(), Trigger = Trigger,
-        PrefillTokensPerSecond = PrefillTokensPerSecond, HasMedia = HasMedia,
+        PrefillTokensPerSecond = PrefillTokensPerSecond, HasMedia = HasMedia, CapShare = CapShare,
     };
+
+    /// <summary>Called on the writer thread once the job no longer holds its states.</summary>
+    public Action? Released { get; set; }
 
     /// <summary>Host bytes the job holds (the queue's bound).</summary>
     public long HeldBytes { get; init; }

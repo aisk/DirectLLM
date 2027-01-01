@@ -437,6 +437,8 @@ public sealed partial class Session : IDisposable
         }
         using (_engine.Gate.Enter())
         {
+            _waits = new DiskWaits();
+            using Engine.WriteScope wait = WaitForWrites(ct);
             _lastPrefix = default;
             // Before comparing with the history: a recovered device means an empty cache.
             BeginForward(turnStart: true);

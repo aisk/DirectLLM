@@ -315,9 +315,11 @@ public sealed partial class Session
         disk.Has(DiskNodeKind.Extent, prompt.HashAt(p)) &&
         (!_kv.IsRecurrent || disk.Has(DiskNodeKind.Anchor, prompt.HashAt(p)));
 
-    /// <summary>T3: a parked conversation restored from RAM for the first time is written (its rows not on disk yet)
-    /// <see cref="DiskTierOptions.ParkWriteDelaySeconds"/> later.</summary>
-    private void QueueReturnedTo(PrefixEntry entry)
+    /// <summary>T3: a parked conversation that a request returned to is written (its rows not on disk yet)
+    /// <see cref="DiskTierOptions.ParkWriteDelaySeconds"/> later: the <paramref name="first"/> time, and after that only when
+    /// reading again what is not on disk takes <see cref="DiskTierOptions.SpillUnprovenSeconds"/>. Otherwise conversations
+    /// that alternate would be written at every switch, on a hybrid model with a copy of the recurrent states each.</summary>
+    private void QueueReturnedTo(PrefixEntry entry, bool first)
     {
         if (_engine.DiskStore is not { } disk || (Triggers & DiskTriggers.ReturnedTo) == 0 || entry.Snapshot.NoDisk ||
             _engine.PrefixStore is not { } store)
@@ -325,9 +327,14 @@ public sealed partial class Session
             return;
         }
         DateTimeOffset when = store.Time.GetUtcNow().AddSeconds(disk.Options.ParkWriteDelaySeconds);
-        if (JobFor(entry.Snapshot, disk, DiskTriggers.ReturnedTo, _engine.PrefixRates.PrefillTokensPerSecond, when) is { } job)
+        if (JobFor(entry.Snapshot, disk, DiskTriggers.ReturnedTo, _engine.PrefixRates.PrefillTokensPerSecond, when, out _) is not { } job ||
+            (!first && (!disk.Ready || PrefixScore.Prefill(job.Length - disk.OnDisk(job), job.PrefillTokensPerSecond) < disk.Options.SpillUnprovenSeconds)))
         {
-            disk.Enqueue(job);
+            return;
+        }
+        if (!disk.Enqueue(job, disk.Options.EvictionQueue(store.BudgetBytes)))
+        {
+            _engine.Log($"prefix-cache: not written to disk ({job.Length} tokens): the queue has no room; it stays in RAM");
         }
     }
 
@@ -348,6 +355,13 @@ public sealed partial class Session
     /// <summary>The share of the day's cap such a conversation may be written in.</summary>
     internal static double CapShareOf(bool returned, DiskTierOptions o) => returned ? 1 : o.SpillUnprovenCapShare;
 
+    /// <summary>What the running request waited for writes (<see cref="WaitForWrites"/>).</summary>
+    private DiskWaits _waits = new();
+
+    /// <summary>Under the gate: until the result is disposed, what leaves VRAM or RAM is written within the limits of this
+    /// request, all of it together, and <paramref name="ct"/> ends it.</summary>
+    private Engine.WriteScope WaitForWrites(CancellationToken ct) => _engine.WaitForWrites(ct, _waits, inFile: true);
+
     /// <summary>The limits of a write that a request waits for.</summary>
     internal static DiskWriteLimits Waiting(DiskPrefixStore disk, CancellationToken ct) => new()
     {
@@ -356,17 +370,17 @@ public sealed partial class Session
 
     /// <summary>T6, under the gate: writes the current state (a conversation about to be replaced, or a held one that gives
     /// way), which neither VRAM nor RAM keeps, to disk up to the point where its next prompt likely diverges.
-    /// Returns null when the disk holds it, else why not. Throws when <paramref name="ct"/> or the engine's end cancels it;
-    /// the conversation is still in the cache then.</summary>
+    /// Returns null when the disk holds it, else why not. Throws when the request or the engine's end cancels it; the
+    /// conversation is still in the cache then.</summary>
     private string? SpillLive(ref PrefixEvent ev, CancellationToken ct)
     {
         if (_engine.DiskStore is not { } disk)
         {
             return "off";
         }
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _engine.DisposeToken);
-        DiskWriteResult r = WriteConversation(disk, DiskTriggers.Replaced, Waiting(disk, linked.Token));
-        linked.Token.ThrowIfCancellationRequested();
+        DiskWriteLimits limits = _engine.Waits ?? Waiting(disk, ct);
+        DiskWriteResult r = WriteConversation(disk, DiskTriggers.Replaced, limits);
+        limits.Cancellation.ThrowIfCancellationRequested();
         ev = ev with { WrittenBytes = ev.WrittenBytes + r.Bytes };
         return r.Refusal is null ? null : r.Position > 0 ? $"only {r.Position} tokens of it: {r.Refusal}" : r.Refusal;
     }
@@ -561,20 +575,23 @@ public sealed partial class Session
 
     /// <summary>A job for a parked state (T3 to T5): its rows up to the restore point where the next prompt of the
     /// conversation likely diverges (the checkpoint before the generation prompt), its anchors, and on a hybrid model
-    /// the states at that point as a tail anchor. Null when it holds no restore point of
-    /// <see cref="DiskTierOptions.MinDiskTokens"/> or more, or dropped the first rows of a sliding-window layer.</summary>
+    /// the states at that point as a tail anchor. Null, with the reason in <paramref name="refusal"/>, when it holds no
+    /// restore point of <see cref="DiskTierOptions.MinDiskTokens"/> or more, or dropped the first rows of a sliding-window
+    /// layer.</summary>
     internal static DiskWriteJob? JobFor(SessionSnapshot s, DiskPrefixStore disk, DiskTriggers trigger, double prefillRate,
-        DateTimeOffset notBefore, double capShare = 1)
+        DateTimeOffset notBefore, out string? refusal, double capShare = 1)
     {
-        if (s.Layouts is not { } layouts || s.NoDisk || !s.FromStart)
+        refusal = s.NoDisk ? "cache_prompt was false" : s.FromStart ? null : "its first rows left the sliding window";
+        if (s.Layouts is not { } layouts || refusal is not null)
         {
+            refusal ??= "its layout is unknown";
             return null;
         }
         bool recurrent = layouts.Any(l => l.Kind == KvLayerKind.Recurrent);
-        int want = s.PromptLength > 0 ? Math.Max(0, s.PromptLength - RecurrentCheckpointTail) : s.Length;
-        int length = Math.Min(s.Length, s.SettledLength(Math.Min(want, s.Length)));
+        int length = s.ResumeLength;
         if (length < disk.Options.MinDiskTokens)
         {
+            refusal = $"{length} tokens can be restored, under {disk.Options.MinDiskTokens}";
             return null;
         }
         int[] tokens = s.Tokens[..length].ToArray();
@@ -586,6 +603,7 @@ public sealed partial class Session
         {
             if (s.StatesAt(length) is not { } tail)
             {
+                refusal = $"no recurrent states at {length}";
                 return null;
             }
             anchors.Add((length, end, tail));
