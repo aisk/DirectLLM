@@ -329,7 +329,7 @@ public sealed partial class Session
         try
         {
             DiskWriteLimits limits = Waiting(disk, ct);
-            DiskWriteResult r = WriteLive(disk, w.Length, w.Why, limits with { Seconds = seconds ?? limits.Seconds });
+            DiskWriteResult r = WriteLive(disk, w.Length, w.Why, limits with { Seconds = seconds ?? limits.Seconds, CancelInFile = true });
             if (r.Refusal is not null && seconds is null && ct.IsCancellationRequested)
             {
                 return true;

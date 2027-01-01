@@ -658,8 +658,8 @@ public sealed partial class Engine : IDisposable
     private static readonly TimeSpan IdleBeforeWrite = TimeSpan.FromSeconds(0.5);
 
     /// <summary>Under the gate: a session has a prefix to write once the engine is idle
-    /// (<see cref="Session.WriteWhenIdle"/>). A request that arrives ends the write after the file at hand, and it goes on at
-    /// the next idle moment.</summary>
+    /// (<see cref="Session.WriteWhenIdle"/>). A request that arrives ends the write before its next block, and it goes on
+    /// from the files written at the next idle moment.</summary>
     internal void ScheduleIdleWrites()
     {
         if (_idleWrites is { HasEnded: false })

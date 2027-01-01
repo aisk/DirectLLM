@@ -477,6 +477,59 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal(same ? [253] : [], disk.Nodes.Select(n => n.End));
     }
 
+    /// <summary>A sub-agent's prefill is cancelled right after the system prompt that all of them share, and what is left of it is
+    /// dropped, evicted or restored: that shows no return to any of them.</summary>
+    [Theory]
+    [InlineData("dropped")]
+    [InlineData("evicted")]
+    [InlineData("restored")]
+    public void ACancelledPrefillMakesNoSubAgentReturn(string what)
+    {
+        using Engine engine = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted | DiskTriggers.Replaced } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(5000) };
+        PrefixStore old = engine.PrefixStore!;
+        var clock = new HookedClock();
+        PrefixStore store = engine.PrefixStore = new PrefixStore(what == "dropped" ? 0 : 1L << 30, old.Options)
+        {
+            Chain = old.Chain, Identity = old.Identity, AnchorFloorBytes = old.AnchorFloorBytes, OnEviction = old.OnEviction, Time = clock,
+        };
+        using Session s = engine.CreateSession();
+        int[] system = LongPrompts.SystemBlock(engine, 1, PrefixAnchor.MinPosition + 50);
+        int[] Other(int i) => LongPrompts.Random(engine, 20 + i, 200);
+        int[] Agent(int i) => [.. system, .. LongPrompts.Random(engine, 10 + i, 100)];
+        using var cts = new CancellationTokenSource();
+        clock.Asked = cts.Cancel; // when the anchor at the system prompt's end is taken
+        Assert.ThrowsAny<OperationCanceledException>(() => s.Sync(Agent(0), out _, cts.Token));
+        clock.Asked = null;
+        Assert.Equal(PrefixAnchor.MinPosition, s.Kv.Length);
+        s.Sync(Other(0), out _);
+        if (what == "evicted")
+        {
+            store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+        }
+        for (int i = 1; i <= 3; i++)
+        {
+            s.Sync(Agent(i), out int reused);
+            Assert.Equal(what == "restored" || (what == "evicted" && i > 1) ? PrefixAnchor.MinPosition : 0, reused);
+            s.Sync(Other(i), out _);
+        }
+        store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+        Assert.Equal(0, disk.BytesWritten);
+    }
+
+    /// <summary>The system's clock, which tells when it is asked.</summary>
+    private sealed class HookedClock : TimeProvider
+    {
+        public Action? Asked { get; set; }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            Asked?.Invoke();
+            return base.GetUtcNow();
+        }
+    }
+
     /// <summary>Two conversations in RAM that take turns 20 times: each is written once, when it first came back, and again
     /// only when what is missing on disk takes long to read. A prefix that another conversation shares is no return.</summary>
     [Fact]

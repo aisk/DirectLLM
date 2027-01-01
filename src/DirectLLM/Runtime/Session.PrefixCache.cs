@@ -331,7 +331,7 @@ public sealed partial class Session
         refused.Add($"not written to disk ({notWritten})");
         if (mayDrop)
         {
-            store.RememberGone(_kv.History(_kv.Length), _kv.HasMedia ? _kv.MediaKey : null, LiveResumeLength());
+            store.RememberGone(_kv.History(_kv.Length), _kv.HasMedia ? _kv.MediaKey : null, LiveResumeLength(), _livePromptLength);
         }
         _engine.Log($"prefix-cache: {(mayDrop ? "dropped" : "still holding")} {lost} tokens: {string.Join("; ", refused)}");
         return false;

@@ -19,6 +19,7 @@ internal sealed class SessionSnapshot
     {
         Main = main;
         Draft = draft;
+        WholePromptLength = promptLength;
         PromptLength = Math.Min(promptLength, main.Length);
         Bytes = main.Bytes + (draft?.Bytes ?? 0) + 4L * main.Log.Length + 4L * (main.Rope?.Length ?? 0) +
                 4L * (main.Next?.Length ?? 0) + 8L * (main.Keys?.Length ?? 0);
@@ -76,6 +77,9 @@ internal sealed class SessionSnapshot
     /// <summary>The prompt length of the request that last ran on the state (at most <see cref="Length"/>): what a
     /// continuation of its conversation shares, as tokens after it are the reply, which the next prompt re-renders.</summary>
     public int PromptLength { get; }
+
+    /// <summary>The same when the prefill ended before (it was cancelled): beyond <see cref="Length"/>. 0: unknown.</summary>
+    public int WholePromptLength { get; }
 
     /// <summary>The positions above 0 every recurrent layer can resume at from its own state (its live position and its
     /// checkpoints), ascending; null for a model without recurrent layers, which resumes at any position. Anchors add

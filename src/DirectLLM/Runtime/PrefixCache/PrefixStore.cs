@@ -343,10 +343,12 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         _gone.Any(e => e.Resume > kept && e.Resume <= length && hashAt(e.Resume) == e.Hash);
 
     /// <summary>Remembers a conversation that is kept nowhere in memory any more by the hash at <paramref name="resume"/>, where
-    /// its next turn resumes (<see cref="SessionSnapshot.ResumeLength"/>).</summary>
-    public void RememberGone(ReadOnlySpan<int> tokens, Func<int, ulong>? mediaKey, int resume)
+    /// its next turn resumes (<see cref="SessionSnapshot.ResumeLength"/>). Not when that is before the end of its prompt of
+    /// <paramref name="prompt"/> tokens (0: unknown): the prefill was cancelled, and what there is of it may be a system prompt
+    /// that every sub-agent shares.</summary>
+    public void RememberGone(ReadOnlySpan<int> tokens, Func<int, ulong>? mediaKey, int resume, int prompt)
     {
-        if (resume <= 0)
+        if (resume <= 0 || resume < (prompt > 0 ? prompt : tokens.Length) - 2 * Session.RecurrentCheckpointTail)
         {
             return;
         }
@@ -503,7 +505,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
             {
                 _evicted.Dequeue();
             }
-            RememberGone(s.Tokens, key, s.ResumeLength);
+            RememberGone(s.Tokens, key, s.ResumeLength, s.WholePromptLength);
         }
     }
 }

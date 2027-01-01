@@ -320,7 +320,7 @@ public sealed partial class Session : IDisposable
         _engine.Model.FlushDevices();
         _kv.Restore(state.Main, _restoreMedia);
         _spec?.Restore(state.Draft, _kv.Length);
-        _livePromptLength = state.PromptLength;
+        _livePromptLength = state.WholePromptLength; // a cancelled prompt is not returned to by what shares its beginning
         (_displaced, _returned) = (state.Displaced, state.Returned);
         SetLiveAnchors(state.Anchors);
     }
