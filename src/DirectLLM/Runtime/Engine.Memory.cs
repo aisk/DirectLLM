@@ -62,6 +62,7 @@ public sealed partial class Engine
         }
         try
         {
+            ExpireHolds();
             return governor.OnIdle();
         }
         catch (Exception e)
@@ -69,6 +70,33 @@ public sealed partial class Engine
             _log($"warning: memory: the idle check failed ({e.GetType().Name}: {e.Message})");
         }
         return true;
+    }
+
+    /// <summary>Under a background lease: held conversations that nobody returned to leave VRAM
+    /// (<see cref="Session.ExpireHoldWhenIdle"/>). Writing one may take many seconds, so a request that arrives ends it.</summary>
+    private void ExpireHolds()
+    {
+        if (PrefixStore is null)
+        {
+            return;
+        }
+        List<Session> holding = LiveSessions().Where(s => s.HeldTokens > 0).ToList();
+        if (holding.Count == 0)
+        {
+            return;
+        }
+        var arrived = new CancellationTokenSource(); // not disposed: a last tick of the timer may still use it
+        using var watch = new Timer(_ =>
+        {
+            if (Gate.Waiting > 0)
+            {
+                arrived.Cancel();
+            }
+        }, null, 50, 50);
+        foreach (Session s in holding)
+        {
+            s.ExpireHoldWhenIdle(arrived.Token);
+        }
     }
 
     /// <summary>The governor's RAM pressure hook (under the gate): evicts parked conversations, oldest first, until

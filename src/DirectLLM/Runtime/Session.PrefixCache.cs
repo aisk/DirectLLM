@@ -139,6 +139,11 @@ public sealed partial class Session
             bool back = l.Decision.RestoreEntryId == HeldEntryId;
             string? tooLarge = back ? null : SideKvRefusal(store, SidePositions(n, maxTokens, RestoreLength(store, l)));
             mayHold = tooLarge is null;
+            if (!back && tooLarge is null && HoldExpired(store))
+            {
+                ExpireHold(store, evicted, ref ev, ct);
+                l = Look(store, prompt, media, LiveCommonPrefix(tokens, media), cachePrompt);
+            }
             if (tooLarge is not null && cachePrompt && l.Decision.RestoreEntryId == 0 && l.Live.Keep >= store.Options.MinRestoreGain)
             {
                 // The request goes on with the conversation in the temporary KV: that one stays where it is.
@@ -290,22 +295,24 @@ public sealed partial class Session
     /// and giving way): park it in RAM, write it to disk while the request waits (<see cref="SpillLive"/>, which
     /// <paramref name="ct"/> ends with an exception, the state still live). When none can, it is dropped,
     /// with one log line that gives the reasons in <paramref name="refused"/> and of every step here.
-    /// <paramref name="lost"/>: the tokens that are lost then.</summary>
-    private void KeepOrDrop(PrefixStore store, long bytes, int lost, PrefixEntry? target, List<string> refused,
-        List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct, bool spill = true)
+    /// <paramref name="lost"/>: the tokens that are lost then. Returns whether it was kept; without
+    /// <paramref name="mayDrop"/> the caller keeps it where it is when it was not.</summary>
+    private bool KeepOrDrop(PrefixStore store, long bytes, int lost, PrefixEntry? target, List<string> refused,
+        List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct, bool spill = true, bool mayDrop = true)
     {
         string? notParked = bytes > store.BudgetBytes ? OverBudget(bytes, store) : ParkLive(store, bytes, target, evicted, ref ev);
         if (notParked is null)
         {
-            return;
+            return true;
         }
         refused.Add($"not parked ({notParked})");
         if ((spill ? SpillLive(ref ev, ct) : "no time for it") is not { } notWritten)
         {
-            return;
+            return true;
         }
         refused.Add($"not written to disk ({notWritten})");
-        _engine.Log($"prefix-cache: dropped {lost} tokens: {string.Join("; ", refused)}");
+        _engine.Log($"prefix-cache: {(mayDrop ? "dropped" : "still holding")} {lost} tokens: {string.Join("; ", refused)}");
+        return false;
     }
 
     private static string OverBudget(long bytes, PrefixStore store) => store.BudgetBytes == 0 ? "no RAM for it" : $"{Gib(bytes)} is over the {Gib(store.BudgetBytes)} budget";

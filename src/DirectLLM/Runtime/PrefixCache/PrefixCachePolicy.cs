@@ -27,6 +27,10 @@ internal sealed record PrefixCacheOptions
     /// many tokens is (a few seconds of prefill). To be set from HeldConversationTiming's figures.</summary>
     public int NoRamHoldMinTokens { get; init; } = 2048;
 
+    /// <summary>A held conversation that nobody returned to for this long leaves VRAM when RAM or disk can take it; when
+    /// neither can, it stays held and is tried again after as long.</summary>
+    public TimeSpan HoldLimit { get; init; } = TimeSpan.FromMinutes(30);
+
     /// <summary>Commit headroom (and available RAM) a park leaves: entries are evicted, oldest first, to keep it,
     /// and a state that would go below it is not parked.</summary>
     public ulong CommitReserve { get; init; } = 4UL << 30;

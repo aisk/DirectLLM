@@ -17,9 +17,15 @@ public sealed partial class Session
     {
         /// <summary>Bytes of its caches, taken when it was set aside (readable from any thread, as its length is).</summary>
         public long Bytes { get; init; }
+
+        /// <summary>When it was set aside, or last found no place outside VRAM (a timestamp of the store's clock).</summary>
+        public long Since { get; init; }
     }
 
     private HeldState? _held;
+
+    /// <summary>A reply is being generated: between its forward passes the gate is free, but the state is in use.</summary>
+    private volatile bool _inTurn;
 
     /// <summary>The policy's entry id of the held conversation.</summary>
     private const long HeldEntryId = -2;
@@ -179,7 +185,7 @@ public sealed partial class Session
                 }
             }
         }
-        _held = CurrentState() with { Bytes = _kv.AllocatedBytes + (_spec?.Kv.AllocatedBytes ?? 0) };
+        _held = CurrentState() with { Bytes = _kv.AllocatedBytes + (_spec?.Kv.AllocatedBytes ?? 0), Since = store.Time.GetTimestamp() };
         UseState(new HeldState(kv, spec, [], 0, false, null));
         _engine.Log($"prefix-cache: holding {_held.Kv.Length} tokens in VRAM, this request runs in a temporary KV " +
                     $"({(SideKvBytes(positions) is var size ? size.Vram + size.Host : 0) >> 20} MiB)");
@@ -230,8 +236,10 @@ public sealed partial class Session
     /// <summary>Under the gate: ends the hold in favour of the temporary KV, which stays the current state and grows to
     /// <paramref name="positions"/> positions if it can. The held conversation goes through the same steps as any
     /// displaced one (<see cref="KeepOrDrop"/>), and its memory is released. When <paramref name="ct"/> ends its write to
-    /// disk it stays held: the request ends there.</summary>
-    private void GiveWay(int positions, string why, List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct)
+    /// disk it stays held: the request ends there. It also does, without <paramref name="mayDrop"/>, when neither RAM nor
+    /// disk takes it.</summary>
+    private void GiveWay(int positions, string why, List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct,
+        bool mayDrop = true)
     {
         HeldState held = _held!;
         _engine.Log($"prefix-cache: the held conversation gives way ({why})");
@@ -240,13 +248,19 @@ public sealed partial class Session
         HeldState side = CurrentState();
         UseState(held);
         bool stays = false;
+        long since = held.Since;
         try
         {
             if (_engine.PrefixStore is { } store)
             {
                 _spec?.Resume();
-                ParkCurrent(store, null, evicted, ref ev, ct);
+                bool kept = ParkCurrent(store, null, evicted, ref ev, ct, mayDrop: mayDrop);
                 _engine.Model.FlushDevices();
+                if (!kept && !mayDrop)
+                {
+                    _spec?.SetAside();
+                    (stays, since) = (true, store.Time.GetTimestamp());
+                }
             }
         }
         catch (OperationCanceledException)
@@ -258,7 +272,7 @@ public sealed partial class Session
         }
         finally
         {
-            _held = CurrentState() with { Bytes = held.Bytes };
+            _held = CurrentState() with { Bytes = held.Bytes, Since = since };
             UseState(side);
             ulong freed = stays ? 0 : DropHeld(giveBack: false);
             try
@@ -280,6 +294,38 @@ public sealed partial class Session
                 GiveBack(freed);
             }
         }
+    }
+
+    /// <summary>Under the gate: whether the held conversation is past <see cref="PrefixCacheOptions.HoldLimit"/>.</summary>
+    private bool HoldExpired(PrefixStore store) =>
+        _held is { } held && store.Time.GetElapsedTime(held.Since) >= store.Options.HoldLimit;
+
+    /// <summary>A held conversation that nobody returned to goes to RAM or disk and frees its VRAM, or stays held when
+    /// neither takes it.</summary>
+    private void ExpireHold(PrefixStore store, List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct) =>
+        GiveWay(_kv.Length, $"nobody returned to it for {store.Options.HoldLimit.TotalMinutes:F0} minutes", evicted, ref ev, ct,
+            mayDrop: false);
+
+    /// <summary><see cref="ExpireHold(PrefixStore, List{Eviction}, ref PrefixEvent, CancellationToken)"/> under a background
+    /// lease, not during a turn. A request that arrives cancels <paramref name="ct"/>: it stays held, and the next time goes
+    /// on after the files written.</summary>
+    internal void ExpireHoldWhenIdle(CancellationToken ct)
+    {
+        if (_disposed || _inTurn || _generation != _engine.Generation || _engine.PrefixStore is not { } store || !HoldExpired(store))
+        {
+            return;
+        }
+        var evicted = new List<Eviction>();
+        var ev = new PrefixEvent();
+        try
+        {
+            ExpireHold(store, evicted, ref ev, ct);
+        }
+        catch (OperationCanceledException)
+        {
+            _engine.Log("prefix-cache: interrupted, the conversation stays held for now");
+        }
+        LogEvictions(evicted);
     }
 
     /// <summary>Tells the expert cache that <paramref name="vram"/> bytes of a session's caches are free again.</summary>
@@ -338,15 +384,16 @@ public sealed partial class Session
         ReturnToHeld();
     }
 
-    /// <summary>Keeps the current state outside VRAM (<see cref="KeepOrDrop"/>) unless an entry covers it.</summary>
-    private void ParkCurrent(PrefixStore store, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev,
-        CancellationToken ct, bool spill = true)
+    /// <summary>Keeps the current state outside VRAM (<see cref="KeepOrDrop"/>) unless an entry covers it. False when it is
+    /// kept nowhere.</summary>
+    private bool ParkCurrent(PrefixStore store, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev,
+        CancellationToken ct, bool spill = true, bool mayDrop = true)
     {
         if (store.Entries.Any(e => CoversLive(e.Snapshot, store.Options.ContinuationSlack)))
         {
-            return;
+            return true;
         }
-        KeepOrDrop(store, ParkBytes(), _kv.Length, target, [], evicted, ref ev, ct, spill);
+        return KeepOrDrop(store, ParkBytes(), _kv.Length, target, [], evicted, ref ev, ct, spill, mayDrop);
     }
 
     /// <summary>At the end of a request, also a failed or cancelled one: a temporary state too short to park (a title) goes at
@@ -355,6 +402,7 @@ public sealed partial class Session
     /// so the next request recovers the device.</summary>
     private void EndTurn(Exception? failure = null)
     {
+        _inTurn = false;
         if (_held is null && failure is not DeviceRemovedException)
         {
             return;

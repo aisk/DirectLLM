@@ -806,6 +806,7 @@ public sealed partial class Session : IDisposable
         Model.ExpertStatsSnapshot? before = _engine.ExpertStats;
         float[] logits;
         int reused;
+        _inTurn = true;
         try
         {
             logits = Sync(prompt, (prompt as Prompt)?.Media, options.CachePrompt, options.MaxTokens, out reused, ct);

@@ -208,6 +208,87 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal((a.Length - 4, PrefixSource.Disk), (reused, s.LastPrefixSource));
     }
 
+    /// <summary>Nobody returned to a held conversation for half an hour: it goes to disk and frees its caches, at the idle
+    /// check or the next request, and stays held when the disk does not take it, a request arrives or a reply runs.</summary>
+    [Theory]
+    [InlineData("idle")]
+    [InlineData("request")]
+    [InlineData("refused")]
+    [InlineData("arrival")]
+    [InlineData("turn")]
+    public void AHoldEndsAfterHalfAnHour(string what)
+    {
+        using Engine engine = Load(with: o => o with { KvFirst = true });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(50));
+        PrefixStore old = engine.PrefixStore!;
+        engine.PrefixStore = new PrefixStore(0, old.Options) { Chain = old.Chain, AnchorFloorBytes = old.AnchorFloorBytes, Time = clock };
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue;
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 100);
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        void Idle(CancellationToken ct = default)
+        {
+            using (engine.Gate.Enter())
+            {
+                s.ExpireHoldWhenIdle(ct);
+            }
+        }
+        clock.Advance(TimeSpan.FromMinutes(29));
+        Idle();
+        Assert.Equal(a.Length, s.HeldTokens);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        int reused;
+        switch (what)
+        {
+            case "refused":
+                DiskTierOptions options = disk.Options;
+                disk.Options = options with { MinDiskTokens = 2048 };
+                Idle();
+                Idle(); // not tried again at once
+                Assert.Single(_log, l => l.Contains("still holding 260 tokens") && l.Contains("under 2048"));
+                Assert.Equal(a.Length, s.HeldTokens);
+                disk.Options = options;
+                clock.Advance(TimeSpan.FromMinutes(31));
+                Idle();
+                break;
+            case "arrival":
+                using (var cts = new CancellationTokenSource())
+                {
+                    disk.FileWrittenForTest = _ => cts.Cancel();
+                    Idle(cts.Token);
+                    disk.FileWrittenForTest = null;
+                }
+                Assert.True(s.HeldTokens >= a.Length - 4);
+                Idle();
+                break;
+            case "turn":
+                using (IEnumerator<TokenPiece> reply = s.Generate([.. b, 9], SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 4 }).GetEnumerator())
+                {
+                    clock.Advance(TimeSpan.FromMinutes(-31)); // the request itself does not end it
+                    reply.MoveNext();
+                    clock.Advance(TimeSpan.FromMinutes(31));
+                    Idle();
+                    Assert.Equal(a.Length, s.HeldTokens);
+                }
+                Idle();
+                break;
+            case "request":
+                s.Sync([.. b, 9], out reused);
+                Assert.Equal((b.Length - 4, PrefixSource.Live), (reused, s.LastPrefixSource));
+                break;
+            default:
+                Idle();
+                break;
+        }
+        Assert.Equal(0, s.HeldTokens);
+        Assert.True(s.Kv.Length >= b.Length); // the other conversation is the current one
+        Assert.DoesNotContain(_log, l => l.Contains("dropped"));
+        s.Sync([.. a, 7], out reused);
+        Assert.Equal((a.Length - 4, PrefixSource.Disk), (reused, s.LastPrefixSource));
+    }
+
     /// <summary>Without RAM for parked conversations the disk keeps a system prompt (T1) and the live conversation at unload
     /// (T5), each from a host copy or, when that would take too much RAM, from the cache itself.</summary>
     [Theory]
