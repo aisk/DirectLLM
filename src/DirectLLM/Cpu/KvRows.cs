@@ -12,16 +12,6 @@ namespace DirectLLM.Cpu;
 /// half to even, in [-127, 127]; a scale of 0 stores zeros.</summary>
 internal static unsafe class KvRows
 {
-    /// <summary>Throws unless the CPU kernels have a path for heads of <paramref name="headDim"/> values in
-    /// <paramref name="format"/>. <see cref="KvFormats.For"/> gives a model whose heads q8 cannot hold fp16 rows.</summary>
-    public static void Require(KvFormat format, int headDim)
-    {
-        if (format.Coding != KvCoding.F16 && (format.Coding != KvCoding.Q8 || format.ScaleBlock != 0 || headDim % 64 != 0))
-        {
-            throw new NotSupportedException($"KV rows {format.Id} with head_dim {headDim} have no CPU kernel");
-        }
-    }
-
     /// <summary>The orthonormal Walsh-Hadamard transform of each <paramref name="block"/> values (a power of two; 0:
     /// none) of <paramref name="x"/> [hd], in place. It is its own inverse.</summary>
     public static void FwhtScalar(float* x, int hd, int block)

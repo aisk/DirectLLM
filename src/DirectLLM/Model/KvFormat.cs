@@ -36,6 +36,11 @@ internal sealed record KvFormat(string Id, KvCoding Coding, int ScaleBlock, int 
     /// <summary>Where a head's values start, after its scales.</summary>
     public int ValueOffset(int headDim) => (Scales(headDim) * 2 + 3) / 4 * 4;
 
+    /// <summary>Whether attention kernels read heads of <paramref name="headDim"/> values in this format, the CPU's and the
+    /// GPU's (attn.hlsl, for the head sizes the GPU takes at all): fp16, or int8 with a scale per head.</summary>
+    public bool HasKernels(int headDim) =>
+        Coding == KvCoding.F16 || (Coding == KvCoding.Q8 && ScaleBlock == 0 && headDim % 64 == 0);
+
     /// <summary>Bytes of one head in a row.</summary>
     public int HeadBytes(int headDim) => ValueOffset(headDim) + (Coding == KvCoding.F16 ? headDim * 2 : headDim);
 }
@@ -50,9 +55,19 @@ internal sealed record KvFormats(KvFormat K, KvFormat V)
     public static KvFormats Q8Head { get; } = new(KvFormat.Q8Head(-1), KvFormat.Q8Head(64));
 
     /// <summary>The formats of a model with heads of <paramref name="headDim"/> values that was asked for
-    /// <paramref name="wanted"/>: fp16 when it quantizes heads whose size is not a multiple of 64.</summary>
+    /// <paramref name="wanted"/>, on every device: fp16 when one of them has no kernels (<see cref="KvFormat.HasKernels"/>).
+    /// Only this falls back; a layer given other formats refuses them (<see cref="Require"/>).</summary>
     public static KvFormats For(KvFormats wanted, int headDim) =>
-        headDim % 64 == 0 || (wanted.K.Coding == KvCoding.F16 && wanted.V.Coding == KvCoding.F16) ? wanted : F16;
+        wanted.K.HasKernels(headDim) && wanted.V.HasKernels(headDim) ? wanted : F16;
+
+    /// <summary>Throws unless both formats have kernels for heads of <paramref name="headDim"/> values.</summary>
+    public void Require(int headDim)
+    {
+        if (!K.HasKernels(headDim) || !V.HasKernels(headDim))
+        {
+            throw new NotSupportedException($"no attention kernel reads KV rows {Id} with head_dim {headDim}");
+        }
+    }
 
     public string Id => K.Id == V.Id ? K.Id : $"{K.Id}+{V.Id}";
 }

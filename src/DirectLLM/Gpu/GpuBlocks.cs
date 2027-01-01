@@ -680,7 +680,7 @@ internal sealed class GpuDenseAttention : IGpuAttentionBody
         {
             throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
         }
-        GpuKernels.CheckKvFormats(c.Kv);
+        c.Kv.Require(c.HeadDim);
         if (c.RopeDims != c.HeadDim)
         {
             throw new NotSupportedException($"GPU RoPE needs rope dims == head_dim ({c.RopeDims} vs {c.HeadDim})");

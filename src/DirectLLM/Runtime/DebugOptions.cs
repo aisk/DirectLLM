@@ -181,8 +181,7 @@ internal sealed record DebugOptions
     /// docs/decisions.md, "KV cache as int8: measured, not built yet"): none by default.</summary>
     public Gpu.KvSimulation KvSimulation { get; init; }
 
-    /// <summary>The format of the KV rows (<see cref="KvFormats.For"/>); only the CPU kernels read and write another
-    /// than fp16. No debug key: tests set it.</summary>
+    /// <summary>The format of the KV rows (<see cref="KvFormats.For"/>). No debug key: tests set it.</summary>
     internal KvFormats Kv { get; init; } = KvFormats.F16;
 
     /// <summary><c>dllm run</c>: print the hidden-state checksums of every block.</summary>

@@ -68,7 +68,7 @@ internal sealed class GpuGatedAttention : IGpuAttentionBody
         {
             throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
         }
-        GpuKernels.CheckKvFormats(c.Kv);
+        c.Kv.Require(c.HeadDim);
     }
 
     /// <summary>The body's manifest without its key selector: its weights in upload order and its decode kernels

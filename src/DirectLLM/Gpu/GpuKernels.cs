@@ -42,7 +42,6 @@ internal sealed partial class GpuKernels
         {
             throw new NotSupportedException($"{gpu.AdapterName} runs shader model {gpu.ShaderModel}; the int8 GEMMs need 6.4");
         }
-        CheckKvFormats(paths.Kv);
         if (paths.QuantizedKv && paths.KvSimulation != KvSimulation.None)
         {
             throw new ArgumentException($"kv-sim rewrites fp16 KV rows; the cache's are {paths.Kv.Id}");

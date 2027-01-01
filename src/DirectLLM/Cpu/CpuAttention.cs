@@ -24,8 +24,7 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
 
     public CpuKvLayer(int capacity, KvFormats format, int heads, int headDim, KvWindow? window = null)
     {
-        KvRows.Require(format.K, headDim);
-        KvRows.Require(format.V, headDim);
+        format.Require(headDim);
         Capacity = capacity;
         Format = format;
         HeadDim = headDim;

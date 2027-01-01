@@ -17,19 +17,6 @@ internal sealed partial class GpuKernels
     /// and the outputs'.</summary>
     public static int KvDecodeKernels(ModelConfig c) => c.Kv == KvFormats.F16 ? 0 : 3;
 
-    /// <summary>Throws when no GPU kernel reads rows of <paramref name="kv"/>: attn.hlsl takes fp16 and int8 with a scale
-    /// per head.</summary>
-    public static void CheckKvFormats(KvFormats kv)
-    {
-        foreach (KvFormat f in (ReadOnlySpan<KvFormat>)[kv.K, kv.V])
-        {
-            if (f.Coding is not (KvCoding.F16 or KvCoding.Q8) || f.ScaleBlock != 0)
-            {
-                throw new NotSupportedException($"no GPU attention kernel reads KV rows of format {f.Id}");
-            }
-        }
-    }
-
     /// <summary>Bytes of a K row and of a V row of the cache.</summary>
     private (ulong K, ulong V) KvRowBytes(int nKv, int hd) =>
         ((ulong)(nKv * Paths.Kv.K.HeadBytes(hd)), (ulong)(nKv * Paths.Kv.V.HeadBytes(hd)));

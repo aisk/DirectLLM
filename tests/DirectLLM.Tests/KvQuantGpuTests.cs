@@ -52,6 +52,7 @@ public class KvQuantPathTests
         {
             Assert.Contains("q8b32", Assert.Throws<NotSupportedException>(() => GpuDenseAttention.CheckShapes(c with { Kv = kv })).Message);
             Assert.Throws<NotSupportedException>(() => GpuGatedAttention.CheckShapes(c with { Kv = kv }));
+            Assert.Equal(KvFormats.F16, KvFormats.For(kv, c.HeadDim)); // what a load makes of it
         }
         GpuDenseAttention.CheckShapes(c with { Kv = KvFormats.Q8Head });
         GpuGatedAttention.CheckShapes(c with { Kv = KvFormats.Q8Head });
