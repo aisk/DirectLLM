@@ -92,7 +92,7 @@ internal sealed partial class GpuKernels
         }
         else
         {
-            Kernel(KernelId.Attn, hd, (int)AttentionKeys.Window);
+            PerHeadKernel(hd, AttentionKeys.Window);
         }
     }
 
@@ -108,8 +108,9 @@ internal sealed partial class GpuKernels
         ComputeKernel kernel = TileKernel(hd, g, config, keys);
         (int chunkLen, int chunks) = TiledAttentionChunks(lenMax, n, nHead, nKv, config.TQ, maxSlots);
         q.Require((ulong)n * qDim * 4, "attention Q");
-        kCache.Require((ulong)lenMax * kvDim * 2, "K cache");
-        vCache.Require((ulong)lenMax * kvDim * 2, "V cache");
+        (ulong kRow, ulong vRow) = KvRowBytes(nKv, hd);
+        kCache.Require((ulong)lenMax * kRow, "K cache");
+        vCache.Require((ulong)lenMax * vRow, "V cache");
         output.Require((ulong)n * qDim * 4, "attention out");
         GpuBufferRange part = partials.Require(AttentionPartialBytes(n * nHead * chunks, hd), "attention partials")
             .Slice(0, AttentionPartialBytes(n * nHead * chunks, hd));

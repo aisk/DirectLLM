@@ -51,7 +51,8 @@ internal static partial class ModelBuilder
         // DirectML attention, where the attn-prefill kernel path chose it, is probed per context: its reservation
         // grows with the keys.
         var probed = new Dictionary<int, HardwareInfo>();
-        HardwareInfo At(int context) => hw.Kernels.Paths.PrefillAttention != PrefillAttentionPath.Dml ? hw
+        HardwareInfo At(int context) => hw.Kernels.Paths.PrefillAttention != PrefillAttentionPath.Dml ||
+            inventory.Config.Kv != Model.KvFormats.F16 ? hw
             : probed.TryGetValue(context, out HardwareInfo? h) ? h
             : probed[context] = hw.WithDmlAttention(device, inventory.Config, context);
         return PlanGpu(inventory, options, At);

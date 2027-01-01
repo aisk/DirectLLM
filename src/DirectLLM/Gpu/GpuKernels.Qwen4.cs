@@ -360,7 +360,7 @@ internal sealed partial class GpuKernels
 
     /// <summary>Whether <see cref="SparseAttention"/> runs through attn_group.hlsl SPARSE (one group per KV head:
     /// each selected K/V row read once for its query heads; 4 or 8 query heads per KV head, head_dim 128 or 256)
-    /// rather than attn.hlsl SPARSE (one group per query head). Off: for tests.</summary>
+    /// rather than attn.hlsl SPARSE (one group per query head, and always over quantized rows). Off: for tests.</summary>
     public bool SparseGroupAttention { get; set; } = true;
 
     /// <summary>GQA attention of <paramref name="n"/> rotated queries over the cells each one selected
@@ -376,17 +376,19 @@ internal sealed partial class GpuKernels
         }
         ulong qDim = (ulong)nHead * (ulong)hd, kvDim = (ulong)nKv * (ulong)hd;
         q.Require((ulong)n * qDim * 4, "attention Q");
-        kCache.Require((ulong)capacity * kvDim * 2, "K cache");
-        vCache.Require((ulong)capacity * kvDim * 2, "V cache");
+        (ulong kRow, ulong vRow) = KvRowBytes(nKv, hd);
+        kCache.Require((ulong)capacity * kRow, "K cache");
+        vCache.Require((ulong)capacity * vRow, "V cache");
         sel.Require((ulong)n * (ulong)selStride * 4, "attention SEL");
         cnt.Require((ulong)n * 4, "attention CNT");
         output.Require((ulong)n * qDim * 4, "attention out");
         float scale = 1.0f / MathF.Sqrt(hd);
         // Per GQA group (attn_group.hlsl); decode cuts the selection into finer chunks for parallelism
         // (GroupedAttentionChunks).
-        bool grouped = SparseGroupAttention && GroupedShape(nHead, nKv, hd);
+        bool grouped = SparseGroupAttention && !Paths.QuantizedKv && GroupedShape(nHead, nKv, hd);
         int perSlice = (int)Math.Clamp(AttentionWorkBudget / Math.Max(1L, (long)selStride * nHead), 1, n);
         int passes = 0;
+        RotateHeads(Paths.Kv.K, q, n, nHead, hd);
         for (int t0 = 0; t0 < n; t0 += perSlice)
         {
             int count = Math.Min(perSlice, n - t0);
@@ -428,7 +430,7 @@ internal sealed partial class GpuKernels
                 }
                 else
                 {
-                    _gpu.Dispatch(Kernel(KernelId.Attn, hd, (int)AttentionKeys.Sparse), (uint)nHead, (uint)chunks, (uint)count,
+                    _gpu.Dispatch(PerHeadKernel(hd, AttentionKeys.Sparse), (uint)nHead, (uint)chunks, (uint)count,
                         [(uint)nHead, (uint)(nHead / nKv), 0u, (uint)kvDim, (uint)qDim, (uint)chunkLen,
                             (uint)chunks, Bits(scale), (uint)selStride], inputs, [part]);
                 }
@@ -438,6 +440,7 @@ internal sealed partial class GpuKernels
             passes++;
         }
         LastAttentionPasses = passes;
+        RotateHeads(Paths.Kv.V, output, n, nHead, hd);
     }
 
     // ------------------------------------------------------------ PLE n-gram embedding

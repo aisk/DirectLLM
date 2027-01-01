@@ -191,15 +191,6 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
         }
     }
 
-    /// <summary>The GPU kernels read and write fp16 rows: a load or a plan that may use the GPU refuses others.</summary>
-    [Fact]
-    public void AGpuLoadRefusesQ8()
-    {
-        var options = new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Debug = new DebugOptions { Kv = KvFormats.Q8Head } };
-        Assert.Contains("CPU-only", Assert.Throws<UnsupportedModelException>(() => Engine.Load(SyntheticModels.Qwen3, options)).Message);
-        Assert.Throws<NotSupportedException>(() => Engine.Plan(SyntheticModels.Qwen3, options));
-    }
-
     /// <summary>A prefix on the disk comes back bit for bit, and an fp16 engine does not see it.</summary>
     [Fact]
     public void TheDiskTierKeepsTheRows()

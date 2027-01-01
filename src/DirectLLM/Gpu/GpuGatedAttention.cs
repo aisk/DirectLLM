@@ -5,7 +5,7 @@ using DirectLLM.Model;
 namespace DirectLLM.Gpu;
 
 /// <summary>The gated full-attention body on the GPU (see <see cref="CpuGatedAttention"/>): [q | gate] per head from
-/// one projection of the input, QK RMSNorm, partial NEOX RoPE and the fp16 KV store (gated_qk_norm_rope.hlsl), the
+/// one projection of the input, QK RMSNorm, partial NEOX RoPE and the KV store (gated_qk_norm_rope.hlsl), the
 /// shared attention kernels (own or DirectML) at head dim 64-256, then attn * sigmoid(gate) (sigmoid_gate.hlsl) and
 /// the output projection into the output. The KV cache lives in VRAM.
 ///
@@ -68,6 +68,7 @@ internal sealed class GpuGatedAttention : IGpuAttentionBody
         {
             throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
         }
+        GpuKernels.CheckKvFormats(c.Kv);
     }
 
     /// <summary>The body's manifest without its key selector: its weights in upload order and its decode kernels
@@ -79,7 +80,7 @@ internal sealed class GpuGatedAttention : IGpuAttentionBody
         WeightSpec[] qkv = stack
             ? [WeightSpec.StackedMatrix(f, p + "attn_q.weight", p + "attn_k.weight", p + "attn_v.weight")]
             : [WeightSpec.Matrix(f, p + "attn_q.weight"), WeightSpec.Matrix(f, p + "attn_k.weight"), WeightSpec.Matrix(f, p + "attn_v.weight")];
-        return BlockManifest.Of(stack ? 6 : 8,
+        return BlockManifest.Of((stack ? 6 : 8) + GpuKernels.KvDecodeKernels(c),
         [
             WeightSpec.Vectors(c.HeadDim, p + "attn_q_norm.weight", p + "attn_k_norm.weight"),
             .. qkv,

@@ -1,3 +1,5 @@
+using DirectLLM.Model;
+
 namespace DirectLLM.Gpu;
 
 /// <summary>The kernel paths of one load, resolved once and never changed: which candidate or path each
@@ -89,6 +91,16 @@ internal sealed record KernelPaths
 
     /// <summary>Simulated int8 KV rows (debug key <c>kv-sim</c>).</summary>
     public KvSimulation KvSimulation { get; init; }
+
+    /// <summary>The formats of the KV cache's rows (<see cref="ModelConfig.Kv"/>); set by <see cref="WithKv"/>.</summary>
+    public KvFormats Kv { get; private init; } = KvFormats.F16;
+
+    public bool QuantizedKv => Kv != KvFormats.F16;
+
+    /// <summary>These paths over a cache of <paramref name="kv"/> rows. Quantized ones are read by attn.hlsl only, so every
+    /// batch takes the per-head kernel, whatever the debug keys and selectors chose for fp16 rows.</summary>
+    public KernelPaths WithKv(KvFormats kv) => kv == KvFormats.F16 ? this with { Kv = kv }
+        : this with { Kv = kv, TiledAttention = TiledAttentionMode.PerHead, PrefillAttention = PrefillAttentionPath.Own };
 
     /// <summary>Where the load puts its weights (selector <c>weight-buffers</c>): device memory, or on a UMA adapter
     /// CPU-visible system memory (<see cref="WeightBuffers.DirectKind"/>).</summary>

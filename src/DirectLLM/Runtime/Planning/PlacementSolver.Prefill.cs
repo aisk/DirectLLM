@@ -31,11 +31,11 @@ internal static partial class PlacementSolver
     /// <summary>The attention kernel a prefill batch of <paramref name="n"/> tokens over <paramref name="keys"/> keys
     /// runs on <paramref name="paths"/>, a load's of the plan (<see cref="PlacementPlan.WithAttention"/>), by the
     /// rule the GPU kernels follow (<see cref="PrefillAttention.KernelFor"/>); a QSA layer past its dense window runs
-    /// the sparse kernel (its indexer, which scores the pooled keys, is priced apart at
+    /// the sparse kernel, per head over quantized rows (its indexer, which scores the pooled keys, is priced apart at
     /// <see cref="PrefillConstants.IndexerShare"/>).</summary>
     internal static PrefillAttentionKernel AttentionKernelOf(ModelConfig c, KernelPaths paths, int n, int keys,
         bool sparse) =>
-        sparse ? PrefillAttentionKernel.Sparse
+        sparse && !paths.QuantizedKv ? PrefillAttentionKernel.Sparse
             : PrefillAttention.KernelFor(c.HeadCount, c.HeadCountKv, c.HeadDim, n, keys, paths);
 
     /// <summary>The prefill estimate of a placement (<see cref="PrefillConstants"/> holds the fitted rates). Per
@@ -129,7 +129,7 @@ internal static partial class PlacementSolver
         KernelPaths paths = p.WithAttention(KernelPaths.Defaults(new DeviceCaps()) with
         {
             TiledAttention = o.Debug.TiledAttention,
-        });
+        }).WithKv(c.Kv);
         int lastAttention = Enumerable.Range(0, layers).LastOrDefault(i => c.Linear?.RecurrentLayers[i] != true);
         // The MTP layer runs over every prompt token (it fills its own KV): on the GPU when the plan placed it there,
         // else on the CPU (the KV only).

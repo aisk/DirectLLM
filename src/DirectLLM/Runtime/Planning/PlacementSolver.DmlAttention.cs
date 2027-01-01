@@ -28,6 +28,10 @@ internal static partial class PlacementSolver
         {
             return "attn-prefill chose the own kernels";
         }
+        if (c.Kv != KvFormats.F16)
+        {
+            return $"DirectML attention reads fp16 KV rows, not {c.Kv.Id}";
+        }
         if (!hw.GpuAvailable)
         {
             return "no GPU";

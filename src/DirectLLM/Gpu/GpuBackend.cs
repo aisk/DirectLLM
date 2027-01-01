@@ -229,7 +229,7 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
         MaxBatch = Math.Max(1, maxBatch);
         _hog = hog;
         _ownsDevice = ownsDevice;
-        Kernels = new GpuKernels(device, paths ?? KernelPaths.Defaults(device.Caps));
+        Kernels = new GpuKernels(device, (paths ?? KernelPaths.Defaults(device.Caps)).WithKv(config.Kv));
         Kernels.Submitter = Submit;
         // Read once, here: CpuProfiler.Enabled must be set before the load.
         if (CpuProfiler.Enabled)
@@ -261,6 +261,7 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
             AttentionSlots = AttentionSlotsFor(MaxBatch, config);
             Kernels.GemmScratch = Partials;
             Kernels.QuantScratch = Scratch[ScratchNames.GemmQ8];
+            Kernels.KvPackScratch = Find(ScratchNames.KvPack) is { } pack ? pack : default(GpuBufferRange?);
             _rope = Scratch.Contains(ScratchNames.Rope) ? Scratch.Slot(ScratchNames.Rope) : null;
             ulong b = (ulong)MaxBatch * 4;
             int width = config.HiddenWidth;

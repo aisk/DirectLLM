@@ -5,7 +5,7 @@ namespace DirectLLM.Gpu;
 /// <summary>Typed entry points for the engine's HLSL kernels: each validates
 /// shapes and the byte ranges the kernel will touch, picks its variant and
 /// dispatch geometry, and records it into the device's open list. Weights stay
-/// in the GGUF block layout. All activations are fp32, the KV cache fp16.</summary>
+/// in the GGUF block layout. All activations are fp32, the KV cache fp16 or <see cref="KernelPaths.Kv"/>.</summary>
 internal sealed partial class GpuKernels
 {
     /// <summary>Bytes some kernels read past the last quant block (dword loads of
@@ -42,6 +42,11 @@ internal sealed partial class GpuKernels
         {
             throw new NotSupportedException($"{gpu.AdapterName} runs shader model {gpu.ShaderModel}; the int8 GEMMs need 6.4");
         }
+        CheckKvFormats(paths.Kv);
+        if (paths.QuantizedKv && paths.KvSimulation != KvSimulation.None)
+        {
+            throw new ArgumentException($"kv-sim rewrites fp16 KV rows; the cache's are {paths.Kv.Id}");
+        }
         _gpu = gpu;
         Paths = paths;
         _waveReduction = paths.WaveReduction;
@@ -61,6 +66,7 @@ internal sealed partial class GpuKernels
         Profile = Profile,
         GemmScratch = GemmScratch,
         QuantScratch = QuantScratch,
+        KvPackScratch = KvPackScratch,
         MatVecShapeOverride = MatVecShapeOverride,
         GemmTileOverride = GemmTileOverride,
         DmlGemm = DmlGemm,
@@ -169,7 +175,7 @@ internal sealed partial class GpuKernels
         GatedQkNormRope, SigmoidGate, ShexpScale, HcLo, HcMix, HcCombine, QsaStore, QsaPool, QsaQuery, QsaScore,
         QsaSelect, PleGate, PleConv, HcPre, HcMixFused, MoeCombineHc, AttnGroup, VitNorm, VitBias, VitAttn, VitQ8,
         QuantQ8, GemmQ8, GemmExpertQ8, Lora, AttnTile, MoeSwigluTile, MoeMapReadback,
-        GemmWave16,
+        GemmWave16, KvPack, Fwht,
     }
 
     private readonly record struct KernelKey(KernelId Id, int A, int B, int C, int D, int E);
@@ -209,7 +215,11 @@ internal sealed partial class GpuKernels
             : k.B != 0 ? _gpu.GetKernel("rmsnorm.hlsl", Defines(("ADD", 1))) : _gpu.GetKernel("rmsnorm.hlsl"),
         KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", QkNormRopeDefines(k.A, k.B)),
         // Attn, AttnGroup: B, C = AttentionKeys
-        KernelId.Attn => _gpu.GetKernel("attn.hlsl", WithKeys(Defines(("HD", k.A)), (AttentionKeys)k.B)),
+        // Attn: C, D = KvCoding of the K and V rows
+        KernelId.Attn => _gpu.GetKernel("attn.hlsl", WithKeys(k.C == 0 && k.D == 0 ? Defines(("HD", k.A))
+            : Defines(("HD", k.A), ("KFMT", k.C), ("VFMT", k.D)), (AttentionKeys)k.B)),
+        KernelId.KvPack => _gpu.GetKernel("kv_pack.hlsl", Defines(("HD", k.A), ("ROT", k.B))),
+        KernelId.Fwht => _gpu.GetKernel("fwht.hlsl", Defines(("HD", k.A), ("ROT", k.B))),
         KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
         // D = WAVE (0 or 32), E = PIN (0 or a wave size, with WAVE 0)
         KernelId.AttnGroup => k.E != 0

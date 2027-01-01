@@ -40,7 +40,7 @@ internal sealed record ScratchBuffer(string Name, Func<int, int, ulong> Bytes, b
 internal static class ScratchNames
 {
     public const string Hidden = "hidden", Norm = "norm";
-    public const string Q = "q", K = "k", V = "v", Att = "att", Partials = "attn-partials", Rope = "rope", KvMove = "kv-move", GemmQ8 = "gemm-q8";
+    public const string Q = "q", K = "k", V = "v", Att = "att", Partials = "attn-partials", Rope = "rope", KvMove = "kv-move", KvPack = "kv-pack", GemmQ8 = "gemm-q8";
     public const string Gate = "gate", Up = "up";
     public const string Qkvz = "qkvz", AttGate = "att-gate", PostNorm = "post-norm";
     public const string HcXn = "hc-xn", HcGate = "hc-gate", HcDown = "hc-down", HcLo = "hc-lo", Y = "hc-y";

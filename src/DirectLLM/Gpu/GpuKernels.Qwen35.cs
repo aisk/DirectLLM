@@ -116,7 +116,7 @@ internal sealed partial class GpuKernels
     /// <summary>Qwen3.5 gated attention prologue: Q from the [q | gate] projection, per-head QK RMSNorm, NEOX RoPE
     /// over the first <paramref name="ropeDims"/> dims of each head (<paramref name="rope"/> is the
     /// [slot][ropeDims] table), Q written to <paramref name="q"/>, K and V stored
-    /// as fp16 at slots [pos0, pos0 + n).</summary>
+    /// in the cache at slots [pos0, pos0 + n).</summary>
     public void GatedQkNormRope(GpuBufferRange qg, GpuBufferRange q, GpuBufferRange k, GpuBufferRange v,
         GpuBufferRange norms, GpuBufferRange rope, GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0,
         int nHead, int nKv, int hd, int ropeDims, float eps)
@@ -135,14 +135,16 @@ internal sealed partial class GpuKernels
         v.Require((ulong)n * kvDim * 4, "V");
         norms.Require((ulong)hd * 8, "q/k norm weights");
         rope.Require(slots * (ulong)ropeDims * 4, "rope table");
-        kCache.Require(slots * kvDim * 2, "K cache");
-        vCache.Require(slots * kvDim * 2, "V cache");
+        (ulong kRow, ulong vRow) = KvRowBytes(nKv, hd);
+        kCache.Require(slots * kRow, "K cache");
+        vCache.Require(slots * vRow, "V cache");
+        (GpuBufferRange kRows, GpuBufferRange vRows, rope, int slot) = PrologueRows(kCache, vCache, rope, ropeDims, n, pos0, nKv, hd);
         using GpuDevice.TimingScope region = Region("gated_qk_norm_rope");
         _gpu.Dispatch(Kernel(KernelId.GatedQkNormRope, hd, ropeDims), (uint)(nHead + 2 * nKv), (uint)n, 1,
-            [(uint)nHead, (uint)nKv, (uint)pos0, BitConverter.SingleToUInt32Bits(eps),
+            [(uint)nHead, (uint)nKv, (uint)slot, BitConverter.SingleToUInt32Bits(eps),
                 (uint)qDim, (uint)kvDim],
-            [qg, k, v, norms, rope], [q, kCache, vCache]);
-        SimulateKv(kCache, vCache, n, pos0, nKv, hd);
+            [qg, k, v, norms, rope], [q, kRows, vRows]);
+        StoreKvRows(kRows, vRows, kCache, vCache, n, pos0, nKv, hd);
     }
 
     /// <summary>A[t, h * hd + j] *= sigmoid(QG[t, h * 2 hd + hd + j]) for <paramref name="n"/> tokens;

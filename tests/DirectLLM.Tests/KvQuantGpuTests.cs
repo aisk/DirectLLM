@@ -1,0 +1,519 @@
+using DirectLLM.Cpu;
+using DirectLLM.Gguf;
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Quant;
+using DirectLLM.Runtime;
+using DirectLLM.Runtime.Selection;
+using Xunit.Abstractions;
+using static DirectLLM.TestSupport.GpuTestData;
+using static DirectLLM.TestSupport.PlannerInputs;
+
+namespace DirectLLM.Tests;
+
+/// <summary>What a load with quantized KV rows runs on the GPU, without a device.</summary>
+public class KvQuantPathTests
+{
+    /// <summary>Every batch takes attn.hlsl, whatever was chosen for fp16 rows, and the planner prices it so.</summary>
+    [Fact]
+    public void QuantizedRowsTakeThePerHeadKernel()
+    {
+        ModelConfig f16 = Dense8B().Config, q8 = f16 with { Kv = KvFormats.Q8Head };
+        KernelPaths chosen = KernelPaths.Defaults(new DeviceCaps()) with
+        {
+            TiledAttention = TiledAttentionMode.On, PrefillAttention = PrefillAttentionPath.Dml, DmlAttentionMinKeys = 1,
+        };
+        Assert.Equal(chosen, chosen.WithKv(KvFormats.F16));
+        KernelPaths paths = chosen.WithKv(q8.Kv);
+        Assert.True(paths.QuantizedKv);
+        foreach ((int n, int keys) in new[] { (1, 1), (1, 32768), (64, 4096), (512, 65536) })
+        {
+            Assert.NotEqual(PrefillAttentionKernel.PerHead, PlacementSolver.AttentionKernelOf(f16, chosen, n, keys, sparse: false));
+            Assert.Equal(PrefillAttentionKernel.PerHead, PlacementSolver.AttentionKernelOf(q8, paths, n, keys, sparse: false));
+            Assert.Equal(PrefillAttentionKernel.PerHead, PlacementSolver.AttentionKernelOf(q8, paths, n, keys, sparse: true));
+        }
+        // The 8B has 4 query heads per KV head: the per-head kernel reads each row 4 times.
+        Assert.Equal(4 * PlacementSolver.DecodeAttentionBytes(f16, 0, 1000, onGpu: true),
+            PlacementSolver.DecodeAttentionBytes(q8, 0, 1000, onGpu: true));
+        Assert.Equal(PlacementSolver.DecodeAttentionBytes(f16, 0, 1000, onGpu: false),
+            PlacementSolver.DecodeAttentionBytes(q8, 0, 1000, onGpu: false));
+        // The batch's fp16 rows before their pack.
+        Assert.Equal(64UL * (ulong)q8.KvDim * 4,
+            PlacementSolver.ScratchBytes(q8, 64, 1024) - PlacementSolver.ScratchBytes(f16, 64, 1024));
+    }
+
+    /// <summary>A format no GPU kernel reads stops the GPU blocks when they are made, and their plan.</summary>
+    [Fact]
+    public void AFormatWithoutAKernelIsRefused()
+    {
+        var blocks = new KvFormat("q8b32", KvCoding.Q8, 32, 64);
+        ModelConfig c = Dense8B().Config;
+        foreach (KvFormats kv in new[] { new KvFormats(blocks, KvFormat.F16), new KvFormats(KvFormat.F16, blocks) })
+        {
+            Assert.Contains("q8b32", Assert.Throws<NotSupportedException>(() => GpuDenseAttention.CheckShapes(c with { Kv = kv })).Message);
+            Assert.Throws<NotSupportedException>(() => GpuGatedAttention.CheckShapes(c with { Kv = kv }));
+        }
+        GpuDenseAttention.CheckShapes(c with { Kv = KvFormats.Q8Head });
+        GpuGatedAttention.CheckShapes(c with { Kv = KvFormats.Q8Head });
+    }
+
+    /// <summary>The variants of stage 3 compile (and the fp16 ones of the same files).</summary>
+    [Fact]
+    public void TheKernelsCompile()
+    {
+        using var dir = new TempDir();
+        var compiler = new ShaderCompiler(cacheDirectory: dir.Path);
+        foreach (int hd in new[] { 64, 128, 256 })
+        {
+            foreach (string keys in new[] { "", "SPARSE", "WINDOW" })
+            {
+                foreach ((int k, int v) in new[] { (0, 0), (1, 1), (1, 0), (0, 1) })
+                {
+                    Dictionary<string, string> d = new() { ["HD"] = $"{hd}", ["KFMT"] = $"{k}", ["VFMT"] = $"{v}" };
+                    if (keys != "")
+                    {
+                        d[keys] = "1";
+                    }
+                    Assert.NotEmpty(compiler.Compile("attn.hlsl", defines: d));
+                }
+            }
+            foreach (int rot in new[] { 1, 64, hd })
+            {
+                foreach (string file in new[] { "kv_pack.hlsl", "fwht.hlsl" })
+                {
+                    Assert.NotEmpty(compiler.Compile(file, defines: new Dictionary<string, string> { ["HD"] = $"{hd}", ["ROT"] = $"{rot}" }));
+                }
+            }
+        }
+    }
+}
+
+/// <summary>The kernels of quantized KV rows against the CPU's reference (<see cref="KvRows"/>) and against attention in
+/// double precision over the rows it gives back; the layers and the prefill stream with K and V rows of different
+/// sizes.</summary>
+public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHelper output)
+{
+    private const byte Poison = 0x7E; // an fp16 NaN, as a value and as a scale
+
+    private static KvFormats Of(string id) => id switch
+    {
+        "q8h" => KvFormats.Q8Head,
+        "q8h+f16" => new(KvFormats.Q8Head.K, KvFormat.F16),
+        "f16+q8h" => new(KvFormat.F16, KvFormats.Q8Head.V),
+        _ => throw new ArgumentException(id),
+    };
+
+    /// <summary>The prologues over quantized rows: the queries are the fp16 ones' bits, and the rows those
+    /// <see cref="KvRows.PackScalar"/> makes of the fp16 cache's, at their slots. The RoPE table before the batch is NaN:
+    /// the kernels read it only at the batch's own slots, which lets them index a slice of it from 0.</summary>
+    [SkippableTheory]
+    [InlineData("q8h", 64, 1, 0)]
+    [InlineData("q8h", 64, 9, 5)]
+    [InlineData("q8h", 128, 1, 7)]
+    [InlineData("q8h", 128, 33, 300)]
+    [InlineData("q8h", 256, 1, 40)]
+    [InlineData("q8h", 256, 17, 3)]
+    [InlineData("q8h+f16", 128, 5, 11)]
+    [InlineData("f16+q8h", 128, 5, 11)]
+    public void ThePrologueStoresTheReferencesRows(string format, int hd, int n, int pos0)
+    {
+        GpuDevice gpu = fixture.Require();
+        KvFormats kv = Of(format);
+        const int nHead = 4, nKv = 2;
+        int qDim = nHead * hd, kvDim = nKv * hd, slots = pos0 + n + 1;
+        var rng = new Random(hd + n + pos0);
+        float[] q = QuantRandom.Floats(n * 2 * qDim, rng, 2f);
+        float[] k = QuantRandom.Floats(n * kvDim, rng, 2f);
+        float[] v = QuantRandom.Floats(n * kvDim, rng);
+        k[3] = v[hd + 5] = 60; // outliers
+        v.AsSpan((n - 1) * kvDim, hd).Clear();
+        float[] norms = QuantRandom.Floats(2 * hd, rng);
+
+        var f16 = new GpuKernels(gpu);
+        GpuKernels q8 = f16.With(f16.Paths.WithKv(kv));
+        using GpuBuffer pack = gpu.CreateBuffer((ulong)(n * kvDim * 4), GpuBufferKind.Device, "pack");
+        q8.KvPackScratch = pack;
+        using GpuBuffer kb = Buffer<float>(gpu, k, "k"), vb = Buffer<float>(gpu, v, "v"), nb = Buffer<float>(gpu, norms, "norms");
+
+        foreach (bool gated in new[] { false, true })
+        {
+            int ropeDims = gated ? hd / 4 : hd;
+            var rope = new float[slots * ropeDims];
+            fixed (float* pr = rope)
+            {
+                for (int p = 0; p < slots; p++)
+                {
+                    CpuOps.RopeCache(p, ropeDims, 1e6f, pr + p * ropeDims);
+                }
+            }
+            rope.AsSpan(0, pos0 * ropeDims).Fill(float.NaN);
+            using GpuBuffer rb = Buffer<float>(gpu, rope, "rope");
+            (float[] Q, byte[] K, byte[] V) Run(GpuKernels kernels, int kRow, int vRow)
+            {
+                using GpuBuffer qg = Buffer<float>(gpu, q, "qg"), qo = Buffer<float>(gpu, q.AsSpan(0, n * qDim), "q");
+                using GpuBuffer kc = Poisoned(gpu, slots * kRow), vc = Poisoned(gpu, slots * vRow);
+                if (gated)
+                {
+                    kernels.GatedQkNormRope(qg, qo, kb, vb, nb, rb, kc, vc, n, pos0, nHead, nKv, hd, ropeDims, 1e-6f);
+                }
+                else
+                {
+                    kernels.QkNormRope(qo, kb, vb, nb, rb, kc, vc, n, pos0, nHead, nKv, hd, 1e-6f);
+                }
+                gpu.Flush();
+                return (gpu.Readback<float>(qo, n * qDim), gpu.Readback<byte>(kc, slots * kRow), gpu.Readback<byte>(vc, slots * vRow));
+            }
+            (float[] Q, byte[] K, byte[] V) plain = Run(f16, kvDim * 2, kvDim * 2);
+            (float[] Q, byte[] K, byte[] V) packed = Run(q8, nKv * kv.K.HeadBytes(hd), nKv * kv.V.HeadBytes(hd));
+            Assert.DoesNotContain(plain.Q, float.IsNaN);
+            Assert.Equal(plain.Q.Select(BitConverter.SingleToInt32Bits), packed.Q.Select(BitConverter.SingleToInt32Bits));
+            CheckRows(gated ? "gated K" : "K", kv.K, plain.K, packed.K);
+            CheckRows(gated ? "gated V" : "V", kv.V, plain.V, packed.V);
+        }
+
+        void CheckRows(string what, KvFormat f, byte[] halves, byte[] got)
+        {
+            int headBytes = f.HeadBytes(hd), off = 0;
+            var x = new float[hd];
+            var want = new byte[headBytes];
+            for (int head = 0; head < slots * nKv; head++)
+            {
+                ReadOnlySpan<byte> stored = got.AsSpan(head * headBytes, headBytes), source = halves.AsSpan(head * hd * 2, hd * 2);
+                int slot = head / nKv;
+                if (slot < pos0 || slot >= pos0 + n)
+                {
+                    Assert.True(stored.IndexOfAnyExcept(Poison) < 0, $"{what}: slot {slot} was written");
+                    continue;
+                }
+                if (f.Coding == KvCoding.F16)
+                {
+                    Assert.Equal(source.ToArray(), stored.ToArray());
+                    continue;
+                }
+                for (int i = 0; i < hd; i++)
+                {
+                    x[i] = Fp16.ToFloat(BitConverter.ToUInt16(source[(2 * i)..]));
+                }
+                fixed (float* px = x)
+                fixed (byte* pw = want)
+                {
+                    KvRows.PackScalar(px, pw, hd, f);
+                }
+                // HLSL's division is not correctly rounded (1 ulp): a scale may take the fp16 value beside the CPU's, and
+                // a value at a tie the step beside.
+                Assert.InRange(BitConverter.ToUInt16(stored) - BitConverter.ToUInt16(want), -1, 1);
+                Assert.Equal(0, BitConverter.ToUInt16(stored[2..]));
+                for (int i = 4; i < headBytes; i++)
+                {
+                    int d = (sbyte)stored[i] - (sbyte)want[i];
+                    Assert.True(Math.Abs(d) <= 1, $"{what}: slot {slot}, value {i - 4}: {(sbyte)stored[i]}, not {(sbyte)want[i]}");
+                    off += d == 0 ? 0 : 1;
+                }
+            }
+            output.WriteLine($"{what}: {off} of {n * kvDim} values a step off");
+            Assert.True(off <= n * kvDim / 100, $"{what}: {off} of {n * kvDim} values a step off");
+        }
+    }
+
+    /// <summary>Dense and sliding-window attention over quantized rows, one token and batches, in one pass and in slices.
+    /// Rows no query reads are NaN.</summary>
+    [SkippableTheory]
+    [InlineData("q8h", 8, 4, 64, 1, 0, 0)]
+    [InlineData("q8h", 8, 4, 64, 20, 200, 0)]
+    [InlineData("q8h", 8, 2, 128, 1, 700, 0)]
+    [InlineData("q8h", 8, 2, 128, 70, 300, 0)]
+    [InlineData("q8h", 16, 2, 256, 1, 2049, 0)]
+    [InlineData("q8h", 16, 4, 256, 9, 130, 0)]
+    [InlineData("q8h", 8, 2, 128, 1, 700, 150)]
+    [InlineData("q8h", 8, 1, 128, 40, 300, 150)]
+    [InlineData("q8h", 8, 4, 64, 40, 300, 33)]
+    [InlineData("q8h", 8, 4, 256, 20, 100, 64)]
+    [InlineData("q8h+f16", 8, 2, 128, 20, 300, 150)]
+    [InlineData("f16+q8h", 8, 2, 128, 20, 300, 150)]
+    public void AttentionMatchesTheReference(string format, int nHead, int nKv, int hd, int n, int pos0, int window)
+    {
+        GpuDevice gpu = fixture.Require();
+        KvFormats kv = Of(format);
+        int qDim = nHead * hd, kvDim = nKv * hd, len = pos0 + n, slots = 8192;
+        var rng = new Random(nHead + hd + n + pos0 + window);
+        float[] q = QuantRandom.Floats(n * qDim, rng, 3f);
+        (byte[] kRows, float[] k) = Rows(QuantRandom.Floats(len * kvDim, rng), kv.K, hd);
+        (byte[] vRows, float[] v) = Rows(QuantRandom.Floats(len * kvDim, rng), kv.V, hd);
+        double[] want = Reference.Attention(q, k, v, n, pos0, nHead, nKv, hd, window: window);
+        int unread = KvWindow.FirstKey(pos0, window);
+        kRows.AsSpan(0, unread * nKv * kv.K.HeadBytes(hd)).Fill(Poison);
+        vRows.AsSpan(0, unread * nKv * kv.V.HeadBytes(hd)).Fill(Poison);
+
+        using GpuBuffer kb = Buffer<byte>(gpu, kRows, "k", extra: 0), vb = Buffer<byte>(gpu, vRows, "v", extra: 0);
+        using GpuBuffer ob = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o");
+        using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "partials");
+        foreach (long budget in new[] { GpuKernels.DefaultAttentionWorkBudget, 3L * nHead * (window > 0 ? window : len) })
+        {
+            // Paths that would tile every batch of fp16 rows.
+            var kernels = new GpuKernels(gpu, (KernelPaths.Defaults(gpu.Caps) with
+            {
+                TiledAttention = TiledAttentionMode.On, AttentionWorkBudget = budget,
+            }).WithKv(kv));
+            using GpuBuffer qb = Buffer<float>(gpu, q, "q"); // rotated in place
+            kernels.Attention(qb, kb, vb, ob, part, slots, n, pos0, nHead, nKv, hd, window);
+            double err = CheckData.RelError(Read(gpu, ob, n * qDim), want);
+            output.WriteLine($"{kernels.LastAttentionPasses} passes: rel err {err:E2}");
+            Assert.Equal(budget != GpuKernels.DefaultAttentionWorkBudget && n > 3, kernels.LastAttentionPasses > 1);
+            Assert.True(err < 1e-5, $"rel err {err}");
+        }
+    }
+
+    /// <summary>Attention over each token's own cells. Rows outside every selection are NaN.</summary>
+    [SkippableTheory]
+    [InlineData("q8h", 8, 4, 64, 5, 300)]
+    [InlineData("q8h", 8, 2, 128, 1, 700)]
+    [InlineData("q8h", 16, 2, 256, 12, 600)]
+    [InlineData("q8h+f16", 8, 2, 128, 5, 300)]
+    [InlineData("f16+q8h", 8, 2, 128, 5, 300)]
+    public void SparseAttentionMatchesTheReference(string format, int nHead, int nKv, int hd, int n, int capacity)
+    {
+        GpuDevice gpu = fixture.Require();
+        KvFormats kv = Of(format);
+        const int stride = 259;
+        int qDim = nHead * hd, kvDim = nKv * hd, slots = 8192;
+        var rng = new Random(nHead + hd + n + capacity);
+        float[] q = QuantRandom.Floats(n * qDim, rng, 3f);
+        (byte[] kRows, float[] k) = Rows(QuantRandom.Floats(capacity * kvDim, rng), kv.K, hd);
+        (byte[] vRows, float[] v) = Rows(QuantRandom.Floats(capacity * kvDim, rng), kv.V, hd);
+        var sel = new uint[n * stride];
+        var count = new uint[n];
+        var want = new double[n * qDim];
+        var read = new HashSet<int>();
+        for (int t = 0; t < n; t++)
+        {
+            int[] cells = [.. Enumerable.Range(0, capacity).Where(c => c % 7 != 3).OrderBy(_ => rng.Next()).Take(stride - 20 * t).Order()];
+            count[t] = (uint)cells.Length;
+            for (int i = 0; i < cells.Length; i++)
+            {
+                sel[t * stride + i] = (uint)cells[i];
+            }
+            read.UnionWith(cells);
+            Fp64Reference.Attention(q.AsSpan(t * qDim, qDim), k, v, cells, nHead, nKv, hd).CopyTo(want, t * qDim);
+        }
+        for (int row = 0; row < capacity; row++)
+        {
+            if (!read.Contains(row))
+            {
+                kRows.AsSpan(row * nKv * kv.K.HeadBytes(hd), nKv * kv.K.HeadBytes(hd)).Fill(Poison);
+                vRows.AsSpan(row * nKv * kv.V.HeadBytes(hd), nKv * kv.V.HeadBytes(hd)).Fill(Poison);
+            }
+        }
+        var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps).WithKv(kv));
+        using GpuBuffer qb = Buffer<float>(gpu, q, "q"), sb = Buffer<uint>(gpu, sel, "sel"), cb = Buffer<uint>(gpu, count, "cnt");
+        using GpuBuffer kb = Buffer<byte>(gpu, kRows, "k", extra: 0), vb = Buffer<byte>(gpu, vRows, "v", extra: 0);
+        using GpuBuffer ob = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o");
+        using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "partials");
+        kernels.SparseAttention(qb, kb, vb, sb, cb, stride, ob, part, slots, n, nHead, nKv, hd, capacity);
+        double err = CheckData.RelError(Read(gpu, ob, n * qDim), want);
+        output.WriteLine($"rel err {err:E2}");
+        Assert.True(err < 1e-5, $"rel err {err}");
+    }
+
+    /// <summary>A cache of fp16 size is not too small for its q8 rows, one a row short is, and a kernel that reads fp16 only
+    /// refuses quantized rows.</summary>
+    [SkippableFact]
+    public void TheRowsSizeIsChecked()
+    {
+        GpuDevice gpu = fixture.Require();
+        const int nHead = 8, nKv = 2, hd = 128, len = 10, slots = 1024;
+        KvFormats kv = KvFormats.Q8Head;
+        int row = nKv * kv.K.HeadBytes(hd);
+        GpuKernels kernels = new(gpu, KernelPaths.Defaults(gpu.Caps).WithKv(kv));
+        using GpuBuffer q = Buffer<float>(gpu, new float[nHead * hd], "q"), cache = Buffer<byte>(gpu, new byte[len * row], "kv", extra: 0);
+        using GpuBuffer o = gpu.CreateBuffer(nHead * hd * 4, GpuBufferKind.Device, "o");
+        using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "partials");
+        kernels.Attention(q, cache, cache, o, part, slots, 1, len - 1, nHead, nKv, hd);
+        Assert.Throws<ArgumentOutOfRangeException>(() => kernels.Attention(q, cache, cache, o, part, slots, 1, len, nHead, nKv, hd));
+        GpuKernels tiled = kernels.With(kernels.Paths with { TiledAttention = TiledAttentionMode.On });
+        Assert.Throws<InvalidOperationException>(() => tiled.Attention(q, cache, cache, o, part, slots, 1, len - 1, nHead, nKv, hd));
+        gpu.DiscardPendingWork();
+    }
+
+    /// <summary>A layer whose K and V rows differ in size keeps them across a growth and a shrink, in tiled buffers and in
+    /// new ones.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALayerOfUnequalRowsResizes(bool committed)
+    {
+        GpuDevice gpu = fixture.Require();
+        const int kRow = 2 * 132, vRow = 2 * 256, length = 3000;
+        bool before = gpu.CommittedBuffersForTest;
+        gpu.CommittedBuffersForTest = committed;
+        try
+        {
+            using var layer = new GpuKvLayer(gpu, 0, 70000, kRow, vRow);
+            var rng = new Random(3);
+            byte[] k = new byte[length * kRow], v = new byte[length * vRow];
+            rng.NextBytes(k);
+            rng.NextBytes(v);
+            layer.Load(new KvLayerState { Length = length, K = k, V = v });
+            foreach (int rows in new[] { 65536, 4096 })
+            {
+                layer.Resize(rows, length);
+                Assert.Equal((rows, (long)rows * (kRow + vRow)), (layer.Allocated, layer.Bytes));
+                Assert.True(layer.K.Size >= (ulong)rows * kRow && layer.V.Size >= (ulong)rows * vRow);
+                KvLayerState state = layer.Save(length);
+                Assert.Equal(layer.SaveBytes(length), state.K!.Length + state.V!.Length);
+                Assert.Equal(k, state.K);
+                Assert.Equal(v, state.V);
+            }
+        }
+        finally
+        {
+            gpu.CommittedBuffersForTest = before;
+        }
+    }
+
+    /// <summary>A sliding-window layer of unequal rows moves whole rows, through a scratch that ends inside one.</summary>
+    [SkippableFact]
+    public void ALayerOfUnequalRowsMakesRoom()
+    {
+        GpuDevice gpu = fixture.Require();
+        const int kRow = 132, vRow = 256, capacity = 256, window = 16, batch = 8, length = 200;
+        KvWindow.ForTest.Value = (16, 16);
+        try
+        {
+            using GpuBuffer move = gpu.CreateBuffer(1000, GpuBufferKind.Device, "move");
+            using var layer = new GpuKvLayer(gpu, 0, capacity, kRow, vRow, window: new KvWindow(capacity, window), move: move);
+            for (int pos = 0; pos < length; pos += batch)
+            {
+                layer.MakeRoom(pos, batch);
+                gpu.Flush();
+                int slot = layer.Slot(pos, batch);
+                gpu.Upload<byte>(layer.K, Numbered(pos, batch, kRow, 0), (ulong)(slot * kRow));
+                gpu.Upload<byte>(layer.V, Numbered(pos, batch, vRow, 0xFF), (ulong)(slot * vRow));
+            }
+            Assert.True(layer.Origin > 0);
+            KvLayerState state = layer.Save(length);
+            Assert.Equal(Numbered(state.Start, length - state.Start, kRow, 0), state.K);
+            Assert.Equal(Numbered(state.Start, length - state.Start, vRow, 0xFF), state.V);
+        }
+        finally
+        {
+            KvWindow.ForTest.Value = null;
+        }
+
+        static byte[] Numbered(int pos, int rows, int rowBytes, int flip) =>
+            [.. Enumerable.Range(0, rows * rowBytes).Select(i => (byte)((pos + i / rowBytes) ^ flip))];
+    }
+
+    /// <summary>Layers whose prefill is streamed leave in the host cache, byte for byte, the rows GPU layers keep, also where
+    /// the second batch reads the first one's rows back; with <paramref name="oneLayer"/> the readback buffer holds one
+    /// layer's.</summary>
+    [SkippableTheory]
+    [InlineData("q8h", false)]
+    [InlineData("q8h", true)]
+    [InlineData("q8h+f16", true)]
+    [InlineData("f16+q8h", false)]
+    public void TheStreamWritesTheRowsOfAGpuLayer(string format, bool oneLayer)
+    {
+        GpuDevice device = fixture.Require();
+        using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3);
+        ModelConfig c = ModelArchitectures.ReadConfig(f) with { Kv = Of(format) };
+        const int capacity = 128, layers = 2;
+        using var cpu = new CpuBackend(c, 4);
+        using var gpu = new GpuBackend(device, c, 64, ModelArchitectures.Of(c).GpuScratch(c), ownsDevice: false);
+        using var stream = new GpuLayerStream(gpu, cpu.Pool, f, [0, 1], capacity, oneLayer ? 1 : GpuLayerStream.MaxKvOutBytes);
+        Assert.Equal(oneLayer ? 1 : layers, stream.KvOutLayers);
+        var resident = new IAttentionBlock[layers];
+        var streamed = new IAttentionBlock[layers];
+        for (int i = 0; i < layers; i++)
+        {
+            resident[i] = GpuPreNormAttention.Dense(gpu, f, i);
+            streamed[i] = new StreamedAttnBlock(CpuPreNormAttention.Dense(cpu, f, i), stream);
+        }
+        try
+        {
+            using var refKv = new KvCache(resident, capacity);
+            using var kv = new KvCache(streamed, capacity);
+            int pos0 = 0;
+            foreach (int n in new[] { 48, 40 })
+            {
+                float[] x = QuantRandom.Floats(n * c.EmbeddingLength, new Random(n));
+                float[] Run(IAttentionBlock[] blocks, KvCache cache)
+                {
+                    var h = new HiddenState(n, c.EmbeddingLength);
+                    h.Resize(n);
+                    x.CopyTo(h.Span);
+                    foreach (IAttentionBlock b in blocks)
+                    {
+                        b.Run(h, new BlockContext(pos0, cache, default));
+                    }
+                    Assert.Same(gpu, h.DeviceOwner);
+                    stream.CompleteBatch();
+                    cache.Advance(n);
+                    return h.Span.ToArray();
+                }
+                Assert.Equal(Run(resident, refKv), Run(streamed, kv));
+                pos0 += n;
+            }
+            for (int i = 0; i < layers; i++)
+            {
+                KvLayerState want = refKv[i].Save(pos0), got = kv[i].Save(pos0);
+                Assert.Equal((pos0 * c.KRowBytes, pos0 * c.VRowBytes), (got.K!.Length, got.V!.Length));
+                Assert.Equal(want.K, got.K);
+                Assert.Equal(want.V, got.V);
+            }
+        }
+        finally
+        {
+            foreach (IAttentionBlock b in resident.Concat(streamed))
+            {
+                b.Dispose();
+            }
+        }
+    }
+
+    private static GpuBuffer Poisoned(GpuDevice gpu, int bytes)
+    {
+        var data = new byte[bytes];
+        data.AsSpan().Fill(Poison);
+        return Buffer<byte>(gpu, data, "cache", extra: 0);
+    }
+
+    /// <summary>The heads of <paramref name="x"/> stored as <paramref name="format"/>, and the values they give back.</summary>
+    private static (byte[] Rows, float[] Values) Rows(float[] x, KvFormat format, int hd)
+    {
+        int headBytes = format.HeadBytes(hd);
+        var rows = new byte[x.Length / hd * headBytes];
+        var values = new float[x.Length];
+        fixed (float* px = x, pv = values)
+        fixed (byte* pr = rows)
+        {
+            for (int head = 0; head < x.Length / hd; head++)
+            {
+                byte* at = pr + head * headBytes;
+                if (format.Coding == KvCoding.Q8)
+                {
+                    KvRows.PackScalar(px + head * hd, at, hd, format);
+                    KvRows.UnpackScalar(at, pv + head * hd, hd, format);
+                    continue;
+                }
+                for (int i = 0; i < hd; i++)
+                {
+                    ushort h = Fp16.FromFloat(px[head * hd + i]);
+                    ((ushort*)at)[i] = h;
+                    pv[head * hd + i] = Fp16.ToFloat(h);
+                }
+            }
+        }
+        return (rows, values);
+    }
+}
+
+/// <summary><see cref="KvQuantChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class KvQuantGpuTests(GpuFixture fixture, ITestOutputHelper output) : KvQuantChecks(fixture, output);
+
+/// <summary><see cref="KvQuantChecks"/> on WARP (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class KvQuantWarpTests(WarpFixture fixture, ITestOutputHelper output) : KvQuantChecks(fixture, output);

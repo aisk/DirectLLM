@@ -680,6 +680,7 @@ internal sealed class GpuDenseAttention : IGpuAttentionBody
         {
             throw new NotSupportedException($"GPU attention supports head_dim 64, 128 or 256, not {c.HeadDim}");
         }
+        GpuKernels.CheckKvFormats(c.Kv);
         if (c.RopeDims != c.HeadDim)
         {
             throw new NotSupportedException($"GPU RoPE needs rope dims == head_dim ({c.RopeDims} vs {c.HeadDim})");
@@ -704,7 +705,7 @@ internal sealed class GpuDenseAttention : IGpuAttentionBody
         WeightSpec[] bias = c.Attention.Bias
             ? [WeightSpec.Vectors(c.QDim, p + "attn_q.bias"), WeightSpec.Vectors(c.KvDim, p + "attn_k.bias", p + "attn_v.bias")]
             : [];
-        return BlockManifest.Of((c.Attention.SeparateGate ? 9 : 7) - (parts > 0 ? parts - 1 : 0),
+        return BlockManifest.Of((c.Attention.SeparateGate ? 9 : 7) - (parts > 0 ? parts - 1 : 0) + GpuKernels.KvDecodeKernels(c),
         [
             .. qkNorm,
             .. bias,
@@ -714,8 +715,9 @@ internal sealed class GpuDenseAttention : IGpuAttentionBody
     }
 
     /// <summary>Scratch of the attention parts (this body, <see cref="GpuGatedAttention"/>): Q, K, V, the
-    /// attention output, the RoPE table (<see cref="GpuBackend.RopeTable"/>, grown with the context), the separate gate
-    /// and what the sliding-window layers move their rows through.</summary>
+    /// attention output, the RoPE table (<see cref="GpuBackend.RopeTable"/>, grown with the context), the separate gate,
+    /// what the sliding-window layers move their rows through and the fp16 rows of a quantized cache before their
+    /// pack.</summary>
     public static IEnumerable<ScratchBuffer> Scratch(ModelConfig c) =>
     [
         ScratchBuffer.PerToken(ScratchNames.Q, c.QDim),
@@ -725,6 +727,7 @@ internal sealed class GpuDenseAttention : IGpuAttentionBody
         ScratchBuffer.OfContext(ScratchNames.Rope, (_, context) => (ulong)context * (ulong)c.RopeDims * 4),
         ScratchBuffer.PerToken(ScratchNames.Qkvz, c.QDim + 2 * c.KvDim + (c.Attention.SeparateGate ? c.QDim : 0)),
         .. c.Attention.SeparateGate ? [ScratchBuffer.PerToken(ScratchNames.AttGate, c.QDim)] : Array.Empty<ScratchBuffer>(),
+        .. c.Kv == KvFormats.F16 ? Array.Empty<ScratchBuffer>() : [ScratchBuffer.PerToken(ScratchNames.KvPack, GpuKernels.KvPackFloats(c))],
         .. c.SlidingLayers is null ? Array.Empty<ScratchBuffer>()
             : [ScratchBuffer.OfBatch(ScratchNames.KvMove, _ => (ulong)KvWindow.Gap * (ulong)Math.Max(c.KRowBytes, c.VRowBytes))],
     ];

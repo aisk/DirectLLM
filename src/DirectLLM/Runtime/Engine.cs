@@ -1060,15 +1060,8 @@ public sealed partial class Engine : IDisposable
     }
 
     /// <summary>The config with the KV row format of the options.</summary>
-    private static ModelConfig WithKv(ModelConfig config, EngineOptions options)
-    {
-        KvFormats kv = KvFormats.For(options.Debug.Kv, config.HeadDim);
-        if (kv != KvFormats.F16 && ModelBuilder.UsesGpu(options.Device, options.Debug.GpuLayers))
-        {
-            throw new NotSupportedException($"KV rows {kv.Id} need a CPU-only load: the GPU kernels read and write fp16 rows");
-        }
-        return config with { Kv = kv };
-    }
+    private static ModelConfig WithKv(ModelConfig config, EngineOptions options) =>
+        config with { Kv = KvFormats.For(options.Debug.Kv, config.HeadDim) };
 
     internal void LogWarning(string message) => _log("warning: " + message);
 

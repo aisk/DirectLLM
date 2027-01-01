@@ -31,7 +31,7 @@ internal sealed partial class GpuKernels
         }
     }
 
-    /// <summary>Per-head QK RMSNorm + RoPE for Q (in place) and K, and the fp16 KV-cache store of K and V at slots
+    /// <summary>Per-head QK RMSNorm + RoPE for Q (in place) and K, and the KV-cache store of K and V at slots
     /// [pos0, pos0 + n). <paramref name="norms"/> holds q_norm then k_norm (head_dim floats each); <paramref name="rope"/>
     /// is the [slot][head_dim] cos/sin table. <paramref name="style"/> (default Qwen3's) picks the variant: without QK norm
     /// <paramref name="norms"/> is not read; with biases <paramref name="bias"/> holds the q bias [q_dim] and the k | v bias
@@ -62,37 +62,39 @@ internal sealed partial class GpuKernels
             norms.Require((ulong)hd * 8, "q/k norm weights");
         }
         rope.Require(slots * (ulong)hd * 4, "rope table");
-        kCache.Require(slots * kvDim * 2, "K cache");
-        vCache.Require(slots * kvDim * 2, "V cache");
+        (ulong kRow, ulong vRow) = KvRowBytes(nKv, hd);
+        kCache.Require(slots * kRow, "K cache");
+        vCache.Require(slots * vRow, "V cache");
         qIn?.Require((ulong)n * qDim * 4, "Q in");
         bias?.Q.Require(qDim * 4, "q bias");
         bias?.Kv.Require(kvDim * 8, "k/v bias");
         int flags = (qIn is null ? 0 : QkQIn) | (style.QkNorm ? 0 : QkNoNorm) | (style.Bias ? QkBias : 0)
             | (!rotate ? QkNoRope : style.Interleaved ? QkInterleaved : 0);
         ComputeKernel kernel = Kernel(KernelId.QkNormRope, hd, flags);
+        (GpuBufferRange kRows, GpuBufferRange vRows, rope, int slot) = PrologueRows(kCache, vCache, rope, hd, n, pos0, nKv, hd);
         using GpuDevice.TimingScope region = Region("qk_norm_rope");
         ReadOnlySpan<uint> constants =
         [
-            (uint)nHead, (uint)nKv, (uint)pos0, BitConverter.SingleToUInt32Bits(eps),
+            (uint)nHead, (uint)nKv, (uint)slot, BitConverter.SingleToUInt32Bits(eps),
             (uint)qDim, (uint)kvDim, BitConverter.SingleToUInt32Bits(style.QueryScale),
         ];
         (uint gx, uint gy) = ((uint)(nHead + 2 * nKv), (uint)n);
         switch (qIn, bias)
         {
             case ({ } qi, { } bb):
-                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, qi, bb.Q, bb.Kv], [q, kCache, vCache]);
+                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, qi, bb.Q, bb.Kv], [q, kRows, vRows]);
                 break;
             case ({ } qi, null):
-                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, qi], [q, kCache, vCache]);
+                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, qi], [q, kRows, vRows]);
                 break;
             case (null, { } bb):
-                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, bb.Q, bb.Kv], [q, kCache, vCache]);
+                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope, bb.Q, bb.Kv], [q, kRows, vRows]);
                 break;
             default:
-                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope], [q, kCache, vCache]);
+                _gpu.Dispatch(kernel, gx, gy, 1, constants, [k, v, norms, rope], [q, kRows, vRows]);
                 break;
         }
-        SimulateKv(kCache, vCache, n, pos0, nKv, hd);
+        StoreKvRows(kRows, vRows, kCache, vCache, n, pos0, nKv, hd);
     }
 
     /// <summary>qk_norm_rope variant flags (the kernel key's second field).</summary>
@@ -134,6 +136,10 @@ internal sealed partial class GpuKernels
         int pin = Paths.AttentionWave is int size && size != wave ? size : 0;
         return Kernel(KernelId.AttnGroup, hd, g, (int)keys, pin != 0 ? 0 : wave, pin);
     }
+
+    /// <summary>attn.hlsl for the head dim and the cache's row formats.</summary>
+    private ComputeKernel PerHeadKernel(int hd, AttentionKeys keys) =>
+        Kernel(KernelId.Attn, hd, (int)keys, (int)Paths.Kv.K.Coding, (int)Paths.Kv.V.Coding);
 
     /// <summary>Thread groups (KV heads x chunks) a grouped decode aims for: fewer leave the GPU's compute units
     /// idle while the key range is short.</summary>
@@ -206,8 +212,8 @@ internal sealed partial class GpuKernels
     }
 
     /// <summary>Causal GQA attention of <paramref name="n"/> rotated queries at
-    /// positions [pos0, pos0 + n) over the fp16 cache: out[t, h] =
-    /// softmax(q k^T * scale) v. <paramref name="partials"/> is scratch of
+    /// positions [pos0, pos0 + n) over the cache: out[t, h] =
+    /// softmax(q k^T * scale) v. Over rotated rows <paramref name="q"/> is rotated in place. <paramref name="partials"/> is scratch of
     /// <see cref="AttentionPartialBytes"/> for <paramref name="maxSlots"/> slots.
     /// Batches over <see cref="AttentionWorkBudget"/> run as several token slices, each submitted on its own (the
     /// open list is submitted after every slice but the last).
@@ -224,6 +230,11 @@ internal sealed partial class GpuKernels
         LastAttentionUsedDml = false;
         int keys = pos0 + n - KvWindow.FirstKey(pos0, window);
         PrefillAttentionKernel kernel = PrefillAttention.KernelFor(nHead, nKv, hd, n, keys, Paths);
+        if (Paths.QuantizedKv && kernel != PrefillAttentionKernel.PerHead)
+        {
+            throw new InvalidOperationException($"attention: the {kernel} kernel reads fp16 KV rows, not {Paths.Kv.Id}");
+        }
+        RotateHeads(Paths.Kv.K, q, n, nHead, hd);
         if (kernel == PrefillAttentionKernel.DirectML)
         {
             if (TryDmlAttention(q, kCache, vCache, output, n, pos0, nHead, nKv, hd, window))
@@ -232,7 +243,8 @@ internal sealed partial class GpuKernels
             }
             kernel = PrefillAttention.OwnKernelFor(nHead, nKv, hd, n, keys, TiledAttention);
         }
-        ulong qBytes = (ulong)nHead * (ulong)hd * 4, kvRow = (ulong)nKv * (ulong)hd * 2;
+        ulong qBytes = (ulong)nHead * (ulong)hd * 4;
+        (ulong kRow, ulong vRow) = KvRowBytes(nKv, hd);
         int passes = 0;
         // The kernel is chosen for the whole batch: its slices may be below the rows auto starts tiling at.
         foreach ((int t0, int count) in AttentionSlices(n, pos0, nHead,
@@ -252,12 +264,13 @@ internal sealed partial class GpuKernels
             // A slice is the same causal problem with its queries and outputs offset by t0 tokens, and with a window its
             // cache starting at the first row it reads.
             int first = KvWindow.FirstKey(pos0 + t0, window);
-            AttentionPass(q.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), kCache.Slice((ulong)first * kvRow),
-                vCache.Slice((ulong)first * kvRow), output.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), partials,
+            AttentionPass(q.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), kCache.Slice((ulong)first * kRow),
+                vCache.Slice((ulong)first * vRow), output.Slice((ulong)t0 * qBytes, (ulong)count * qBytes), partials,
                 maxSlots, count, pos0 + t0 - first, nHead, nKv, hd, kernel, window);
             passes++;
         }
         LastAttentionPasses = passes;
+        RotateHeads(Paths.Kv.V, output, n, nHead, hd);
     }
 
     /// <summary>One pass of an own <paramref name="kernel"/> over the cache rows [0, pos0 + n) of the given ranges. A batch whose queries all see every row
@@ -291,8 +304,9 @@ internal sealed partial class GpuKernels
             ? GroupedAttentionChunks(lenMax, n, nHead, nKv, maxSlots)
             : AttentionChunks(lenMax, n, nHead, maxSlots);
         q.Require((ulong)n * qDim * 4, "attention Q");
-        kCache.Require((ulong)lenMax * kvDim * 2, "K cache");
-        vCache.Require((ulong)lenMax * kvDim * 2, "V cache");
+        (ulong kRow, ulong vRow) = KvRowBytes(nKv, hd);
+        kCache.Require((ulong)lenMax * kRow, "K cache");
+        vCache.Require((ulong)lenMax * vRow, "V cache");
         output.Require((ulong)n * qDim * 4, "attention out");
         GpuBufferRange part = partials.Require(AttentionPartialBytes(n * nHead * chunks, hd), "attention partials")
             .Slice(0, AttentionPartialBytes(n * nHead * chunks, hd));
@@ -309,7 +323,7 @@ internal sealed partial class GpuKernels
         {
             ReadOnlySpan<uint> constants = [(uint)nHead, (uint)(nHead / nKv), (uint)pos0, (uint)kvDim, (uint)qDim,
                 (uint)chunkLen, (uint)chunks, BitConverter.SingleToUInt32Bits(scale), 0u, (uint)window];
-            _gpu.Dispatch(Kernel(KernelId.Attn, hd, (int)keys), (uint)nHead, (uint)chunks, (uint)n,
+            _gpu.Dispatch(PerHeadKernel(hd, keys), (uint)nHead, (uint)chunks, (uint)n,
                 constants[..(window > 0 ? 10 : 9)], [q, kCache, vCache], [part]);
         }
         _gpu.Dispatch(Kernel(KernelId.AttnCombine, hd), (uint)nHead, (uint)n, 1,
