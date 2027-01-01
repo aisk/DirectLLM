@@ -46,15 +46,17 @@ public class KvRowCheckTests
         var shape = Choose(Dense, (f, p) => f == KvAttentionForm.Tiled && p.AttnTileShape != AttnTileShape.Dot2);
         Assert.Equal((AttnTileShape.Dot2, TiledAttentionMode.Auto), (shape.Paths.AttnTileShape, shape.Paths.TiledAttention));
         Assert.Equal(["Pack", "Dot2HalfTq", "Fp32", "Fp32HalfTq", "Dot2", "Grouped"], shape.Ran);
-        Assert.Equal(3, shape.Log.Count);
+        Assert.Equal(3, shape.Log.Count); // another tile shape is no slower kernel to the plan
 
         var tiled = Choose(Dense, (f, _) => f == KvAttentionForm.Tiled);
         Assert.Equal(TiledAttentionMode.Off, tiled.Paths.TiledAttention);
         Assert.Equal("Grouped", tiled.Ran[^1]);
+        Assert.Contains("plan", tiled.Log[^1]);
 
         var grouped = Choose(Dense, (f, _) => f is KvAttentionForm.Tiled or KvAttentionForm.Grouped);
         Assert.Equal(TiledAttentionMode.PerHead, grouped.Paths.TiledAttention);
         Assert.Equal("PerHead", grouped.Ran[^1]);
+        Assert.Single(grouped.Log, l => l.Contains("plan"));
 
         foreach (KvAttentionForm last in new[] { KvAttentionForm.Pack, KvAttentionForm.PerHead })
         {
@@ -73,6 +75,7 @@ public class KvRowCheckTests
         Assert.True(Choose(c, (_, _) => false).SparseGrouped);
         var r = Choose(c, (f, _) => f == KvAttentionForm.SparseGrouped);
         Assert.False(r.SparseGrouped);
+        Assert.Contains("plan", r.Log[^1]);
         Assert.Equal(TiledAttentionMode.Auto, r.Paths.TiledAttention);
         Assert.Equal(["SparseGrouped", "SparsePerHead"], r.Ran[^2..]);
         Assert.Throws<InvalidOperationException>(() => Choose(c, (f, _) => f >= KvAttentionForm.SparseGrouped));

@@ -56,6 +56,7 @@ internal static class KvRowCheck
         Func<KvAttentionForm, KernelPaths, string?> wrong, Action<string>? log)
     {
         int heads = c.HeadCount, kv = c.HeadCountKv, hd = c.HeadDim;
+        TiledAttentionMode planned = paths.TiledAttention;
         bool Passes(KvAttentionForm form, KernelPaths p, string next)
         {
             if (wrong(form, p) is not { } why)
@@ -94,6 +95,10 @@ internal static class KvRowCheck
             {
                 Need(KvAttentionForm.SparsePerHead);
             }
+        }
+        if (paths.TiledAttention != planned || !sparseGrouped && GpuKernels.GroupedShape(heads, kv, hd))
+        {
+            log?.Invoke("warning: plan: it priced the faster attention kernel; an auto context and the VRAM given to the KV cache may be too large for the speeds it aims at");
         }
         return (paths, sparseGrouped);
 

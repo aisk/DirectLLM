@@ -1007,7 +1007,7 @@ Kernel-level numbers (RX 6800):
 - Resident prefill reads the ids back to build per-expert token lists.
 - Decode attention is latency-bound at short context (about 15-20 µs per layer) and reads the whole KV cache per token: Qwen3-8B decodes 75 tok/s at 1K and 42 at 32K ([`decisions.md`](decisions.md#decode-attention-reads-each-kv-row-once-per-gqa-group)).
 - CPU expert calls bound the `hog-vram` cases. They run at 31-32 GB/s of about 34 GB/s measured streaming bandwidth once the pages are mapped; the expert warmer hides part of the rest behind the GPU phase.
-- A load with q8 KV rows that passes over a wrong attention kernel (`KvRowCheck`) runs a slower one, which the plan does not price.
+- A load with q8 KV rows that passes over a wrong attention kernel (`KvRowCheck`) runs a slower one. The plan, made before the check, priced the faster one, so an `auto` context and the VRAM it gives to the KV cache may be too large for the speeds they aim at; the load logs a warning.
 
 **Tiers:**
 - The arena is not locked in memory, so Windows may page it out under pressure.
