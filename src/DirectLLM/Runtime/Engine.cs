@@ -362,7 +362,7 @@ public sealed partial class Engine : IDisposable
             {
                 PrefixStore = new PrefixStore((long)budget, new PrefixCacheOptions())
                 {
-                    Identity = SnapshotIdentity.Of(File, options.Adapters, mmproj),
+                    Identity = SnapshotIdentity.Of(File, options.Adapters, Config.Kv, mmproj),
                 };
                 OpenDiskTier(options, mmproj);
             }
@@ -499,7 +499,7 @@ public sealed partial class Engine : IDisposable
         SnapshotIdentity identity;
         try
         {
-            identity = SnapshotIdentity.Of(File, options.Adapters, mmproj, content: true);
+            identity = SnapshotIdentity.Of(File, options.Adapters, Config.Kv, mmproj, content: true);
         }
         catch (IOException e)
         {

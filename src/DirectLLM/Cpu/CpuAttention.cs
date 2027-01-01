@@ -6,7 +6,7 @@ using DirectLLM.Quant;
 
 namespace DirectLLM.Cpu;
 
-/// <summary>KV storage of one layer in host memory: K and V as fp16, [rows x n_kv_head x head_dim] each, the rows of
+/// <summary>KV storage of one layer in host memory: K and V rows (<see cref="ModelConfig.Kv"/>), those of
 /// every position or, with a sliding window, of the last ones (<see cref="KvWindow"/>).</summary>
 internal sealed unsafe class CpuKvLayer : IKvLayer
 {
@@ -15,17 +15,19 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
     private readonly KvWindow _window;
 
     public int Capacity { get; }
-    public int KvDim { get; }
+    public int KRowBytes { get; }
+    public int VRowBytes { get; }
     public string Device => "cpu";
     public long Bytes => _k.Bytes + _v.Bytes;
 
-    public CpuKvLayer(int capacity, int kvDim, KvWindow? window = null)
+    public CpuKvLayer(int capacity, int kRowBytes, int vRowBytes, KvWindow? window = null)
     {
         Capacity = capacity;
-        KvDim = kvDim;
+        KRowBytes = kRowBytes;
+        VRowBytes = vRowBytes;
         _window = window ?? new KvWindow(capacity, 0);
-        _k = new NativeBuffer(Rows * RowBytes);
-        _v = new NativeBuffer(Rows * RowBytes);
+        _k = new NativeBuffer((long)Rows * KRowBytes);
+        _v = new NativeBuffer((long)Rows * VRowBytes);
     }
 
     public ushort* K => (ushort*)_k.Pointer;
@@ -37,9 +39,7 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
     public int Origin => _window.Origin;
     public int MaxBatch => _window.MaxBatch;
 
-    private long RowBytes => (long)KvDim * 2;
-
-    public KvRowLayout Layout => new(KvLayerKind.Kv, KvDim * 2, KvDim * 2);
+    public KvRowLayout Layout => new(KvLayerKind.Kv, KRowBytes, VRowBytes);
 
     /// <summary>The slot of <paramref name="pos0"/> for a batch of <paramref name="n"/> tokens (<see cref="KvWindow.Slot"/>).</summary>
     public int Slot(int pos0, int n) => _window.Slot(pos0, n, Rows);
@@ -51,34 +51,39 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
         {
             return;
         }
-        long from = (next - Origin) * RowBytes, bytes = (pos0 - next) * RowBytes;
-        Buffer.MemoryCopy((byte*)K + from, K, bytes, bytes); // overlapping ranges are fine
-        Buffer.MemoryCopy((byte*)V + from, V, bytes, bytes);
+        Move((byte*)K, KRowBytes);
+        Move((byte*)V, VRowBytes);
         _window.MoveTo(next);
+
+        void Move(byte* rows, long rowBytes)
+        {
+            long bytes = (pos0 - next) * rowBytes;
+            Buffer.MemoryCopy(rows + (next - Origin) * rowBytes, rows, bytes, bytes); // overlapping ranges are fine
+        }
     }
 
     public int RestorableLength(int length) => _window.RestorableLength(length);
 
     public void Truncate(int length) => _window.Truncate(length);
 
-    public long SaveBytes(int length) => 2 * (length - Origin) * RowBytes;
+    public long SaveBytes(int length) => (length - Origin) * ((long)KRowBytes + VRowBytes);
 
     public KvLayerState Save(int length)
     {
-        int bytes = checked((int)((length - Origin) * RowBytes));
+        int rows = length - Origin;
         return new KvLayerState
         {
             Length = length,
             Start = Origin,
             MinLength = _window.MinLength,
-            K = new ReadOnlySpan<byte>(_k.Pointer, bytes).ToArray(),
-            V = new ReadOnlySpan<byte>(_v.Pointer, bytes).ToArray(),
+            K = new ReadOnlySpan<byte>(_k.Pointer, checked(rows * KRowBytes)).ToArray(),
+            V = new ReadOnlySpan<byte>(_v.Pointer, checked(rows * VRowBytes)).ToArray(),
         };
     }
 
     public void Load(KvLayerState state)
     {
-        (ReadOnlyMemory<byte> k, ReadOnlyMemory<byte> v) = _window.Load(state, Capacity, KvDim * 2);
+        (ReadOnlyMemory<byte> k, ReadOnlyMemory<byte> v) = _window.Load(state, Capacity, KRowBytes, VRowBytes);
         k.Span.CopyTo(new Span<byte>(_k.Pointer, k.Length));
         v.Span.CopyTo(new Span<byte>(_v.Pointer, v.Length));
     }
@@ -323,7 +328,7 @@ internal static unsafe class CpuAttention
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Store(CpuKvLayer kv, float* k, float* v, int n, int slot0)
     {
-        int kvDim = kv.KvDim;
+        int kvDim = kv.KRowBytes / sizeof(ushort); // fp16 rows
         if (slot0 < 0 || slot0 + n > kv.Rows)
         {
             throw new InvalidOperationException($"KV cache overflow: slots [{slot0}, {slot0 + n}) exceed {kv.Rows} rows");

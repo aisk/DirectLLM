@@ -76,14 +76,8 @@ internal static class PrefixBlocks
 /// RAM tier never crosses engines and only stamps entries; the disk tier files states under <see cref="Key"/> and never
 /// opens another key's folder.</summary>
 internal sealed record SnapshotIdentity(string ModelHash, string ModelContent, string Vision, string LoraSet,
-    string Quant, string Rope, int LayoutVersion, int NumericsEpoch, string KvFormat = SnapshotIdentity.CurrentKvFormat)
+    string Quant, string Rope, int LayoutVersion, int NumericsEpoch, string KvFormat = Model.KvFormat.F16Id)
 {
-    /// <summary>The format of the attention layers' K and V rows: fp16 today. A quantized KV cache (int8 rows with
-    /// per-head scales; docs/decisions.md, "KV cache as int8: measured, not built yet") gets its own value, so its
-    /// states file beside the fp16 ones under another key instead of needing a layout bump that would empty the disk
-    /// cache.</summary>
-    public const string CurrentKvFormat = "f16";
-
     /// <summary>The version of <see cref="Model.KvCacheState"/>'s layout (and of the disk's row formats); raise it when
     /// the layout changes.</summary>
     public const int CurrentLayout = 2;
@@ -98,9 +92,10 @@ internal sealed record SnapshotIdentity(string ModelHash, string ModelContent, s
     /// <summary>The identity of <paramref name="file"/> with <paramref name="adapters"/> and the vision encoder at
     /// <paramref name="mmproj"/> (null: none). <paramref name="content"/>: compute the content fingerprints (64 sampled
     /// pages per file, <see cref="ContentFingerprint"/>); without it they are file names only (the RAM tier, which
-    /// only stamps).</summary>
-    public static SnapshotIdentity Of(GgufFile file, IReadOnlyList<Adapters.LoraSpec> adapters, string? mmproj = null,
-        bool content = false)
+    /// only stamps). <paramref name="kv"/>: the formats of the attention layers' K and V rows, so the states of a quantized
+    /// cache file beside the fp16 ones under another key.</summary>
+    public static SnapshotIdentity Of(GgufFile file, IReadOnlyList<Adapters.LoraSpec> adapters, Model.KvFormats kv,
+        string? mmproj = null, bool content = false)
     {
         var header = new StringBuilder();
         header.Append(file.FileLength).Append('|').Append(file.Version).Append('|');
@@ -122,7 +117,7 @@ internal sealed record SnapshotIdentity(string ModelHash, string ModelContent, s
         string modelContent = content ? string.Join(',', file.Shards.Select(s => ContentFingerprint.Of(s.Path, s.DataOffset))) : "";
         string vision = mmproj is null ? "" : content ? ContentFingerprint.Of(mmproj) : System.IO.Path.GetFileName(mmproj);
         return new SnapshotIdentity(Hash(header.ToString()), modelContent, vision, lora, quant, rope, CurrentLayout,
-            CurrentNumerics);
+            CurrentNumerics, kv.Id);
     }
 
     private static string Hash(string s) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..32].ToLowerInvariant();

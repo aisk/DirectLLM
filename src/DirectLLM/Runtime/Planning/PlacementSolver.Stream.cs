@@ -75,7 +75,7 @@ internal static partial class PlacementSolver
             LayerBytes = n > 0 ? bytes / n : 0,
             LayerFlopsPerToken = 2 * ((c.Attention.SeparateGate ? 2 : 1) * e * c.QDim + 2 * e * c.KvDim + (double)c.QDim * e + 3 * e * c.FeedForwardLength),
             AttentionFlopsPerKey = 4.0 * c.QDim,
-            KvBytesPerPosition = 2.0 * c.KvDim * 2,
+            KvBytesPerPosition = c.KvRowBytes,
             Window = c.SlidingWindow,
             WindowedShare = n > 0 ? (double)windowed / n : 0,
             MinTokensOverride = po.PrefillStreamMinTokens,

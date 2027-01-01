@@ -341,7 +341,7 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
     }
 }
 
-/// <summary>KV storage of one layer in VRAM: K and V as fp16, [allocated x n_kv_head x head_dim] each, the rows of every
+/// <summary>KV storage of one layer in VRAM: K and V rows (<see cref="ModelConfig.Kv"/>), the allocated ones of every
 /// position or, with a sliding window, of the last ones (<see cref="KvWindow"/>). It starts with
 /// <see cref="KvCache.InitialPositions"/> (or the capacity when that is smaller) and grows as the context fills
 /// (<see cref="Resize"/>), so a long context costs its VRAM only once a conversation
@@ -352,7 +352,7 @@ internal readonly unsafe record struct GpuWeight(string Name, GgmlType Type, int
 internal sealed class GpuKvLayer : IKvLayer
 {
     private readonly GpuDevice _device;
-    private readonly int _kvDim, _layer;
+    private readonly int _kRowBytes, _vRowBytes, _layer;
     private readonly GpuBackend? _owner;
     private readonly KvWindow _window;
     private readonly GpuBuffer? _move;
@@ -366,11 +366,12 @@ internal sealed class GpuKvLayer : IKvLayer
     /// <param name="window">Which positions the layer keeps; null: all.</param>
     /// <param name="move">Scratch for the rows a sliding-window layer moves (<see cref="MakeRoom"/>), shared by the layers;
     /// needed when the layer can drop rows.</param>
-    public GpuKvLayer(GpuDevice device, int layer, int capacity, int kvDim, GpuBackend? owner = null, KvWindow? window = null,
-        GpuBuffer? move = null)
+    public GpuKvLayer(GpuDevice device, int layer, int capacity, int kRowBytes, int vRowBytes, GpuBackend? owner = null,
+        KvWindow? window = null, GpuBuffer? move = null)
     {
         _device = device;
-        _kvDim = kvDim;
+        _kRowBytes = kRowBytes;
+        _vRowBytes = vRowBytes;
         _layer = layer;
         _owner = owner;
         Capacity = capacity;
@@ -384,32 +385,33 @@ internal sealed class GpuKvLayer : IKvLayer
         }
     }
 
-    private ulong RowBytes(int rows) => (ulong)rows * (ulong)_kvDim * 2;
+    private ulong KBytes(int rows) => (ulong)rows * (ulong)_kRowBytes;
+    private ulong VBytes(int rows) => (ulong)rows * (ulong)_vRowBytes;
+    private ulong RowBytes(int rows) => KBytes(rows) + VBytes(rows);
 
     /// <summary>Rows the storage needs to hold the positions up to <paramref name="positions"/>.</summary>
     private int RowsAt(int positions) => Math.Clamp(positions - Origin, 1, _window.Rows);
 
     private (GpuBuffer K, GpuBuffer V) Create(int rows)
     {
-        ulong bytes = RowBytes(rows);
-        _owner?.TakeKv(2 * bytes);
+        ulong kBytes = KBytes(rows), vBytes = VBytes(rows);
+        _owner?.TakeKv(kBytes + vBytes);
         GpuBuffer? k = null;
         try
         {
             if (_device.TiledBuffers)
             {
                 // Tiled: every row reserved, the first ones mapped; Resize maps more without a copy (KvTiles).
-                ulong size = RowBytes(_window.Rows);
-                k = _device.CreateTiledBuffer(size, bytes, $"kv.{_layer}.k");
-                return (k, _device.CreateTiledBuffer(size, bytes, $"kv.{_layer}.v"));
+                k = _device.CreateTiledBuffer(KBytes(_window.Rows), kBytes, $"kv.{_layer}.k");
+                return (k, _device.CreateTiledBuffer(VBytes(_window.Rows), vBytes, $"kv.{_layer}.v"));
             }
-            k = _device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{_layer}.k");
-            return (k, _device.CreateBuffer(bytes, GpuBufferKind.Device, $"kv.{_layer}.v"));
+            k = _device.CreateBuffer(kBytes, GpuBufferKind.Device, $"kv.{_layer}.k");
+            return (k, _device.CreateBuffer(vBytes, GpuBufferKind.Device, $"kv.{_layer}.v"));
         }
         catch
         {
             k?.Dispose();
-            _owner?.GiveKv(2 * bytes);
+            _owner?.GiveKv(kBytes + vBytes);
             throw;
         }
     }
@@ -422,24 +424,24 @@ internal sealed class GpuKvLayer : IKvLayer
         ulong before = RowBytes(_rows), after = RowBytes(rows);
         if (after > before)
         {
-            _owner?.TakeKv(2 * (after - before));
+            _owner?.TakeKv(after - before);
             try
             {
-                _device.MapTiles(K, after);
-                _device.MapTiles(V, after);
+                _device.MapTiles(K, KBytes(rows));
+                _device.MapTiles(V, VBytes(rows));
             }
             catch
             {
-                _device.MapTiles(K, before);
-                _owner?.GiveKv(2 * (after - before));
+                _device.MapTiles(K, KBytes(_rows));
+                _owner?.GiveKv(after - before);
                 throw;
             }
         }
         else
         {
-            _device.MapTiles(K, after);
-            _device.MapTiles(V, after);
-            _owner?.GiveKv(2 * (before - after));
+            _device.MapTiles(K, KBytes(rows));
+            _device.MapTiles(V, VBytes(rows));
+            _owner?.GiveKv(before - after);
         }
         _rows = rows;
     }
@@ -451,9 +453,9 @@ internal sealed class GpuKvLayer : IKvLayer
     public int Origin => _window.Origin;
     public int MaxBatch => _window.MaxBatch;
     public string Device => "gpu";
-    public long Bytes => (long)(2 * RowBytes(_rows));
+    public long Bytes => (long)RowBytes(_rows);
 
-    public long BytesAt(int positions) => (long)BytesFor(RowsAt(positions), _kvDim);
+    public long BytesAt(int positions) => (long)RowBytes(RowsAt(positions));
 
     /// <summary>The slot of <paramref name="pos0"/> for a batch of <paramref name="n"/> tokens (<see cref="KvWindow.Slot"/>).</summary>
     public int Slot(int pos0, int n) => _window.Slot(pos0, n, _rows);
@@ -467,9 +469,9 @@ internal sealed class GpuKvLayer : IKvLayer
             return;
         }
         GpuBuffer move = _move ?? throw new InvalidOperationException($"kv.{_layer}: no scratch to move rows through");
-        ulong from = RowBytes(next - Origin), bytes = RowBytes(pos0 - next);
-        foreach (GpuBuffer rows in (GpuBuffer[])[K, V])
+        foreach ((GpuBuffer rows, int rowBytes) in ((GpuBuffer, int)[])[(K, _kRowBytes), (V, _vRowBytes)])
         {
+            ulong from = (ulong)(next - Origin) * (ulong)rowBytes, bytes = (ulong)(pos0 - next) * (ulong)rowBytes;
             // Towards slot 0 a piece only overwrites rows that moved before it.
             for (ulong at = 0; at < bytes; at += move.Size)
             {
@@ -505,7 +507,7 @@ internal sealed class GpuKvLayer : IKvLayer
 
     public void Truncate(int length) => _window.Truncate(length);
 
-    public long SaveBytes(int length) => (long)(2 * RowBytes(length - Origin));
+    public long SaveBytes(int length) => (long)RowBytes(length - Origin);
 
     public void Resize(int positions, int length)
     {
@@ -520,20 +522,20 @@ internal sealed class GpuKvLayer : IKvLayer
             return;
         }
         (GpuBuffer k, GpuBuffer v) = Create(rows);
-        ulong kept = RowBytes(Math.Max(0, length - Origin));
+        int kept = Math.Max(0, length - Origin);
         try
         {
             // The copies go out before the layer takes the new buffers: work that is discarded, by this submission or a
             // failed forward later, would take the rows with it.
-            _device.Copy(k, 0, K, 0, kept);
-            _device.Copy(v, 0, V, 0, kept);
+            _device.Copy(k, 0, K, 0, KBytes(kept));
+            _device.Copy(v, 0, V, 0, VBytes(kept));
             _device.Flush("kv resize");
         }
         catch
         {
             k.Dispose();
             v.Dispose();
-            _owner?.GiveKv(2 * RowBytes(rows));
+            _owner?.GiveKv(RowBytes(rows));
             throw;
         }
         // The old buffers go before the next layer grows: old and new storage of every layer at once would overcommit
@@ -542,16 +544,16 @@ internal sealed class GpuKvLayer : IKvLayer
         (K, V, _rows) = (k, v, rows);
     }
 
-    public static ulong BytesFor(int capacity, int kvDim) => 2UL * (ulong)capacity * (ulong)kvDim * 2;
+    public static ulong BytesFor(int capacity, ModelConfig c) => (ulong)capacity * (ulong)c.KvRowBytes;
 
-    public KvRowLayout Layout => new(KvLayerKind.Kv, _kvDim * 2, _kvDim * 2);
+    public KvRowLayout Layout => new(KvLayerKind.Kv, _kRowBytes, _vRowBytes);
 
     public KvLayerState Save(int length)
     {
-        int bytes = checked((int)RowBytes(length - Origin));
+        int rows = length - Origin;
         // Uninitialized: the readback overwrites every byte (a zeroing pass would cost a tenth of the copy).
-        byte[] k = GC.AllocateUninitializedArray<byte>(bytes);
-        byte[] v = GC.AllocateUninitializedArray<byte>(bytes);
+        byte[] k = GC.AllocateUninitializedArray<byte>(checked((int)KBytes(rows)));
+        byte[] v = GC.AllocateUninitializedArray<byte>(checked((int)VBytes(rows)));
         _device.Readback(K, k);
         _device.Readback(V, v);
         return new KvLayerState { Length = length, Start = Origin, MinLength = _window.MinLength, K = k, V = v };
@@ -559,7 +561,7 @@ internal sealed class GpuKvLayer : IKvLayer
 
     public void Load(KvLayerState state)
     {
-        (ReadOnlyMemory<byte> k, ReadOnlyMemory<byte> v) = _window.Load(state, Capacity, _kvDim * 2);
+        (ReadOnlyMemory<byte> k, ReadOnlyMemory<byte> v) = _window.Load(state, Capacity, _kRowBytes, _vRowBytes);
         if (state.Length > Allocated)
         {
             Resize(state.Length, 0);
@@ -570,7 +572,7 @@ internal sealed class GpuKvLayer : IKvLayer
 
     private void Release()
     {
-        _owner?.GiveKv(2 * RowBytes(_rows));
+        _owner?.GiveKv(RowBytes(_rows));
         K.Dispose();
         V.Dispose();
     }
@@ -712,11 +714,11 @@ internal sealed class GpuDenseAttention : IGpuAttentionBody
         ScratchBuffer.PerToken(ScratchNames.Qkvz, c.QDim + 2 * c.KvDim + (c.Attention.SeparateGate ? c.QDim : 0)),
         .. c.Attention.SeparateGate ? [ScratchBuffer.PerToken(ScratchNames.AttGate, c.QDim)] : Array.Empty<ScratchBuffer>(),
         .. c.SlidingLayers is null ? Array.Empty<ScratchBuffer>()
-            : [ScratchBuffer.OfBatch(ScratchNames.KvMove, _ => (ulong)KvWindow.Gap * (ulong)c.KvDim * 2)],
+            : [ScratchBuffer.OfBatch(ScratchNames.KvMove, _ => (ulong)KvWindow.Gap * (ulong)Math.Max(c.KRowBytes, c.VRowBytes))],
     ];
 
     /// <summary>VRAM of one session's KV cache at <paramref name="contextSize"/> positions.</summary>
-    public static ulong SessionBytes(ModelConfig c, int contextSize) => GpuKvLayer.BytesFor(contextSize, c.KvDim);
+    public static ulong SessionBytes(ModelConfig c, int contextSize) => GpuKvLayer.BytesFor(contextSize, c);
 
     public IKvLayer CreateKvLayer(int capacity)
     {
@@ -724,7 +726,7 @@ internal sealed class GpuDenseAttention : IGpuAttentionBody
         var window = new KvWindow(capacity, _b.Config.WindowOf(Layer), _b.WindowReserve);
         // Now, not when the rows first move: that is in the middle of a conversation.
         GpuBuffer? move = window.Rows < capacity ? _b.Scratch[ScratchNames.KvMove] : null;
-        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim, _b, window, move);
+        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KRowBytes, _b.Config.VRowBytes, _b, window, move);
     }
 
     public void Begin(int n, in BlockContext ctx)

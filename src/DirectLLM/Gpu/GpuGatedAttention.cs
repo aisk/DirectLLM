@@ -103,7 +103,7 @@ internal sealed class GpuGatedAttention : IGpuAttentionBody
             return _qsa.CreateKvLayer(capacity);
         }
         _b.RopeTable(capacity);
-        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KvDim, _b);
+        return new GpuKvLayer(_b.Device, Layer, capacity, _b.Config.KRowBytes, _b.Config.VRowBytes, _b);
     }
 
     private GpuKvLayer KvOf(in BlockContext ctx) =>

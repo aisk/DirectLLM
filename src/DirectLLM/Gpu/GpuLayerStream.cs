@@ -50,7 +50,7 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
     private readonly ulong _maxPartBytes;
     private readonly int _kvOutSlots;
     private readonly int _firstLayer;
-    private readonly ulong _kvRowBytes;
+    private readonly ulong _kRowBytes, _vRowBytes;
     private readonly ulong _kvOutStride;
     private readonly List<(CpuKvLayer Kv, int Pos0, int N, ulong Offset)> _pending = new();
     private readonly List<Piece> _pieces = new();
@@ -125,7 +125,7 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
             throw new NotSupportedException("no layer can be streamed (no GPU kernels for its weight types)");
         }
         _firstLayer = plans[0].Layer;
-        _kvRowBytes = (ulong)c.KvDim * 2;
+        (_kRowBytes, _vRowBytes) = ((ulong)c.KRowBytes, (ulong)c.VRowBytes);
         _kvOutStride = KvOutStride(c, backend.MaxBatch);
         _kvOutSlots = KvOutSlots(c, backend.MaxBatch, plans.Length, maxKvOutBytes);
         _maxPartBytes = plans.Max(p => p.MaxPartBytes);
@@ -187,7 +187,7 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
             }
             GpuBuffer kvOut = Track(d.CreateBuffer((ulong)_kvOutSlots * _kvOutStride, GpuBufferKind.Readback,
                 "stream-kv-out"));
-            GpuKvLayer kv = new(d, _firstLayer, Capacity, _b.Config.KvDim);
+            GpuKvLayer kv = new(d, _firstLayer, Capacity, _b.Config.KRowBytes, _b.Config.VRowBytes);
             try
             {
                 kv.Resize(Capacity, 0);
@@ -259,13 +259,13 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
     /// <summary>VRAM this stream allocates: the largest part (<see cref="StreamedLayer.MaxPartBytes"/>), the KV layer and
     /// the streamed layers' norms.</summary>
     public static ulong VramBytes(ulong maxPartBytes, ulong vectorBytes, ModelConfig c, int capacity) =>
-        maxPartBytes + GpuKvLayer.BytesFor(capacity, c.KvDim) + vectorBytes;
+        maxPartBytes + GpuKvLayer.BytesFor(capacity, c) + vectorBytes;
 
     /// <summary>Staging buffers of the ring for a largest part of <paramref name="maxPartBytes"/>: room for about two
     /// parts (the CPU fills the next part while the GPU copies and computes this one).</summary>
     private static int RingChunks(ulong maxPartBytes) => (int)Math.Clamp(2 * maxPartBytes / ChunkBytes + 1, 4, 16);
 
-    private static ulong KvOutStride(ModelConfig c, int maxBatch) => 2 * (ulong)maxBatch * (ulong)c.KvDim * 2;
+    private static ulong KvOutStride(ModelConfig c, int maxBatch) => (ulong)maxBatch * (ulong)c.KvRowBytes;
 
     private static int KvOutSlots(ModelConfig c, int maxBatch, int layers, ulong maxBytes = MaxKvOutBytes) =>
         (int)Math.Clamp(maxBytes / KvOutStride(c, maxBatch), 1, (ulong)Math.Max(1, layers));
@@ -304,15 +304,15 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
         kv.Slot(pos0, n); // throws unless the host cache holds what the batch reads and has room for its rows
         LoadKv(kv, layer, pos0);
         _blocks[layer].Attention.Run(hidden, ctx with { LayerKv = Kv });
-        ulong rows = (ulong)n * _kvRowBytes, from = (ulong)pos0 * _kvRowBytes;
+        ulong kBytes = (ulong)n * _kRowBytes, vBytes = (ulong)n * _vRowBytes;
         if (_pending.Count == _kvOutSlots)
         {
             // The readback buffer is full: write the rows so far into the host caches and reuse it.
             CompleteBatch();
         }
         ulong off = (ulong)_pending.Count * _kvOutStride;
-        _b.Device.Copy(KvOut.Slice(off, rows), Kv.K.Slice(from, rows));
-        _b.Device.Copy(KvOut.Slice(off + rows, rows), Kv.V.Slice(from, rows));
+        _b.Device.Copy(KvOut.Slice(off, kBytes), Kv.K.Slice((ulong)pos0 * _kRowBytes, kBytes));
+        _b.Device.Copy(KvOut.Slice(off + kBytes, vBytes), Kv.V.Slice((ulong)pos0 * _vRowBytes, vBytes));
         _pending.Add((kv, pos0, n, off));
     }
 
@@ -354,11 +354,16 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
             return;
         }
         // The host cache may start at a later position (KvWindow); the VRAM one holds every position.
-        ulong at = (ulong)from * _kvRowBytes, bytes = (ulong)(pos0 - from) * _kvRowBytes;
-        nint host = (nint)(from - kv.Origin) * (nint)_kvRowBytes;
-        Stage((nint)kv.K + host, (long)bytes, (long)bytes, (long)bytes, Kv.K.Slice(at, bytes));
-        Stage((nint)kv.V + host, (long)bytes, (long)bytes, (long)bytes, Kv.V.Slice(at, bytes));
+        StageRows((nint)kv.K, Kv.K, _kRowBytes);
+        StageRows((nint)kv.V, Kv.V, _vRowBytes);
         FlushChunk();
+
+        void StageRows(nint host, GpuBuffer rows, ulong rowBytes)
+        {
+            ulong bytes = (ulong)(pos0 - from) * rowBytes;
+            Stage(host + (nint)(from - kv.Origin) * (nint)rowBytes, (long)bytes, (long)bytes, (long)bytes,
+                rows.Slice((ulong)from * rowBytes, bytes));
+        }
     }
 
     /// <summary>DirectML's cache range starts at a multiple of this many rows.</summary>
@@ -455,9 +460,9 @@ internal sealed unsafe class GpuLayerStream : IForwardParticipant, IReservation,
         byte* src = KvOut.MappedPointer;
         foreach ((CpuKvLayer kv, int pos0, int n, ulong off) in _pending)
         {
-            ulong rows = (ulong)n * _kvRowBytes, at = (ulong)kv.Slot(pos0, n) * _kvRowBytes;
-            Buffer.MemoryCopy(src + off, (byte*)kv.K + at, (long)rows, (long)rows);
-            Buffer.MemoryCopy(src + off + rows, (byte*)kv.V + at, (long)rows, (long)rows);
+            ulong kBytes = (ulong)n * _kRowBytes, vBytes = (ulong)n * _vRowBytes, slot = (ulong)kv.Slot(pos0, n);
+            Buffer.MemoryCopy(src + off, (byte*)kv.K + slot * _kRowBytes, (long)kBytes, (long)kBytes);
+            Buffer.MemoryCopy(src + off + kBytes, (byte*)kv.V + slot * _vRowBytes, (long)vBytes, (long)vBytes);
         }
         _pending.Clear();
     }

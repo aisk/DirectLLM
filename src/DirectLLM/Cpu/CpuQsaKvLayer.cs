@@ -2,7 +2,7 @@ using DirectLLM.Model;
 
 namespace DirectLLM.Cpu;
 
-/// <summary>KV storage of a Qwen4 QSA layer: the fp16 K/V cache plus the indexer's raw keys (one per position) and
+/// <summary>KV storage of a Qwen4 QSA layer: the K/V cache plus the indexer's raw keys (one per position) and
 /// pooled keys (one per complete pool of <see cref="Qwen4Config.CompressRatio"/> positions), both rounded to fp16 like
 /// llama.cpp's f16 indexer cache. Pools are fixed relative to position 0, so a truncation only leaves stale pools past
 /// the new end, which are rebuilt when a later batch completes them again.</summary>
@@ -18,10 +18,10 @@ internal sealed unsafe class CpuQsaKvLayer : IKvLayer
     public long Bytes => Kv.Bytes + _raw.Bytes + _pooled.Bytes;
 
     /// <param name="indexed">Whether the layer has indexer weights: without them nothing writes its indexer keys.</param>
-    public CpuQsaKvLayer(int capacity, int kvDim, Qwen4Config q, bool indexed)
+    public CpuQsaKvLayer(int capacity, int kRowBytes, int vRowBytes, Qwen4Config q, bool indexed)
     {
         _indexed = indexed;
-        Kv = new CpuKvLayer(capacity, kvDim);
+        Kv = new CpuKvLayer(capacity, kRowBytes, vRowBytes);
         int dim = Math.Max(1, q.IndexerDim);
         _dim = dim;
         _ratio = Math.Max(1, q.CompressRatio);
@@ -36,7 +36,7 @@ internal sealed unsafe class CpuQsaKvLayer : IKvLayer
     /// partial one is rebuilt by the batch that completes it).</summary>
     internal static int PoolsOf(int length, int ratio, int pools) => Math.Min(pools, length / ratio + 1);
 
-    public KvRowLayout Layout => new(KvLayerKind.Qsa, Kv.KvDim * 2, Kv.KvDim * 2, _dim, _ratio);
+    public KvRowLayout Layout => Kv.Layout with { Kind = KvLayerKind.Qsa, IndexRowElements = _dim, PoolRatio = _ratio };
 
     public KvLayerState Save(int length)
     {

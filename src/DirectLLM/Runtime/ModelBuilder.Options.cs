@@ -19,6 +19,9 @@ internal static partial class ModelBuilder
         /// <summary>The vision encoder's VRAM on the GPU (<see cref="ModelInventory.VisionVramBytes"/>).</summary>
         public ulong VisionVramBytes { get; init; }
 
+        /// <summary>The formats of the KV cache's rows (<see cref="ModelConfig.Kv"/> of the engine's config).</summary>
+        public KvFormats Kv { get; init; } = KvFormats.F16;
+
         /// <summary>The LoRA adapters the model is built with (null: none); the engine owns them.</summary>
         public Adapters.LoraSet? Lora { get; init; }
 
@@ -27,7 +30,7 @@ internal static partial class ModelBuilder
 
         /// <summary>The inventory of <paramref name="file"/> with what these options add to it.</summary>
         public ModelInventory Inventory(GgufFile file, bool q4Planar = false) =>
-            ModelInventory.FromGguf(file, q4Planar, Debug.DmlGemmOutputs) with
+            ModelInventory.FromGguf(file, q4Planar, Debug.DmlGemmOutputs, Kv) with
             {
                 VisionBytes = VisionBytes,
                 VisionVramBytes = VisionVramBytes,
@@ -275,7 +278,10 @@ internal static partial class ModelBuilder
                     log?.Invoke($"warning: context {request.Value} is longer than the model's trained {trained} tokens; using {trained}");
                 }
             }
-            return Build(options, context, note, log) with { AutoContext = request.IsAuto, AutoTarget = request.Target };
+            return Build(options, context, note, log) with
+            {
+                AutoContext = request.IsAuto, AutoTarget = request.Target, Kv = config.Kv,
+            };
         }
 
         private static Options Build(EngineOptions options, int context, string? note, Action<string>? log) => new()

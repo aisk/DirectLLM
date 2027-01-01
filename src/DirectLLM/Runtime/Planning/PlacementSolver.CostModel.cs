@@ -58,7 +58,8 @@ internal static partial class PlacementSolver
     public const double DenseCpuLayerCalls = 2.5, CpuKvCost = 1.75;
 
     /// <summary>K and V bytes a decoded token reads in layer <paramref name="layer"/> with <paramref name="keys"/>
-    /// positions in the cache, rows of fp16 K and V (<see cref="ModelConfig.KvDim"/> each): which rows the layer reads
+    /// positions in the cache, rows of fp16 K and V (<see cref="ModelConfig.KvDim"/> each, also where
+    /// <see cref="ModelConfig.Kv"/> stores smaller ones, whose decode time is not measured): which rows the layer reads
     /// is the family's (<see cref="IModelArchitecture.DecodeAttentionBytes"/>: all of them, none in a recurrent layer,
     /// or what a sparse layer selects). <paramref name="onGpu"/>: the own decode kernels read each row once per query
     /// head where attn_group.hlsl does not cover the shape (<see cref="GpuKernels.GroupedShape"/>).</summary>

@@ -22,7 +22,7 @@ public unsafe class QsaKvStateTests
             HcCount = 4, HcLowRank = 1, CompressRatios = [Ratio], CompressRatio = Ratio,
             IndexerHeads = 1, IndexerDim = Dim, IndexerTopK = 8,
         };
-        var layer = new CpuQsaKvLayer(Capacity, KvDim, q, indexed);
+        var layer = new CpuQsaKvLayer(Capacity, KvDim * 2, KvDim * 2, q, indexed);
         new Span<ushort>(layer.Kv.K, Capacity * KvDim).Fill(1);
         new Span<ushort>(layer.Kv.V, Capacity * KvDim).Fill(2);
         PoisonIndex(layer, 0, Dim, Ratio);

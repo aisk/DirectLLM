@@ -120,11 +120,11 @@ internal static class PrefixDiskCache
     }
 
     /// <summary>The identity key the disk tier files <paramref name="modelPath"/>'s states under (no adapters, no
-    /// vision encoder).</summary>
+    /// vision encoder, fp16 KV rows).</summary>
     public static string IdentityKey(string modelPath)
     {
         using GgufFile file = GgufFile.Open(modelPath);
-        return SnapshotIdentity.Of(file, [], null, content: true).Key;
+        return SnapshotIdentity.Of(file, [], Model.KvFormats.F16, content: true).Key;
     }
 
     /// <summary>The sequential read rate of the folder's volume in bytes per second (<paramref name="useCache"/>: the

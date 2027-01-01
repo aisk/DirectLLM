@@ -19,7 +19,7 @@ internal sealed class KvLayerState
     /// there.</summary>
     public int MinLength { get; init; }
 
-    /// <summary>K and V rows [(Length - Start) x kvDim], fp16 (null for a recurrent layer).</summary>
+    /// <summary>K and V rows [Length - Start] in the cache's format (<see cref="ModelConfig.Kv"/>; null for a recurrent layer).</summary>
     public byte[]? K { get; init; }
     public byte[]? V { get; init; }
 

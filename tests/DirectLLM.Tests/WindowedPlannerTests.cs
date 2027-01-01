@@ -17,7 +17,7 @@ public class WindowedPlannerTests
     public void ASlidingLayerCountsItsRows()
     {
         ModelInventory inv = Windowed8B();
-        int kv = inv.Config.KvDim;
+        ModelConfig kv = inv.Config;
         int rows = Window + KvWindow.DefaultReserve + KvWindow.Gap;
         Assert.Equal(GpuKvLayer.BytesFor(rows, kv), inv.SessionBytes(0, Context));
         Assert.Equal(GpuKvLayer.BytesFor(Context, kv), inv.SessionBytes(3, Context));

@@ -246,7 +246,7 @@ public class RecurrentStateTests
         IAttentionBlock[] blocks =
         [
             new FakeBlock(0, State),
-            new FakeBlock(1, c => new CpuKvLayer(c, 8)),
+            new FakeBlock(1, c => new CpuKvLayer(c, 16, 16)),
             new FakeBlock(2, State),
         ];
         using var kv = new KvCache(blocks, 64);

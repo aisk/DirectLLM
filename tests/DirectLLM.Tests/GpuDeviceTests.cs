@@ -309,7 +309,7 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
     {
         GpuDevice gpu = fixture.Require();
         const int kvDim = 256, length = 3000;
-        using var layer = new GpuKvLayer(gpu, 0, 70000, kvDim);
+        using var layer = new GpuKvLayer(gpu, 0, 70000, kvDim * 2, kvDim * 2);
         var rng = new Random(3);
         byte[] k = new byte[length * kvDim * 2];
         byte[] v = new byte[length * kvDim * 2];
@@ -354,7 +354,7 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
         gpu.CommittedBuffersForTest = true;
         try
         {
-            using IKvLayer layer = qsa ? new GpuQsaKvLayer(gpu, 0, 20000, c, indexed: true) : new GpuKvLayer(gpu, 0, 20000, c.KvDim);
+            using IKvLayer layer = qsa ? new GpuQsaKvLayer(gpu, 0, 20000, c, indexed: true) : new GpuKvLayer(gpu, 0, 20000, rowBytes, rowBytes);
             var rng = new Random(5);
             byte[] Bytes(int n)
             {

@@ -29,7 +29,7 @@ internal sealed class GpuQsaKvLayer : IKvLayer
         _dim = Math.Max(1, q.IndexerDim);
         _ratio = Math.Max(1, q.CompressRatio);
         _pools = capacity / _ratio + 1;
-        Kv = new GpuKvLayer(device, layer, capacity, c.KvDim, owner);
+        Kv = new GpuKvLayer(device, layer, capacity, c.KRowBytes, c.VRowBytes, owner);
         try
         {
             (Raw, Pooled) = CreateIndex(Kv.Allocated);
@@ -159,7 +159,7 @@ internal sealed class GpuQsaKvLayer : IKvLayer
     /// <summary>VRAM of one layer at <paramref name="capacity"/> positions.</summary>
     public static ulong BytesFor(ModelConfig c, int capacity)
     {
-        ulong kv = GpuKvLayer.BytesFor(capacity, c.KvDim);
+        ulong kv = GpuKvLayer.BytesFor(capacity, c);
         Qwen4Config q = c.Qwen4!;
         return q.IndexerHeads == 0 ? kv
             : kv + (ulong)capacity * (ulong)q.IndexerDim * 2 + PooledBytes(c, capacity);

@@ -170,7 +170,7 @@ public class MuseGlimmerTests(ITestOutputHelper output)
         double[] want = Runtime.Selection.Reference.Attention(q, Halves(k), Halves(v), n, pos0, nHead, nKv, hd, window: window);
 
         using var pool = new CpuThreadPool(threads);
-        using var kv = new CpuKvLayer(capacity, kvDim);
+        using var kv = new CpuKvLayer(capacity, kvDim * 2, kvDim * 2);
         var scores = new float[CpuAttention.ScratchFloats(threads, capacity, nHead, nKv)];
         foreach (bool grouped in new[] { true, false })
         {

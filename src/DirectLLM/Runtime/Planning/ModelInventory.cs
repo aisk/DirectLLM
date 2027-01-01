@@ -77,7 +77,7 @@ internal sealed record ModelInventory
     public ulong SessionBytes(int layer, int contextSize)
     {
         int rows = Model.KvWindow.RowsFor(contextSize, Config.WindowOf(layer), WindowReserve);
-        return Manifest?.Layers[layer].SessionBytes(rows) ?? GpuKvLayer.BytesFor(rows, Config.KvDim);
+        return Manifest?.Layers[layer].SessionBytes(rows) ?? GpuKvLayer.BytesFor(rows, Config);
     }
 
     /// <summary>Positions behind the window that sliding-window layers keep.</summary>
@@ -233,9 +233,11 @@ internal sealed record ModelInventory
 
     public ulong TotalExpertBytes => (ulong)Config.ExpertCount * ExpertBytes.Aggregate(0UL, (s, b) => s + b);
 
-    public static ModelInventory FromGguf(GgufFile f, bool q4Planar = false, bool q4PlanarOutputs = true)
+    /// <param name="kv">The formats of the KV cache's rows; null: fp16.</param>
+    public static ModelInventory FromGguf(GgufFile f, bool q4Planar = false, bool q4PlanarOutputs = true, Model.KvFormats? kv = null)
     {
         (IModelArchitecture arch, ModelConfig c) = ModelArchitectures.Resolve(f);
+        c = c with { Kv = kv ?? Model.KvFormats.F16 };
         ModelManifest m = ModelManifest.Read(f, arch, c);
         if (q4Planar)
         {

@@ -87,17 +87,17 @@ internal sealed class KvWindow
 
     /// <summary>The rows of <paramref name="state"/> this layer takes over, K and V: all of them, or the newest that fit it
     /// (a state saved with a longer reserve, or a whole prefix from disk). Slot 0 is theirs from here on.</summary>
-    public (ReadOnlyMemory<byte> K, ReadOnlyMemory<byte> V) Load(KvLayerState state, int capacity, int rowBytes)
+    public (ReadOnlyMemory<byte> K, ReadOnlyMemory<byte> V) Load(KvLayerState state, int capacity, int kRowBytes, int vRowBytes)
     {
         if (state.K is not { } k || state.V is not { } v || state.Length > capacity || (state.Start > 0 && Window == 0))
         {
             throw new InvalidOperationException("Not the state of a KV layer of this capacity and window");
         }
-        KvLayerState.Check("K", k.Length, (long)(state.Length - state.Start) * rowBytes);
-        KvLayerState.Check("V", v.Length, (long)(state.Length - state.Start) * rowBytes);
+        KvLayerState.Check("K", k.Length, (long)(state.Length - state.Start) * kRowBytes);
+        KvLayerState.Check("V", v.Length, (long)(state.Length - state.Start) * vRowBytes);
         Origin = LoadOrigin(state.Start, state.Length);
-        int skip = (Origin - state.Start) * rowBytes;
-        return (k.AsMemory(skip), v.AsMemory(skip));
+        int skip = Origin - state.Start;
+        return (k.AsMemory(skip * kRowBytes), v.AsMemory(skip * vRowBytes));
     }
 
     /// <summary>The Origin of a layer that takes over rows [<paramref name="start"/>, <paramref name="length"/>) of a saved

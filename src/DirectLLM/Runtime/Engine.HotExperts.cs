@@ -72,7 +72,7 @@ public sealed partial class Engine
         }
         if (_hotPath is null)
         {
-            _hotIdentity = SnapshotIdentity.Of(File, []).ModelHash;
+            _hotIdentity = SnapshotIdentity.Of(File, [], Config.Kv).ModelHash;
             _hotPath = HotExpertFile.PathFor(Options.Cache.HotExperts, _hotIdentity);
             _hotList = HotExpertFile.TryRead(_hotPath, _hotIdentity, Config.LayerCount, Config.ExpertCount,
                 out string? problem) ?? [];

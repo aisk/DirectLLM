@@ -194,6 +194,15 @@ internal sealed record ModelConfig
 
     public int QDim => HeadCount * HeadDim;
     public int KvDim => HeadCountKv * HeadDim;
+
+    /// <summary>The formats of the KV cache's rows. Not read from the file: a setting of the load. Internal, like the
+    /// sizes below, so that <see cref="object.ToString"/> (dllm inspect) prints only what the file says.</summary>
+    internal KvFormats Kv { get; init; } = KvFormats.F16;
+
+    /// <summary>Bytes of a K row and of a V row of the cache, and of both.</summary>
+    internal int KRowBytes => HeadCountKv * Kv.K.HeadBytes(HeadDim);
+    internal int VRowBytes => HeadCountKv * Kv.V.HeadBytes(HeadDim);
+    internal int KvRowBytes => KRowBytes + VRowBytes;
 }
 
 /// <summary>The variant of the dense attention prologue a family uses. <see cref="QkNorm"/>: per-head RMSNorm of Q and

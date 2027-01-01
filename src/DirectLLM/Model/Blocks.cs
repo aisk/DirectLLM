@@ -294,10 +294,10 @@ internal enum KvLayerKind
     /// <summary>Not described (a test's fake layer).</summary>
     Unknown,
 
-    /// <summary>K and V rows (fp16).</summary>
+    /// <summary>K and V rows.</summary>
     Kv,
 
-    /// <summary>K and V rows and the QSA indexer's raw and pooled keys (fp16).</summary>
+    /// <summary>K and V rows, and the QSA indexer's raw and pooled keys (fp16).</summary>
     Qsa,
 
     /// <summary>A recurrent state (fp32), no rows.</summary>

@@ -1,0 +1,44 @@
+namespace DirectLLM.Model;
+
+/// <summary>How a KV cache stores the values of a row.</summary>
+internal enum KvCoding
+{
+    F16,
+
+    /// <summary>int8 with fp16 scales.</summary>
+    Q8,
+}
+
+/// <summary>The format of the K rows or of the V rows of a cache. A row is self-contained: its KV heads one after the
+/// other, each its scales (fp16, zero-padded to 4 bytes), then its values.</summary>
+/// <param name="Id">Names the format in <see cref="Runtime.PrefixCache.SnapshotIdentity.KvFormat"/>: another coding or
+/// row layout needs another id.</param>
+/// <param name="ScaleBlock">Values that share a scale; 0: the whole head. Only <see cref="Scales"/> reads it.</param>
+/// <param name="Rotation">Values the Walsh-Hadamard rotation before the coding spans; 0: none, -1: the whole head.</param>
+internal sealed record KvFormat(string Id, KvCoding Coding, int ScaleBlock, int Rotation)
+{
+    public const string F16Id = "f16";
+
+    public static KvFormat F16 { get; } = new(F16Id, KvCoding.F16, 0, 0);
+
+    /// <summary>int8, a scale per head.</summary>
+    public static KvFormat Q8Head(int rotation) => new("q8h", KvCoding.Q8, 0, rotation);
+
+    /// <summary>Scales of one head of <paramref name="headDim"/> values.</summary>
+    public int Scales(int headDim) => Coding == KvCoding.F16 ? 0 : ScaleBlock == 0 ? 1 : (headDim + ScaleBlock - 1) / ScaleBlock;
+
+    /// <summary>Where a head's values start, after its scales.</summary>
+    public int ValueOffset(int headDim) => (Scales(headDim) * 2 + 3) / 4 * 4;
+
+    /// <summary>Bytes of one head in a row.</summary>
+    public int HeadBytes(int headDim) => ValueOffset(headDim) + (Coding == KvCoding.F16 ? headDim * 2 : headDim);
+}
+
+/// <summary>The formats of a cache's K and V rows: one pair for every attention layer of a model, the MTP head's
+/// included, on every device.</summary>
+internal sealed record KvFormats(KvFormat K, KvFormat V)
+{
+    public static KvFormats F16 { get; } = new(KvFormat.F16, KvFormat.F16);
+
+    public string Id => K.Id == V.Id ? K.Id : $"{K.Id}+{V.Id}";
+}
