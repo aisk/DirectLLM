@@ -47,7 +47,8 @@ internal sealed unsafe class CpuQsaIndexer
         }
     }
 
-    public IKvLayer CreateKvLayer(int capacity) => new CpuQsaKvLayer(capacity, _b.Config.KRowBytes, _b.Config.VRowBytes, _q, _indexer);
+    public IKvLayer CreateKvLayer(int capacity) => new CpuQsaKvLayer(capacity, _b.Config.Kv,
+        _b.Config.HeadCountKv, _b.Config.HeadDim, _q, _indexer);
 
     /// <summary>Whether a batch of <paramref name="n"/> tokens from <paramref name="pos0"/> has a token that can drop
     /// a pool (and the layer has an indexer, and the engine does not force dense attention,
@@ -149,7 +150,7 @@ internal sealed unsafe class CpuQsaIndexer
     private void RunSparse(CpuQsaKvLayer layer, float* q, float* att, float* iq, int n, int pos0, float* rope)
     {
         ModelConfig c = _b.Config;
-        int hd = c.HeadDim, nHead = c.HeadCount, nKv = c.HeadCountKv, qDim = c.QDim, kvDim = c.KvDim;
+        int hd = c.HeadDim, nHead = c.HeadCount, nKv = c.HeadCountKv, qDim = c.QDim;
         int dim = _q.IndexerDim, ih = _q.IndexerHeads, ratio = _q.CompressRatio, top = _q.TopPools;
         int ropeDims = c.RopeDims;
         float eps = c.RmsEps;
@@ -158,6 +159,9 @@ internal sealed unsafe class CpuQsaIndexer
         int group = nHead / nKv;
         CpuThreadPool pool = _b.Pool;
         CpuKvLayer kv = layer.Kv;
+        KvFormat kf = kv.Format.K, vf = kv.Format.V;
+        int kHead = kf.HeadBytes(hd), vHead = vf.HeadBytes(hd);
+        int kBlock = kf.RotationBlock(hd), vBlock = vf.RotationBlock(hd);
         float* pooled = layer.Pooled;
         float* iqNorm = _iqNorm;
         int maxSel = top * ratio + ratio - 1;
@@ -233,20 +237,26 @@ internal sealed unsafe class CpuQsaIndexer
             }
 
             float* qt = q + (long)t * qDim;
+            if (kBlock != 0)
+            {
+                float* rotated = stackalloc float[qDim];
+                KvRows.Rotated(qt, rotated, qDim, kBlock);
+                qt = rotated;
+            }
             // A kv head at a time: each selected K and V row is read (and widened) once for the group's query heads,
             // not once per head. Every head's dot products and accumulation run in the same order as one head at a
             // time would, so the result is the same bit for bit.
             for (int g = 0; g < nKv; g++)
             {
-                ushort* kb = kv.K + g * hd;
-                ushort* vb = kv.V + g * hd;
+                byte* kb = kv.K + g * kHead;
+                byte* vb = kv.V + g * vHead;
                 float* qg = qt + g * group * hd;
                 for (int i = 0; i < count; i++)
                 {
-                    Widen(kb + (long)sel[i] * kvDim, row, hd);
+                    float rowScale = KvRows.Widen(kb + (long)sel[i] * kv.KRowBytes, row, hd, kf) * attScale;
                     for (int j = 0; j < group; j++)
                     {
-                        sc[j * count + i] = DotF32(row, qg + j * hd, hd) * attScale;
+                        sc[j * count + i] = DotF32(row, qg + j * hd, hd) * rowScale;
                     }
                 }
                 for (int j = 0; j < group; j++)
@@ -257,10 +267,10 @@ internal sealed unsafe class CpuQsaIndexer
                 new Span<float>(og, group * hd).Clear();
                 for (int i = 0; i < count; i++)
                 {
-                    Widen(vb + (long)sel[i] * kvDim, row, hd);
+                    float rowScale = KvRows.Widen(vb + (long)sel[i] * kv.VRowBytes, row, hd, vf);
                     for (int j = 0; j < group; j++)
                     {
-                        var s = Vector256.Create(sc[j * count + i]);
+                        var s = Vector256.Create(sc[j * count + i] * rowScale);
                         float* oh = og + j * hd;
                         for (int d = 0; d < hd; d += 8)
                         {
@@ -268,21 +278,12 @@ internal sealed unsafe class CpuQsaIndexer
                         }
                     }
                 }
+                KvRows.Fwht(og, group * hd, vBlock);
             }
         });
     }
 
-    /// <summary>An fp16 row of <paramref name="hd"/> values (a multiple of 8) widened into
-    /// <paramref name="row"/>.</summary>
-    private static void Widen(ushort* src, float* row, int hd)
-    {
-        for (int d = 0; d < hd; d += 8)
-        {
-            Fp16.Load8(src + d).Store(row + d);
-        }
-    }
-
-    /// <summary>q . k over a widened K row, in two accumulators (the fp16 kernel's order).</summary>
+    /// <summary>q . k over a widened K row, in two accumulators (the dense kernel's order).</summary>
     private static float DotF32(float* k, float* q, int hd)
     {
         Vector256<float> acc0 = default, acc1 = default;

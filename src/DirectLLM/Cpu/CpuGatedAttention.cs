@@ -48,7 +48,8 @@ internal sealed unsafe class CpuGatedAttention : ICpuKvFillBody
     }
 
     public IKvLayer CreateKvLayer(int capacity) =>
-        _qsa is not null ? _qsa.CreateKvLayer(capacity) : new CpuKvLayer(capacity, _b.Config.KRowBytes, _b.Config.VRowBytes);
+        _qsa is not null ? _qsa.CreateKvLayer(capacity)
+            : new CpuKvLayer(capacity, _b.Config.Kv, _b.Config.HeadCountKv, _b.Config.HeadDim);
 
     private CpuKvLayer KvOf(in BlockContext ctx) =>
         _qsa is null ? (CpuKvLayer)ctx.Kv[Layer] : ((CpuQsaKvLayer)ctx.Kv[Layer]).Kv;

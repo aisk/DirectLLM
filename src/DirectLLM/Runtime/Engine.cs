@@ -334,6 +334,7 @@ public sealed partial class Engine : IDisposable
         try
         {
             (Architecture, Config) = ModelArchitectures.Resolve(File);
+            Config = WithKv(Config, options);
             step = LoadStep.Tokenizer;
             Tokenizer = BpeTokenizer.FromGguf(File);
             ChatTemplateSource = File.GetStringOrDefault("tokenizer.chat_template");
@@ -1035,6 +1036,7 @@ public sealed partial class Engine : IDisposable
         options ??= new EngineOptions();
         using GgufFile file = GgufFile.Open(path);
         (IModelArchitecture arch, ModelConfig config) = ModelArchitectures.Resolve(file);
+        config = WithKv(config, options);
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.LogSink);
         IChatTemplate template = arch.ChatTemplate(file.GetStringOrDefault("tokenizer.chat_template"));
         string? mmproj = ResolveMmproj(path, options, template, config, options.LogSink ?? (_ => { }));
@@ -1052,10 +1054,13 @@ public sealed partial class Engine : IDisposable
     internal static PlanReport Plan(GgufFile file, HardwareInfo hardware, EngineOptions? options = null)
     {
         options ??= new EngineOptions();
-        ModelConfig config = ModelArchitectures.ReadConfig(file);
+        ModelConfig config = WithKv(ModelArchitectures.ReadConfig(file), options);
         ModelBuilder.Options build = ModelBuilder.Options.From(options, config, options.LogSink);
         return ModelBuilder.PlanOn(file, build, hardware, options.Device != ComputeDevice.Cpu && options.Debug.GpuLayers != 0);
     }
+
+    private static ModelConfig WithKv(ModelConfig config, EngineOptions options) =>
+        config with { Kv = KvFormats.For(options.Debug.Kv, config.HeadDim) };
 
     internal void LogWarning(string message) => _log("warning: " + message);
 

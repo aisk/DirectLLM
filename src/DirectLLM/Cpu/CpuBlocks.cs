@@ -167,7 +167,8 @@ internal sealed unsafe class CpuDenseAttention : ICpuKvFillBody
     }
 
     public IKvLayer CreateKvLayer(int capacity) => 
-        new CpuKvLayer(capacity, _b.Config.KRowBytes, _b.Config.VRowBytes, new KvWindow(capacity, _b.Config.WindowOf(Layer), _b.WindowReserve));
+        new CpuKvLayer(capacity, _b.Config.Kv, _b.Config.HeadCountKv, _b.Config.HeadDim,
+            new KvWindow(capacity, _b.Config.WindowOf(Layer), _b.WindowReserve));
 
     public void Forward(float* input, int n, float* output, bool accumulate, float* residual, in BlockContext ctx)
     {

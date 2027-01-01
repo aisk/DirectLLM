@@ -15,23 +15,29 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
     private readonly KvWindow _window;
 
     public int Capacity { get; }
+    public KvFormats Format { get; }
+    public int HeadDim { get; }
     public int KRowBytes { get; }
     public int VRowBytes { get; }
     public string Device => "cpu";
     public long Bytes => _k.Bytes + _v.Bytes;
 
-    public CpuKvLayer(int capacity, int kRowBytes, int vRowBytes, KvWindow? window = null)
+    public CpuKvLayer(int capacity, KvFormats format, int heads, int headDim, KvWindow? window = null)
     {
+        KvRows.Require(format.K, headDim);
+        KvRows.Require(format.V, headDim);
         Capacity = capacity;
-        KRowBytes = kRowBytes;
-        VRowBytes = vRowBytes;
+        Format = format;
+        HeadDim = headDim;
+        KRowBytes = heads * format.K.HeadBytes(headDim);
+        VRowBytes = heads * format.V.HeadBytes(headDim);
         _window = window ?? new KvWindow(capacity, 0);
         _k = new NativeBuffer((long)Rows * KRowBytes);
         _v = new NativeBuffer((long)Rows * VRowBytes);
     }
 
-    public ushort* K => (ushort*)_k.Pointer;
-    public ushort* V => (ushort*)_v.Pointer;
+    public byte* K => (byte*)_k.Pointer;
+    public byte* V => (byte*)_v.Pointer;
 
     /// <summary>Rows K and V hold.</summary>
     public int Rows => _window.Rows;
@@ -51,8 +57,8 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
         {
             return;
         }
-        Move((byte*)K, KRowBytes);
-        Move((byte*)V, VRowBytes);
+        Move(K, KRowBytes);
+        Move(V, VRowBytes);
         _window.MoveTo(next);
 
         void Move(byte* rows, long rowBytes)
@@ -109,26 +115,28 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
     }
 }
 
-/// <summary>Causal grouped-query attention over an fp16 KV cache.</summary>
+/// <summary>Causal grouped-query attention over a KV cache (<see cref="KvFormats"/>). With rotated rows each query head is
+/// rotated in a copy and each output head is rotated back.</summary>
 internal static unsafe class CpuAttention
 {
     /// <summary>q: [n x nHead x hd] (rotated), out: [n x nHead x hd]. Token t sits in cache slot slot0 + t and attends
     /// to slots [0, slot0 + t], or with a <paramref name="window"/> (0: none) to the last window of them, its own
     /// included. <paramref name="scores"/> is [workers x <see cref="ScratchPerWorker"/>] scratch.
     /// <paramref name="groupedDecode"/>: one-token attention at head_dim 128 takes the grouped path: each K and V row is
-    /// converted from fp16 once per group of heads instead of once per head, with the same arithmetic per head (false:
+    /// widened once per group of heads instead of once per head, with the same arithmetic per head (false:
     /// per head, for comparison).</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Run(CpuThreadPool pool, CpuKvLayer kv, float* q, float* output, int n, int slot0, int window,
         int nHead, int nHeadKv, int hd, float* scores, bool groupedDecode)
     {
         int group = nHead / nHeadKv;
-        int kvDim = nHeadKv * hd;
         int qDim = nHead * hd;
         int rows = kv.Rows;
         float scale = 1.0f / MathF.Sqrt(hd);
-        ushort* kCache = kv.K;
-        ushort* vCache = kv.V;
+        KvFormat kf = kv.Format.K, vf = kv.Format.V;
+        int kHead = kf.HeadBytes(hd), vHead = vf.HeadBytes(hd), kRow = kv.KRowBytes, vRow = kv.VRowBytes;
+        int kBlock = kf.RotationBlock(hd), vBlock = vf.RotationBlock(hd);
+        byte* kCache = kv.K, vCache = kv.V;
         if (n == 1 && hd == 128 && groupedDecode)
         {
             RunDecodeGrouped(pool, kv, q, output, slot0, window, nHead, nHeadKv, scores);
@@ -142,15 +150,34 @@ internal static unsafe class CpuAttention
             int len = slot0 + t + 1;
             int lo = KvWindow.FirstKey(slot0 + t, window);
             float* qh = q + (long)t * qDim + h * hd;
-            float* sc = scores + (long)worker * rows;
-            ushort* kb = kCache + kvh * hd;
-            for (int j = lo; j < len; j++)
+            if (kBlock != 0)
             {
-                sc[j] = DotF16(kb + (long)j * kvDim, qh, hd) * scale;
+                float* rotated = stackalloc float[hd];
+                KvRows.Rotated(qh, rotated, hd, kBlock);
+                qh = rotated;
+            }
+            float* sc = scores + (long)worker * rows;
+            byte* kb = kCache + kvh * kHead + (long)lo * kRow;
+            if (kf.Coding == KvCoding.Q8)
+            {
+                Scores<Q8Head>(kb, kRow, qh, sc + lo, len - lo, hd, scale);
+            }
+            else
+            {
+                Scores<F16Head>(kb, kRow, qh, sc + lo, len - lo, hd, scale);
             }
             CpuOps.Softmax(sc + lo, len - lo);
             float* o = output + (long)t * qDim + h * hd;
-            WeightedSumF16(vCache + kvh * hd + (long)lo * kvDim, kvDim, sc + lo, len - lo, o, hd);
+            byte* vb = vCache + kvh * vHead + (long)lo * vRow;
+            if (vf.Coding == KvCoding.Q8)
+            {
+                WeightedSum<Q8Head>(vb, vRow, sc + lo, len - lo, o, hd);
+            }
+            else
+            {
+                WeightedSum<F16Head>(vb, vRow, sc + lo, len - lo, o, hd);
+            }
+            KvRows.Fwht(o, hd, vBlock);
         });
     }
 
@@ -165,7 +192,7 @@ internal static unsafe class CpuAttention
     private const int GroupTile = 32;
 
     /// <summary>One-token attention with the query heads of a KV head together (head_dim 128): each K and V row is
-    /// converted from fp16 once per group of heads instead of once per head. The arithmetic per head is the same as
+    /// widened once per group of heads instead of once per head. The arithmetic per head is the same as
     /// the per-head path.</summary>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static void RunDecodeGrouped(CpuThreadPool pool, CpuKvLayer kv, float* q, float* output, int slot0, int window,
@@ -173,11 +200,12 @@ internal static unsafe class CpuAttention
     {
         const int hd = 128;
         int group = nHead / nHeadKv;
-        int kvDim = nHeadKv * hd;
         int rows = kv.Rows;
         float scale = 1.0f / MathF.Sqrt(hd);
-        ushort* kCache = kv.K;
-        ushort* vCache = kv.V;
+        KvFormat kf = kv.Format.K, vf = kv.Format.V;
+        int kHead = kf.HeadBytes(hd), vHead = vf.HeadBytes(hd), kRow = kv.KRowBytes, vRow = kv.VRowBytes;
+        int kBlock = kf.RotationBlock(hd), vBlock = vf.RotationBlock(hd);
+        byte* kCache = kv.K, vCache = kv.V;
         // Split each group so there are about as many items as workers.
         int split = 1;
         while (nHeadKv * split < pool.Threads && split < group && group % (split * 2) == 0)
@@ -194,20 +222,31 @@ internal static unsafe class CpuAttention
             int h0 = kvh * group + item % split * m;
             float* sc = scores + worker * perWorker;
             float* tile = sc + (long)rows * group;
-            ushort* kb = kCache + kvh * hd;
-            ushort* vb = vCache + kvh * hd;
+            byte* kb = kCache + kvh * kHead;
+            byte* vb = vCache + kvh * vHead;
+            float* rowScale = stackalloc float[GroupTile];
+            float* qi = q + h0 * hd;
+            if (kBlock != 0)
+            {
+                float* rotated = stackalloc float[m * hd];
+                for (int i = 0; i < m; i++)
+                {
+                    KvRows.Rotated(qi + i * hd, rotated + i * hd, hd, kBlock);
+                }
+                qi = rotated;
+            }
 
-            // Scores, a tile of K rows at a time (the same sums as DotF16).
+            // Scores, a tile of K rows at a time (the same sums as Scores).
             for (int j0 = lo; j0 < len; j0 += GroupTile)
             {
                 int j1 = Math.Min(j0 + GroupTile, len);
                 for (int j = j0; j < j1; j++)
                 {
-                    Fp16.ToFloat(kb + (long)j * kvDim, tile + (j - j0) * hd, hd);
+                    rowScale[j - j0] = KvRows.Widen(kb + (long)j * kRow, tile + (j - j0) * hd, hd, kf);
                 }
                 for (int i = 0; i < m; i++)
                 {
-                    float* qh = q + (h0 + i) * hd;
+                    float* qh = qi + i * hd;
                     float* si = sc + (long)i * rows;
                     for (int j = j0; j < j1; j++)
                     {
@@ -218,7 +257,7 @@ internal static unsafe class CpuAttention
                             acc0 = Fma.MultiplyAdd(Vector256.Load(kr + d), Vector256.Load(qh + d), acc0);
                             acc1 = Fma.MultiplyAdd(Vector256.Load(kr + d + 8), Vector256.Load(qh + d + 8), acc1);
                         }
-                        si[j] = VecDot.HSum(acc0 + acc1) * scale;
+                        si[j] = VecDot.HSum(acc0 + acc1) * (rowScale[j - j0] * scale);
                     }
                 }
             }
@@ -228,13 +267,13 @@ internal static unsafe class CpuAttention
                 new Span<float>(output + (h0 + i) * hd, hd).Clear();
             }
 
-            // Weighted sum of V, a tile at a time; per output element the same sequence of FMAs as WeightedSumF16.
+            // Weighted sum of V, a tile at a time; per output element the same sequence of FMAs as WeightedSum.
             for (int j0 = lo; j0 < len; j0 += GroupTile)
             {
                 int j1 = Math.Min(j0 + GroupTile, len);
                 for (int j = j0; j < j1; j++)
                 {
-                    Fp16.ToFloat(vb + (long)j * kvDim, tile + (j - j0) * hd, hd);
+                    rowScale[j - j0] = KvRows.Widen(vb + (long)j * vRow, tile + (j - j0) * hd, hd, vf);
                 }
                 for (int i = 0; i < m; i++)
                 {
@@ -250,7 +289,7 @@ internal static unsafe class CpuAttention
                         for (int j = j0; j < j1; j++)
                         {
                             float* vr = tile + (j - j0) * hd + half;
-                            var s = Vector256.Create(w[j]);
+                            var s = Vector256.Create(w[j] * rowScale[j - j0]);
                             a0 = Fma.MultiplyAdd(Vector256.Load(vr), s, a0);
                             a1 = Fma.MultiplyAdd(Vector256.Load(vr + 8), s, a1);
                             a2 = Fma.MultiplyAdd(Vector256.Load(vr + 16), s, a2);
@@ -265,28 +304,67 @@ internal static unsafe class CpuAttention
                     }
                 }
             }
+            KvRows.Fwht(output + h0 * hd, m * hd, vBlock);
         });
     }
 
+    /// <summary>A stored head, read 8 values at a time; its values are those times <see cref="Scale"/>.</summary>
+    private interface IHead
+    {
+        static abstract Vector256<float> Load8(byte* head, int d);
+        static abstract float Scale(byte* head);
+    }
+
+    private readonly struct F16Head : IHead
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector256<float> Load8(byte* head, int d) => Fp16.Load8((ushort*)head + d);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float Scale(byte* head) => 1;
+    }
+
+    private readonly struct Q8Head : IHead
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector256<float> Load8(byte* head, int d) => KvRows.LoadQ8(head, d);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float Scale(byte* head) => KvRows.ScaleQ8(head);
+    }
+
+    /// <summary>q . k * scale for <paramref name="len"/> heads, <paramref name="stride"/> bytes apart.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private static void Scores<T>(byte* k, int stride, float* q, float* sc, int len, int hd, float scale)
+        where T : struct, IHead
+    {
+        for (int j = 0; j < len; j++)
+        {
+            byte* kr = k + (long)j * stride;
+            sc[j] = Dot<T>(kr, q, hd) * (T.Scale(kr) * scale);
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float DotF16(ushort* k, float* q, int hd)
+    private static float Dot<T>(byte* k, float* q, int hd) where T : struct, IHead
     {
         Vector256<float> acc0 = default, acc1 = default;
         int d = 0;
         for (; d + 16 <= hd; d += 16)
         {
-            acc0 = Fma.MultiplyAdd(Fp16.Load8(k + d), Vector256.Load(q + d), acc0);
-            acc1 = Fma.MultiplyAdd(Fp16.Load8(k + d + 8), Vector256.Load(q + d + 8), acc1);
+            acc0 = Fma.MultiplyAdd(T.Load8(k, d), Vector256.Load(q + d), acc0);
+            acc1 = Fma.MultiplyAdd(T.Load8(k, d + 8), Vector256.Load(q + d + 8), acc1);
         }
         for (; d + 8 <= hd; d += 8)
         {
-            acc0 = Fma.MultiplyAdd(Fp16.Load8(k + d), Vector256.Load(q + d), acc0);
+            acc0 = Fma.MultiplyAdd(T.Load8(k, d), Vector256.Load(q + d), acc0);
         }
         return VecDot.HSum(acc0 + acc1);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private static void WeightedSumF16(ushort* v, int stride, float* w, int len, float* o, int hd)
+    private static void WeightedSum<T>(byte* v, int stride, float* w, int len, float* o, int hd)
+        where T : struct, IHead
     {
         if (hd == 128)
         {
@@ -294,16 +372,16 @@ internal static unsafe class CpuAttention
             a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = Vector256<float>.Zero;
             for (int j = 0; j < len; j++)
             {
-                ushort* vr = v + (long)j * stride;
-                var s = Vector256.Create(w[j]);
-                a0 = Fma.MultiplyAdd(Fp16.Load8(vr), s, a0);
-                a1 = Fma.MultiplyAdd(Fp16.Load8(vr + 8), s, a1);
-                a2 = Fma.MultiplyAdd(Fp16.Load8(vr + 16), s, a2);
-                a3 = Fma.MultiplyAdd(Fp16.Load8(vr + 24), s, a3);
-                a4 = Fma.MultiplyAdd(Fp16.Load8(vr + 32), s, a4);
-                a5 = Fma.MultiplyAdd(Fp16.Load8(vr + 40), s, a5);
-                a6 = Fma.MultiplyAdd(Fp16.Load8(vr + 48), s, a6);
-                a7 = Fma.MultiplyAdd(Fp16.Load8(vr + 56), s, a7);
+                byte* vr = v + (long)j * stride;
+                var s = Vector256.Create(w[j] * T.Scale(vr));
+                a0 = Fma.MultiplyAdd(T.Load8(vr, 0), s, a0);
+                a1 = Fma.MultiplyAdd(T.Load8(vr, 8), s, a1);
+                a2 = Fma.MultiplyAdd(T.Load8(vr, 16), s, a2);
+                a3 = Fma.MultiplyAdd(T.Load8(vr, 24), s, a3);
+                a4 = Fma.MultiplyAdd(T.Load8(vr, 32), s, a4);
+                a5 = Fma.MultiplyAdd(T.Load8(vr, 40), s, a5);
+                a6 = Fma.MultiplyAdd(T.Load8(vr, 48), s, a6);
+                a7 = Fma.MultiplyAdd(T.Load8(vr, 56), s, a7);
             }
             a0.Store(o); a1.Store(o + 8); a2.Store(o + 16); a3.Store(o + 24);
             a4.Store(o + 32); a5.Store(o + 40); a6.Store(o + 48); a7.Store(o + 56);
@@ -311,16 +389,16 @@ internal static unsafe class CpuAttention
             a0 = a1 = a2 = a3 = a4 = a5 = a6 = a7 = Vector256<float>.Zero;
             for (int j = 0; j < len; j++)
             {
-                ushort* vr = v + (long)j * stride + 64;
-                var s = Vector256.Create(w[j]);
-                a0 = Fma.MultiplyAdd(Fp16.Load8(vr), s, a0);
-                a1 = Fma.MultiplyAdd(Fp16.Load8(vr + 8), s, a1);
-                a2 = Fma.MultiplyAdd(Fp16.Load8(vr + 16), s, a2);
-                a3 = Fma.MultiplyAdd(Fp16.Load8(vr + 24), s, a3);
-                a4 = Fma.MultiplyAdd(Fp16.Load8(vr + 32), s, a4);
-                a5 = Fma.MultiplyAdd(Fp16.Load8(vr + 40), s, a5);
-                a6 = Fma.MultiplyAdd(Fp16.Load8(vr + 48), s, a6);
-                a7 = Fma.MultiplyAdd(Fp16.Load8(vr + 56), s, a7);
+                byte* vr = v + (long)j * stride;
+                var s = Vector256.Create(w[j] * T.Scale(vr));
+                a0 = Fma.MultiplyAdd(T.Load8(vr, 64), s, a0);
+                a1 = Fma.MultiplyAdd(T.Load8(vr, 72), s, a1);
+                a2 = Fma.MultiplyAdd(T.Load8(vr, 80), s, a2);
+                a3 = Fma.MultiplyAdd(T.Load8(vr, 88), s, a3);
+                a4 = Fma.MultiplyAdd(T.Load8(vr, 96), s, a4);
+                a5 = Fma.MultiplyAdd(T.Load8(vr, 104), s, a5);
+                a6 = Fma.MultiplyAdd(T.Load8(vr, 112), s, a6);
+                a7 = Fma.MultiplyAdd(T.Load8(vr, 120), s, a7);
             }
             a0.Store(o + 64); a1.Store(o + 72); a2.Store(o + 80); a3.Store(o + 88);
             a4.Store(o + 96); a5.Store(o + 104); a6.Store(o + 112); a7.Store(o + 120);
@@ -329,11 +407,11 @@ internal static unsafe class CpuAttention
         new Span<float>(o, hd).Clear();
         for (int j = 0; j < len; j++)
         {
-            ushort* vr = v + (long)j * stride;
-            var s = Vector256.Create(w[j]);
+            byte* vr = v + (long)j * stride;
+            var s = Vector256.Create(w[j] * T.Scale(vr));
             for (int d = 0; d < hd; d += 8)
             {
-                Fma.MultiplyAdd(Fp16.Load8(vr + d), s, Vector256.Load(o + d)).Store(o + d);
+                Fma.MultiplyAdd(T.Load8(vr, d), s, Vector256.Load(o + d)).Store(o + d);
             }
         }
     }
@@ -342,12 +420,27 @@ internal static unsafe class CpuAttention
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public static void Store(CpuKvLayer kv, float* k, float* v, int n, int slot0)
     {
-        int kvDim = kv.KRowBytes / sizeof(ushort); // fp16 rows
         if (slot0 < 0 || slot0 + n > kv.Rows)
         {
             throw new InvalidOperationException($"KV cache overflow: slots [{slot0}, {slot0 + n}) exceed {kv.Rows} rows");
         }
-        Fp16.FromFloat(k, kv.K + (long)slot0 * kvDim, n * kvDim);
-        Fp16.FromFloat(v, kv.V + (long)slot0 * kvDim, n * kvDim);
+        int hd = kv.HeadDim;
+        Pack(k, kv.K + (long)slot0 * kv.KRowBytes, kv.KRowBytes, kv.Format.K);
+        Pack(v, kv.V + (long)slot0 * kv.VRowBytes, kv.VRowBytes, kv.Format.V);
+
+        void Pack(float* x, byte* rows, int rowBytes, KvFormat format)
+        {
+            int headBytes = format.HeadBytes(hd);
+            int heads = n * (rowBytes / headBytes);
+            if (format.Coding == KvCoding.F16)
+            {
+                Fp16.FromFloat(x, (ushort*)rows, heads * hd);
+                return;
+            }
+            for (int i = 0; i < heads; i++)
+            {
+                KvRows.Pack(x + (long)i * hd, rows + (long)i * headBytes, hd, format);
+            }
+        }
     }
 }

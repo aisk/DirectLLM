@@ -59,7 +59,7 @@ public unsafe class KvRowsTests
         float[] x = Head(hd, 1), y = [.. x];
         fixed (float* p = y)
         {
-            KvRows.Fwht(p, hd, block);
+            KvRows.FwhtScalar(p, hd, block);
             for (int i = 0; i < hd; i++)
             {
                 int start = i / block * block;
@@ -70,7 +70,7 @@ public unsafe class KvRowsTests
                 }
                 Assert.Equal(sum / Math.Sqrt(block), y[i], 1e-5);
             }
-            KvRows.Fwht(p, hd, block);
+            KvRows.FwhtScalar(p, hd, block);
         }
         Assert.All(Enumerable.Range(0, hd), i => Assert.Equal(x[i], y[i], 1e-5));
     }
@@ -89,7 +89,7 @@ public unsafe class KvRowsTests
         fixed (float* px = x, pr = rotated, pw = widened, pb = back)
         fixed (byte* ph = head)
         {
-            KvRows.Fwht(pr, hd, f.RotationBlock(hd));
+            KvRows.FwhtScalar(pr, hd, f.RotationBlock(hd));
             KvRows.PackScalar(px, ph, hd, f);
             KvRows.WidenScalar(ph, pw, hd, f);
             KvRows.UnpackScalar(ph, pb, hd, f);
@@ -102,6 +102,72 @@ public unsafe class KvRowsTests
         Assert.All(Enumerable.Range(0, hd), i => Assert.InRange(widened[i] - rotated[i], -half, half));
         double error = Math.Sqrt(Enumerable.Range(0, hd).Sum(i => Math.Pow(back[i] - (float)(Half)x[i], 2)) / hd);
         Assert.InRange(error, 0, half);
+    }
+
+    /// <summary>The vector transform, pack and widening give the scalar ones' bits, in a head of ordinary, tiny and
+    /// huge values.</summary>
+    [Theory]
+    [InlineData(64)]
+    [InlineData(128)]
+    [InlineData(192)]
+    [InlineData(256)]
+    public void VectorsGiveTheScalarBits(int hd)
+    {
+        foreach (float magnitude in new[] { 0f, 1e-7f, 1e-5f, 1f, 300f, 60000f })
+        {
+            foreach (KvFormat f in new[] { Q8.K, Q8.V })
+            {
+                float[] x = [.. Head(hd, hd).Select(v => v * magnitude)], a = [.. x], b = [.. x];
+                float[] wa = new float[hd], wb = new float[hd];
+                byte[] pa = new byte[f.HeadBytes(hd)], pb = new byte[f.HeadBytes(hd)];
+                fixed (float* px = x, qa = a, qb = b, ra = wa, rb = wb)
+                fixed (byte* ha = pa, hb = pb)
+                {
+                    KvRows.FwhtScalar(qa, hd, f.RotationBlock(hd));
+                    KvRows.Fwht(qb, hd, f.RotationBlock(hd));
+                    KvRows.PackScalar(px, ha, hd, f);
+                    KvRows.Pack(px, hb, hd, f);
+                    KvRows.WidenScalar(ha, ra, hd, f);
+                    float scale = KvRows.Widen(hb, rb, hd, f);
+                    for (int i = 0; i < hd; i++)
+                    {
+                        rb[i] *= scale;
+                    }
+                }
+                Assert.Equal(a.Select(BitConverter.SingleToInt32Bits), b.Select(BitConverter.SingleToInt32Bits));
+                Assert.Equal(pa, pb);
+                Assert.Equal(wa, wb);
+            }
+        }
+    }
+
+    /// <summary>Every fp16 value, the points halfway to the next one and their neighbours.</summary>
+    [Fact]
+    public void RoundsToFp16AsACastDoes()
+    {
+        float* x = stackalloc float[8];
+        for (int h = 0; h < 0x7c00; h++)
+        {
+            float v = Fp16.ToFloat((ushort)h), next = h == 0x7bff ? 65536f : Fp16.ToFloat((ushort)(h + 1));
+            float half = v + (next - v) / 2;
+            x[0] = v;
+            x[1] = half;
+            x[2] = MathF.BitDecrement(half);
+            x[3] = MathF.BitIncrement(half);
+            for (int i = 0; i < 4; i++)
+            {
+                x[4 + i] = -x[i];
+            }
+            var got = KvRows.RoundToFp16(System.Runtime.Intrinsics.Vector256.Load(x));
+            for (int i = 0; i < 8; i++)
+            {
+                float want = (float)(Half)x[i];
+                if (BitConverter.SingleToInt32Bits(want) != BitConverter.SingleToInt32Bits(got[i]))
+                {
+                    Assert.Fail($"{x[i]:R}: {got[i]:R}, not {want:R}");
+                }
+            }
+        }
     }
 
     [Fact]

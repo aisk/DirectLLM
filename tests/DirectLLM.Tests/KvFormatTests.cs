@@ -130,8 +130,8 @@ public unsafe class KvFormatTests
             KvWindow.ForTest.Value = null;
         }
 
-        CpuKvLayer Layer() => new(capacity, c.KRowBytes, c.VRowBytes, new KvWindow(capacity, window));
-        static Span<byte> Row(ushort* rows, int rowBytes, int slot) => new((byte*)rows + (long)slot * rowBytes, rowBytes);
+        CpuKvLayer Layer() => new(capacity, c.Kv, c.HeadCountKv, c.HeadDim, new KvWindow(capacity, window));
+        static Span<byte> Row(byte* rows, int rowBytes, int slot) => new(rows + (long)slot * rowBytes, rowBytes);
     }
 
     /// <summary>A state saved in another format does not load.</summary>
@@ -139,8 +139,8 @@ public unsafe class KvFormatTests
     public void AStateOfAnotherFormatIsRejected()
     {
         ModelConfig c = Dense8B().Config, q = c with { Kv = Mixed };
-        using var f16 = new CpuKvLayer(16, c.KRowBytes, c.VRowBytes);
-        using var mixed = new CpuKvLayer(16, q.KRowBytes, q.VRowBytes);
+        using var f16 = new CpuKvLayer(16, c.Kv, c.HeadCountKv, c.HeadDim);
+        using var mixed = new CpuKvLayer(16, q.Kv, q.HeadCountKv, q.HeadDim);
         KvLayerState state = f16.Save(8);
         f16.Load(state);
         Assert.ThrowsAny<Exception>(() => mixed.Load(state));

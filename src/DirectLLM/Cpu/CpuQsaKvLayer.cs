@@ -18,10 +18,10 @@ internal sealed unsafe class CpuQsaKvLayer : IKvLayer
     public long Bytes => Kv.Bytes + _raw.Bytes + _pooled.Bytes;
 
     /// <param name="indexed">Whether the layer has indexer weights: without them nothing writes its indexer keys.</param>
-    public CpuQsaKvLayer(int capacity, int kRowBytes, int vRowBytes, Qwen4Config q, bool indexed)
+    public CpuQsaKvLayer(int capacity, KvFormats format, int heads, int headDim, Qwen4Config q, bool indexed)
     {
         _indexed = indexed;
-        Kv = new CpuKvLayer(capacity, kRowBytes, vRowBytes);
+        Kv = new CpuKvLayer(capacity, format, heads, headDim);
         int dim = Math.Max(1, q.IndexerDim);
         _dim = dim;
         _ratio = Math.Max(1, q.CompressRatio);

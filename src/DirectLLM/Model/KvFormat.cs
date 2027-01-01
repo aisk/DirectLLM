@@ -21,7 +21,8 @@ internal sealed record KvFormat(string Id, KvCoding Coding, int ScaleBlock, int 
 
     public static KvFormat F16 { get; } = new(F16Id, KvCoding.F16, 0, 0);
 
-    /// <summary>int8, a scale per head.</summary>
+    /// <summary>int8, a scale per head. The id does not name the rotation, which follows from K or V and the head size
+    /// (<see cref="RotationBlock"/>): another rule needs another id, or stored rows would be read wrong.</summary>
     public static KvFormat Q8Head(int rotation) => new("q8h", KvCoding.Q8, 0, rotation);
 
     /// <summary>Values the rotation of a head of <paramref name="headDim"/> spans, a power of two; 0: none, as for every
@@ -47,6 +48,11 @@ internal sealed record KvFormats(KvFormat K, KvFormat V)
 
     /// <summary>int8 with a scale per head: K rotated over the head, V over blocks of 64.</summary>
     public static KvFormats Q8Head { get; } = new(KvFormat.Q8Head(-1), KvFormat.Q8Head(64));
+
+    /// <summary>The formats of a model with heads of <paramref name="headDim"/> values that was asked for
+    /// <paramref name="wanted"/>: fp16 when it quantizes heads whose size is not a multiple of 64.</summary>
+    public static KvFormats For(KvFormats wanted, int headDim) =>
+        headDim % 64 == 0 || (wanted.K.Coding == KvCoding.F16 && wanted.V.Coding == KvCoding.F16) ? wanted : F16;
 
     public string Id => K.Id == V.Id ? K.Id : $"{K.Id}+{V.Id}";
 }

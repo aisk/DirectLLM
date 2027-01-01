@@ -307,10 +307,10 @@ public abstract class KvRowRangeChecks
 public class KvRowRangeTests : KvRowRangeChecks
 {
     private protected override IKvLayer Plain(ModelConfig c, int capacity, KvWindow window) =>
-        new CpuKvLayer(capacity, c.KRowBytes, c.VRowBytes, window);
+        new CpuKvLayer(capacity, c.Kv, c.HeadCountKv, c.HeadDim, window);
 
     private protected override IKvLayer Qsa(ModelConfig c, int capacity, bool indexed) =>
-        new CpuQsaKvLayer(capacity, c.KRowBytes, c.VRowBytes, c.Qwen4!, indexed);
+        new CpuQsaKvLayer(capacity, c.Kv, c.HeadCountKv, c.HeadDim, c.Qwen4!, indexed);
 
     protected override EngineOptions Device => new() { Device = ComputeDevice.Cpu };
 

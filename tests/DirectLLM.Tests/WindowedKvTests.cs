@@ -288,10 +288,23 @@ public abstract class WindowedKvChecks(ITestOutputHelper output)
 }
 
 /// <summary><see cref="WindowedKvChecks"/> on the CPU.</summary>
-public class WindowedKvCpuTests(ITestOutputHelper output) : WindowedKvChecks(output)
+public class WindowedKvCpuTests(ITestOutputHelper output) : WindowedKvCpuChecks(output, KvFormats.F16);
+
+/// <summary><see cref="WindowedKvChecks"/> on the CPU with q8 rows.</summary>
+public class WindowedKvQ8CpuTests(ITestOutputHelper output) : WindowedKvCpuChecks(output, KvFormats.Q8Head);
+
+public abstract class WindowedKvCpuChecks : WindowedKvChecks
 {
-    protected override Engine Load(string model, string where, int batch) =>
-        Engine.Load(SyntheticModels.All[model](), Options(batch) with { Device = ComputeDevice.Cpu });
+    private readonly KvFormats _kv;
+
+    private protected WindowedKvCpuChecks(ITestOutputHelper output, KvFormats kv)
+        : base(output) => _kv = kv;
+
+    protected override Engine Load(string model, string where, int batch)
+    {
+        EngineOptions o = Options(batch);
+        return Engine.Load(SyntheticModels.All[model](), o with { Device = ComputeDevice.Cpu, Debug = o.Debug with { Kv = _kv } });
+    }
 
     [Theory]
     [InlineData("muse-glimmer", 28)]

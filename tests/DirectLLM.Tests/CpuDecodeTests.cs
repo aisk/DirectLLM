@@ -147,7 +147,7 @@ public unsafe class CpuDecodeTests
         const int hd = 128, capacity = 96;
         var rng = new Random(threads);
         using var pool = new CpuThreadPool(threads);
-        using var kv = new CpuKvLayer(capacity, nKv * hd * 2, nKv * hd * 2);
+        using var kv = new CpuKvLayer(capacity, KvFormats.F16, nKv, hd);
         float[] k = QuantRandom.Floats(capacity * nKv * hd, rng), v = QuantRandom.Floats(capacity * nKv * hd, rng);
         float[] q = QuantRandom.Floats(nHead * hd, rng);
         float[] output = new float[nHead * hd];
@@ -175,7 +175,7 @@ public unsafe class CpuDecodeTests
         const int hd = 128, capacity = 512;
         var rng = new Random(pos0);
         using var pool = new CpuThreadPool(threads);
-        using var kv = new CpuKvLayer(capacity, nKv * hd * 2, nKv * hd * 2);
+        using var kv = new CpuKvLayer(capacity, KvFormats.F16, nKv, hd);
         float[] k = QuantRandom.Floats((pos0 + 1) * nKv * hd, rng), v = QuantRandom.Floats((pos0 + 1) * nKv * hd, rng);
         float[] q = QuantRandom.Floats(nHead * hd, rng, 3f);
         float[] grouped = new float[nHead * hd], perHead = new float[nHead * hd];

@@ -22,9 +22,9 @@ public unsafe class QsaKvStateTests
             HcCount = 4, HcLowRank = 1, CompressRatios = [Ratio], CompressRatio = Ratio,
             IndexerHeads = 1, IndexerDim = Dim, IndexerTopK = 8,
         };
-        var layer = new CpuQsaKvLayer(Capacity, KvDim * 2, KvDim * 2, q, indexed);
-        new Span<ushort>(layer.Kv.K, Capacity * KvDim).Fill(1);
-        new Span<ushort>(layer.Kv.V, Capacity * KvDim).Fill(2);
+        var layer = new CpuQsaKvLayer(Capacity, KvFormats.F16, 1, KvDim, q, indexed);
+        new Span<ushort>((ushort*)layer.Kv.K, Capacity * KvDim).Fill(1);
+        new Span<ushort>((ushort*)layer.Kv.V, Capacity * KvDim).Fill(2);
         PoisonIndex(layer, 0, Dim, Ratio);
         return layer;
     }
@@ -119,16 +119,18 @@ public unsafe class QsaKvStateTests
     /// <summary>No token reads an indexer row before a batch wrote it: past the dense range, with a pool half full, a
     /// session over poisoned buffers and one restored from its state decode through the next pools with the logits of
     /// an untouched session, bit for bit.</summary>
-    [SkippableFact]
+    [SkippableTheory]
     [Trait("Category", "Model")]
-    public void DecodingNeverReadsAnUnwrittenRow()
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DecodingNeverReadsAnUnwrittenRow(bool q8)
     {
         using Engine engine = Engine.Load(TestModels.Require(TestModels.Qwen4Tiny), new EngineOptions
         {
             Context = 4096,
             Device = ComputeDevice.Cpu,
             Log = _ => { },
-            Debug = new DebugOptions { PrefillBatch = 512 },
+            Debug = new DebugOptions { PrefillBatch = 512, Kv = q8 ? KvFormats.Q8Head : KvFormats.F16 },
         });
         Qwen4Config q = engine.Config.Qwen4!;
         int length = q.SparseFrom + 50;
