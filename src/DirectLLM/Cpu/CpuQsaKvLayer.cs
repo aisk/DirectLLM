@@ -9,7 +9,7 @@ namespace DirectLLM.Cpu;
 internal sealed unsafe class CpuQsaKvLayer : IKvLayer
 {
     private readonly NativeBuffer _raw, _pooled;
-    private readonly int _dim, _pools;
+    private readonly int _dim;
     private readonly bool _indexed;
 
     public CpuKvLayer Kv { get; }
@@ -25,53 +25,69 @@ internal sealed unsafe class CpuQsaKvLayer : IKvLayer
         int dim = Math.Max(1, q.IndexerDim);
         _dim = dim;
         _ratio = Math.Max(1, q.CompressRatio);
-        _pools = capacity / _ratio + 1;
         _raw = new NativeBuffer((long)capacity * dim * sizeof(float));
-        _pooled = new NativeBuffer((long)_pools * dim * sizeof(float));
+        _pooled = new NativeBuffer((long)(capacity / _ratio + 1) * dim * sizeof(float));
     }
 
     private readonly int _ratio;
 
-    /// <summary>Pooled rows a state of <paramref name="length"/> positions keeps: every pool that has started (a
-    /// partial one is rebuilt by the batch that completes it).</summary>
-    internal static int PoolsOf(int length, int ratio, int pools) => Math.Min(pools, length / ratio + 1);
-
     public KvRowLayout Layout => Kv.Layout with { Kind = KvLayerKind.Qsa, IndexRowElements = _dim, PoolRatio = _ratio };
 
-    public KvLayerState Save(int length)
-    {
-        KvLayerState kv = Kv.Save(length);
-        // The buffers start uninitialized: only rows that batches have written are read, the others are saved as zeros.
-        int stored = _indexed ? length : 0;
-        return new KvLayerState
-        {
-            Length = length,
-            K = kv.K,
-            V = kv.V,
-            IndexRaw = ToHalf(Raw, stored, length),
-            IndexPooled = ToHalf(Pooled, stored / _ratio, PoolsOf(length, _ratio, _pools)),
-        };
-    }
+    public KvLayerState Save(int length) => SaveRows(0, length);
 
     public void Load(KvLayerState state)
     {
-        Kv.Load(state);
-        if (state.IndexRaw is not { } raw || state.IndexPooled is not { } pooled)
+        KvLayerState.Check("first position", state.Start, 0);
+        LoadRows(state);
+    }
+
+    public KvLayerState SaveRows(int first, int end, KvLayerState? reuse = null)
+    {
+        KvLayerState kv = Kv.SaveRows(first, end, reuse);
+        return new KvLayerState
+        {
+            Length = end,
+            Start = first,
+            K = kv.K,
+            V = kv.V,
+            IndexRaw = ToHalf(Raw, first, end, reuse?.IndexRaw),
+            IndexPooled = ToHalf(Pooled, first / _ratio, end / _ratio, reuse?.IndexPooled),
+        };
+    }
+
+    public void LoadRows(KvLayerState rows)
+    {
+        (ushort[] raw, ushort[] pooled) = IndexOf(rows, _dim, _ratio);
+        Kv.LoadRows(rows);
+        FromHalf(raw, Raw + (long)rows.Start * _dim);
+        FromHalf(pooled, Pooled + (long)(rows.Start / _ratio) * _dim);
+    }
+
+    /// <summary>The indexer keys of <paramref name="rows"/>, checked to be those of its range: pool p ends in
+    /// [Start, Length) when Start / ratio &lt;= p &lt; Length / ratio.</summary>
+    internal static (ushort[] Raw, ushort[] Pooled) IndexOf(KvLayerState rows, int dim, int ratio)
+    {
+        if (rows.IndexRaw is not { } raw || rows.IndexPooled is not { } pooled)
         {
             throw new InvalidOperationException("Not the state of a QSA layer");
         }
-        KvLayerState.Check("indexer keys", raw.Length, (long)state.Length * _dim);
-        KvLayerState.Check("pooled indexer keys", pooled.Length, (long)PoolsOf(state.Length, _ratio, _pools) * _dim);
-        FromHalf(raw, Raw);
-        FromHalf(pooled, Pooled);
+        KvLayerState.Check("indexer keys", raw.Length, (long)(rows.Length - rows.Start) * dim);
+        KvLayerState.Check("pooled indexer keys", pooled.Length, (long)(rows.Length / ratio - rows.Start / ratio) * dim);
+        return (raw, pooled);
     }
 
-    /// <summary>The first <paramref name="written"/> rows of <paramref name="source"/>, then zeros up to
-    /// <paramref name="rows"/>.</summary>
-    private ushort[] ToHalf(float* source, int written, int rows)
+    /// <summary>Rows [<paramref name="first"/>, <paramref name="end"/>) of <paramref name="source"/>; zeros without an
+    /// indexer, as nothing has written the (uninitialized) buffers then.</summary>
+    private ushort[] ToHalf(float* source, int first, int end, ushort[]? reuse)
     {
-        var result = new ushort[(long)rows * _dim];
-        for (long i = 0; i < (long)written * _dim; i++)
+        ushort[] result = KvLayerState.Room(reuse, (long)(end - first) * _dim);
+        if (!_indexed)
+        {
+            Array.Clear(result);
+            return result;
+        }
+        source += (long)first * _dim;
+        for (int i = 0; i < result.Length; i++)
         {
             result[i] = BitConverter.HalfToUInt16Bits((Half)source[i]);
         }

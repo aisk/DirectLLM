@@ -23,9 +23,9 @@ internal sealed class KvLayerState
     public byte[]? K { get; init; }
     public byte[]? V { get; init; }
 
-    /// <summary>QSA indexer keys, fp16: raw [Length x dim] and pooled [pools x dim] (null elsewhere). The last pool
-    /// has started but is not complete: its row is zero, and the batch that completes it writes it. All zero in a
-    /// layer without indexer weights.</summary>
+    /// <summary>QSA indexer keys, fp16 (null elsewhere): raw [Length - Start x dim], and the pooled keys [pools x dim] of the
+    /// pools whose last position is in [Start, Length). A pool that has only started is not saved: the batch that completes
+    /// it computes it from the raw keys. All zero in a layer without indexer weights.</summary>
     public ushort[]? IndexRaw { get; init; }
     public ushort[]? IndexPooled { get; init; }
 
@@ -46,12 +46,29 @@ internal sealed class KvLayerState
         4L * ((State?.LongLength ?? 0) + Checkpoints.Sum(c => (long)c.State.Length) +
               SpeculationSlots.Sum(c => (long)c.State.Length));
 
+    /// <summary>K and V, checked to be the rows of [<see cref="Start"/>, <see cref="Length"/>).</summary>
+    internal (byte[] K, byte[] V) Rows(int kRowBytes, int vRowBytes)
+    {
+        if (K is not { } k || V is not { } v)
+        {
+            throw new InvalidOperationException("Not the state of a KV layer");
+        }
+        Check("K", k.Length, (long)(Length - Start) * kRowBytes);
+        Check("V", v.Length, (long)(Length - Start) * vRowBytes);
+        return (k, v);
+    }
+
+    /// <summary><paramref name="reuse"/> when it has <paramref name="length"/> elements, else a new array; the caller
+    /// overwrites every element.</summary>
+    internal static T[] Room<T>(T[]? reuse, long length) =>
+        reuse?.LongLength == length ? reuse : GC.AllocateUninitializedArray<T>(checked((int)length));
+
     /// <summary>Throws unless <paramref name="actual"/> elements arrived where <paramref name="expected"/> fit.</summary>
     internal static void Check(string what, long actual, long expected)
     {
         if (actual != expected)
         {
-            throw new InvalidOperationException($"{what}: the saved state has {actual} elements, the layer {expected}");
+            throw new InvalidOperationException($"{what}: the saved state has {actual}, the layer {expected}");
         }
     }
 }

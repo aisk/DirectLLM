@@ -68,18 +68,28 @@ internal sealed unsafe class CpuKvLayer : IKvLayer
 
     public long SaveBytes(int length) => (length - Origin) * ((long)KRowBytes + VRowBytes);
 
-    public KvLayerState Save(int length)
+    public KvLayerState Save(int length) => SaveRows(Origin, length);
+
+    public KvLayerState SaveRows(int first, int end, KvLayerState? reuse = null)
     {
-        int rows = length - Origin;
-        return new KvLayerState
-        {
-            Length = length,
-            Start = Origin,
-            MinLength = _window.MinLength,
-            K = new ReadOnlySpan<byte>(_k.Pointer, checked(rows * KRowBytes)).ToArray(),
-            V = new ReadOnlySpan<byte>(_v.Pointer, checked(rows * VRowBytes)).ToArray(),
-        };
+        int slot = _window.SlotOfRange(first, end, Rows);
+        byte[] k = KvLayerState.Room(reuse?.K, (long)(end - first) * KRowBytes);
+        byte[] v = KvLayerState.Room(reuse?.V, (long)(end - first) * VRowBytes);
+        StoredRows(_k, slot, KRowBytes, k.Length).CopyTo(k);
+        StoredRows(_v, slot, VRowBytes, v.Length).CopyTo(v);
+        return new KvLayerState { Length = end, Start = first, MinLength = _window.MinLength, K = k, V = v };
     }
+
+    public void LoadRows(KvLayerState rows)
+    {
+        (byte[] k, byte[] v) = rows.Rows(KRowBytes, VRowBytes);
+        int slot = _window.SlotOfRange(rows.Start, rows.Length, Rows);
+        k.CopyTo(StoredRows(_k, slot, KRowBytes, k.Length));
+        v.CopyTo(StoredRows(_v, slot, VRowBytes, v.Length));
+    }
+
+    private static Span<byte> StoredRows(NativeBuffer rows, int slot, int rowBytes, int bytes) =>
+        new((byte*)rows.Pointer + (long)slot * rowBytes, bytes);
 
     public void Load(KvLayerState state)
     {

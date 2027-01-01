@@ -11,7 +11,7 @@ internal sealed class GpuQsaKvLayer : IKvLayer
 {
     private readonly GpuDevice _device;
     private readonly ModelConfig _c;
-    private readonly int _dim, _ratio, _pools, _layer;
+    private readonly int _dim, _ratio, _layer;
     private readonly GpuBackend? _owner;
     private readonly bool _indexed;
 
@@ -28,7 +28,6 @@ internal sealed class GpuQsaKvLayer : IKvLayer
         Qwen4Config q = c.Qwen4!;
         _dim = Math.Max(1, q.IndexerDim);
         _ratio = Math.Max(1, q.CompressRatio);
-        _pools = capacity / _ratio + 1;
         Kv = new GpuKvLayer(device, layer, capacity, c.KRowBytes, c.VRowBytes, owner);
         try
         {
@@ -100,8 +99,7 @@ internal sealed class GpuQsaKvLayer : IKvLayer
         {
             // Submitted before the layer takes any new buffer, K/V's last: a failure leaves it all as it was.
             _device.Copy(raw, 0, Raw, 0, RawBytes(length));
-            ulong pools = (ulong)CpuQsaKvLayer.PoolsOf(length, _ratio, _pools) * (ulong)_dim * 2;
-            _device.Copy(pooled, 0, Pooled, 0, Math.Min(pools, Math.Min(pooled.Size, Pooled.Size)));
+            _device.Copy(pooled, 0, Pooled, 0, RawBytes(length / _ratio));
             _device.Flush("kv index resize");
             Kv.Resize(positions, length);
         }
@@ -167,48 +165,54 @@ internal sealed class GpuQsaKvLayer : IKvLayer
 
     public KvRowLayout Layout => Kv.Layout with { Kind = KvLayerKind.Qsa, IndexRowElements = _dim, PoolRatio = _ratio };
 
-    public KvLayerState Save(int length)
+    public KvLayerState Save(int length) => SaveRows(0, length);
+
+    public KvLayerState SaveRows(int first, int end, KvLayerState? reuse = null)
     {
-        KvLayerState kv = Kv.Save(length);
-        int stored = _indexed ? length : 0;
+        KvLayerState kv = Kv.SaveRows(first, end, reuse);
         return new KvLayerState
         {
-            Length = length,
+            Length = end,
+            Start = first,
             K = kv.K,
             V = kv.V,
-            IndexRaw = ReadRows(Raw, stored, length),
-            IndexPooled = ReadRows(Pooled, stored / _ratio, CpuQsaKvLayer.PoolsOf(length, _ratio, _pools)),
+            IndexRaw = ReadRows(Raw, first, end, reuse?.IndexRaw),
+            IndexPooled = ReadRows(Pooled, first / _ratio, end / _ratio, reuse?.IndexPooled),
         };
     }
 
-    /// <summary>The first <paramref name="written"/> rows of <paramref name="source"/>, then zeros up to
-    /// <paramref name="rows"/>: the others hold nothing a batch wrote for these positions.</summary>
-    private ushort[] ReadRows(GpuBuffer source, int written, int rows)
+    /// <summary>Rows [<paramref name="first"/>, <paramref name="end"/>) of <paramref name="source"/>; zeros without an
+    /// indexer, as nothing writes the buffers then.</summary>
+    private ushort[] ReadRows(GpuBuffer source, int first, int end, ushort[]? reuse)
     {
-        var result = new ushort[checked(rows * _dim)];
-        if (written > 0)
+        ushort[] result = KvLayerState.Room(reuse, (long)(end - first) * _dim);
+        if (_indexed)
         {
-            _device.Readback(source, result.AsSpan(0, written * _dim));
+            _device.Readback(source, result.AsSpan(), RawBytes(first));
+        }
+        else
+        {
+            Array.Clear(result);
         }
         return result;
     }
 
+    public void LoadRows(KvLayerState rows)
+    {
+        (ushort[] raw, ushort[] pooled) = CpuQsaKvLayer.IndexOf(rows, _dim, _ratio);
+        Kv.LoadRows(rows);
+        _device.Upload<ushort>(Raw, raw, RawBytes(rows.Start));
+        _device.Upload<ushort>(Pooled, pooled, RawBytes(rows.Start / _ratio));
+    }
+
     public void Load(KvLayerState state)
     {
+        KvLayerState.Check("first position", state.Start, 0);
         if (state.Length > Allocated)
         {
             Resize(state.Length, 0);
         }
-        Kv.Load(state);
-        if (state.IndexRaw is not { } raw || state.IndexPooled is not { } pooled)
-        {
-            throw new InvalidOperationException("Not the state of a QSA layer");
-        }
-        KvLayerState.Check("indexer keys", raw.Length, (long)state.Length * _dim);
-        KvLayerState.Check("pooled indexer keys", pooled.Length,
-            (long)CpuQsaKvLayer.PoolsOf(state.Length, _ratio, _pools) * _dim);
-        _device.Upload<ushort>(Raw, raw);
-        _device.Upload<ushort>(Pooled, pooled);
+        LoadRows(state);
     }
 
     private void ReleaseIndex(GpuBuffer raw, GpuBuffer pooled, int positions)

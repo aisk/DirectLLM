@@ -89,12 +89,11 @@ internal sealed class KvWindow
     /// (a state saved with a longer reserve, or a whole prefix from disk). Slot 0 is theirs from here on.</summary>
     public (ReadOnlyMemory<byte> K, ReadOnlyMemory<byte> V) Load(KvLayerState state, int capacity, int kRowBytes, int vRowBytes)
     {
-        if (state.K is not { } k || state.V is not { } v || state.Length > capacity || (state.Start > 0 && Window == 0))
+        if (state.Length > capacity || (state.Start > 0 && Window == 0))
         {
             throw new InvalidOperationException("Not the state of a KV layer of this capacity and window");
         }
-        KvLayerState.Check("K", k.Length, (long)(state.Length - state.Start) * kRowBytes);
-        KvLayerState.Check("V", v.Length, (long)(state.Length - state.Start) * vRowBytes);
+        (byte[] k, byte[] v) = state.Rows(kRowBytes, vRowBytes);
         Origin = LoadOrigin(state.Start, state.Length);
         int skip = Origin - state.Start;
         return (k.AsMemory(skip * kRowBytes), v.AsMemory(skip * vRowBytes));
@@ -148,5 +147,16 @@ internal sealed class KvWindow
                 $"KV cache overflow: positions [{pos0}, {pos0 + n}) exceed the {rows} rows from {Origin} (KvCache.Stage makes room)");
         }
         return pos0 - Origin;
+    }
+
+    /// <summary>The slot of <paramref name="first"/> for a copy of the rows [<paramref name="first"/>,
+    /// <paramref name="end"/>); throws unless the storage of <paramref name="rows"/> rows has them all.</summary>
+    public int SlotOfRange(int first, int end, int rows)
+    {
+        if (first < Origin || end < first || end - Origin > rows)
+        {
+            throw new InvalidOperationException($"rows [{first}, {end}) are not in the {rows} rows from {Origin}");
+        }
+        return first - Origin;
     }
 }

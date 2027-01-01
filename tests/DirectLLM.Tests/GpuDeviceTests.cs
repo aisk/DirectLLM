@@ -363,12 +363,10 @@ public unsafe class GpuDeviceTests(GpuFixture fixture, ITestOutputHelper output)
                 return b;
             }
             ushort[] Halves(int n) => Enumerable.Range(0, n).Select(_ => (ushort)rng.Next(1, 30000)).ToArray();
-            ushort[] pooled = Halves((length / ratio + 1) * dim);
-            pooled.AsSpan(length / ratio * dim).Clear(); // the pool that is not complete is saved as zeros
             layer.Load(new KvLayerState
             {
                 Length = length, K = Bytes(length * rowBytes), V = Bytes(length * rowBytes),
-                IndexRaw = qsa ? Halves(length * dim) : null, IndexPooled = qsa ? pooled[..(CpuQsaKvLayer.PoolsOf(length, ratio, 20000 / ratio + 1) * dim)] : null,
+                IndexRaw = qsa ? Halves(length * dim) : null, IndexPooled = qsa ? Halves(length / ratio * dim) : null,
             });
             KvLayerState expected = layer.Save(length);
             void Same()

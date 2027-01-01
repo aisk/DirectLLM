@@ -64,7 +64,7 @@ public sealed class PrefixDiskTests : IDisposable
                 K = Fill(n * l.KRowBytes, li, tokens, l.KRowBytes),
                 V = Fill(n * l.VRowBytes, li + 10, tokens, l.VRowBytes),
                 IndexRaw = l.Kind == KvLayerKind.Qsa ? Enumerable.Range(0, n * l.IndexRowElements).Select(i => (ushort)(tokens[i / l.IndexRowElements] * 7 + i)).ToArray() : null,
-                IndexPooled = l.Kind == KvLayerKind.Qsa ? Enumerable.Range(0, (n / l.PoolRatio + 1) * l.IndexRowElements).Select(i => (ushort)(i * 3 + 1)).ToArray() : null,
+                IndexPooled = l.Kind == KvLayerKind.Qsa ? Enumerable.Range(0, n / l.PoolRatio * l.IndexRowElements).Select(i => (ushort)(i * 3 + 1)).ToArray() : null,
             },
             _ => new KvLayerState { Length = n, State = new float[l.StateFloats] },
         }).ToArray();

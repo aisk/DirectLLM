@@ -187,7 +187,8 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         foreach (KvLayerState layer in state.Layers.Where(l => l.IndexPooled is not null))
         {
             qsa++;
-            Assert.Equal(new ushort[dim], layer.IndexPooled![^dim..]);
+            Assert.Equal(length / q.CompressRatio * dim, layer.IndexPooled!.Length);
+            Assert.DoesNotContain(BitConverter.HalfToUInt16Bits((Half)1000f), layer.IndexPooled);
         }
         Assert.True(qsa > 0);
         restored.Kv.Restore(state);
@@ -202,7 +203,7 @@ public class Qwen4GpuTests(Qwen4GpuFixture fixture, ITestOutputHelper output) : 
         PoisonIndex(gpu.Device, bare, 0, dim, q.CompressRatio);
         KvLayerState saved = bare.Save(22);
         Assert.Equal(new ushort[22 * dim], saved.IndexRaw!);
-        Assert.Equal(new ushort[(22 / q.CompressRatio + 1) * dim], saved.IndexPooled!);
+        Assert.Equal(new ushort[22 / q.CompressRatio * dim], saved.IndexPooled!);
     }
 
     /// <summary>Overwrites the indexer rows that no batch of the first <paramref name="length"/> positions

@@ -508,8 +508,73 @@ internal sealed class KvCache : IDisposable
             Rope = _rope is null ? null : _rope.AsSpan(0, 3 * length).ToArray(),
             Next = _next is null ? null : _next.AsSpan(0, length).ToArray(),
             Keys = _keys is null ? null : _keys.AsSpan(0, length).ToArray(),
-            Layers = _layers.Select(l => l.IsRecurrent ? new KvLayerState { Length = length } : l.Save(length)).ToArray(),
+            Layers = SaveRows(0, length),
         };
+    }
+
+    /// <summary>Per layer the rows of positions [<paramref name="first"/>, <paramref name="end"/>), at most up to
+    /// <see cref="Length"/> (<see cref="IKvLayer.SaveRows"/>): a long cache read a range at a time. With
+    /// <paramref name="reuse"/> (the last range, which is lost) ranges of one size take the same host memory. GPU layers
+    /// read back submitted work: the caller submits the open list first.</summary>
+    public KvLayerState[] SaveRows(int first, int end, KvLayerState[]? reuse = null)
+    {
+        if (first < 0 || end < first || end > Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(end), $"rows [{first}, {end}) of {Length} positions");
+        }
+        return _layers.Select((l, i) => l.SaveRows(first, end, reuse?[i])).ToArray();
+    }
+
+    /// <summary>Writes a range <see cref="SaveRows"/> copied from a cache of the same layers into this empty one, which
+    /// <see cref="Reserve"/> has given room for it. The rows count once <see cref="Adopt"/> says how many there are. GPU
+    /// layers upload: the caller submits the open list first.</summary>
+    public void LoadRows(IReadOnlyList<KvLayerState> rows)
+    {
+        CheckEmpty(rows.Count);
+        for (int i = 0; i < _layers.Length; i++)
+        {
+            _layers[i].LoadRows(rows[i]);
+        }
+    }
+
+    /// <summary>Makes this empty cache hold the positions [0, log.Length), whose rows <see cref="LoadRows"/> has written:
+    /// their token ids, per recurrent layer its state there (<paramref name="recurrent"/>, null without such layers) and the
+    /// M-RoPE positions from <paramref name="media"/>, the prompt they are a prefix of (null: text only). GPU layers
+    /// upload: the caller submits the open list first.</summary>
+    public void Adopt(ReadOnlySpan<int> log, IReadOnlyList<float[]?>? recurrent, PromptMedia? media = null)
+    {
+        CheckEmpty(recurrent?.Count ?? _layers.Length);
+        if (log.Length > Allocated)
+        {
+            throw new ArgumentOutOfRangeException(nameof(log), $"{log.Length} positions, room for {Allocated}");
+        }
+        for (int i = 0; i < _layers.Length; i++)
+        {
+            if (_layers[i].IsRecurrent)
+            {
+                LoadRecurrent(i, log.Length, recurrent);
+            }
+        }
+        log.CopyTo(_log);
+        (_rope, _next, _keys) = (null, null, null);
+        StagePositions(log.Length, media, 0);
+        Length = log.Length;
+    }
+
+    private void CheckEmpty(int layers)
+    {
+        if (Length > 0 || layers != _layers.Length)
+        {
+            throw new InvalidOperationException(
+                $"Rows of {layers} layers for a cache of {_layers.Length} layers that holds {Length} positions");
+        }
+    }
+
+    private void LoadRecurrent(int layer, int length, IReadOnlyList<float[]?>? recurrent)
+    {
+        float[] state = recurrent?[layer] ??
+            throw new ArgumentException($"no state for recurrent layer {layer}", nameof(recurrent));
+        _layers[layer].Load(new KvLayerState { Length = length, State = state });
     }
 
     /// <summary>Drops positions from <paramref name="length"/> on (at most <see cref="Length"/>) and puts the recurrent
@@ -528,8 +593,7 @@ internal sealed class KvCache : IDisposable
             IKvLayer l = _layers[i];
             if (l.IsRecurrent)
             {
-                float[] state = recurrent[i] ?? throw new ArgumentException($"no state for recurrent layer {i}", nameof(recurrent));
-                l.Load(new KvLayerState { Length = length, State = state });
+                LoadRecurrent(i, length, recurrent);
             }
             else
             {

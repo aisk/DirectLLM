@@ -166,9 +166,7 @@ internal static class DiskFormat
                 if (l.Kind == KvLayerKind.Qsa)
                 {
                     Raw[i] = new ushort[checked(length * l.IndexRowElements)];
-                    // Every pool that has started (CpuQsaKvLayer.PoolsOf); the incomplete one stays zero: a batch
-                    // that completes it rebuilds it, and no token reads an incomplete pool.
-                    Pooled[i] = new ushort[checked((length / Math.Max(1, l.PoolRatio) + 1) * l.IndexRowElements)];
+                    Pooled[i] = new ushort[PoolElements(length, l)];
                 }
             }
         }
@@ -197,7 +195,7 @@ internal static class DiskFormat
                         K = Cut(K[i]!, length * l.KRowBytes),
                         V = Cut(V[i]!, length * l.VRowBytes),
                         IndexRaw = Cut(Raw[i]!, length * l.IndexRowElements),
-                        IndexPooled = PoolsFor(Pooled[i]!, length, l),
+                        IndexPooled = Cut(Pooled[i]!, PoolElements(length, l)),
                     },
                     _ => new KvLayerState { Length = length, State = recurrent?[i] },
                 };
@@ -207,14 +205,10 @@ internal static class DiskFormat
 
         private static T[] Cut<T>(T[] a, int n) => a.Length == n ? a : a[..n];
 
-        private static ushort[] PoolsFor(ushort[] pooled, int length, KvRowLayout l)
-        {
-            int ratio = Math.Max(1, l.PoolRatio);
-            int complete = length / ratio;
-            var result = new ushort[(complete + 1) * l.IndexRowElements];
-            pooled.AsSpan(0, complete * l.IndexRowElements).CopyTo(result);
-            return result;
-        }
+        /// <summary>The complete pools of <paramref name="length"/> positions: a started one is not saved
+        /// (<see cref="KvLayerState.IndexPooled"/>).</summary>
+        private static int PoolElements(int length, KvRowLayout l) =>
+            checked(length / Math.Max(1, l.PoolRatio) * l.IndexRowElements);
     }
 }
 

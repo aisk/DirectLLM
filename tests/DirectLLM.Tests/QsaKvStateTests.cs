@@ -6,7 +6,7 @@ using DirectLLM.Runtime.PrefixCache;
 namespace DirectLLM.Tests;
 
 /// <summary>What a Qwen4 QSA layer saves of its indexer keys (<see cref="CpuQsaKvLayer.Save"/>): the rows that batches
-/// wrote, and zeros for the pool that has started but is not complete and for a layer without an indexer. The buffers
+/// wrote, without the pool that has started but is not complete, and zeros for a layer without an indexer. The buffers
 /// are poisoned first, as recycled heap memory would leave them.</summary>
 public unsafe class QsaKvStateTests
 {
@@ -43,7 +43,7 @@ public unsafe class QsaKvStateTests
     [InlineData(22)]
     [InlineData(20)]
     [InlineData(Capacity)]
-    public void SavesZerosForThePoolThatIsNotComplete(int length)
+    public void SavesOnlyCompletePools(int length)
     {
         using CpuQsaKvLayer layer = Poisoned(indexed: true), restored = Poisoned(indexed: true);
         int raw = length * Dim, complete = length / Ratio * Dim;
@@ -57,8 +57,7 @@ public unsafe class QsaKvStateTests
         }
         KvLayerState state = layer.Save(length);
         Assert.Equal(Enumerable.Range(0, raw).Select(i => BitConverter.HalfToUInt16Bits((Half)(i + 1))), state.IndexRaw!);
-        Assert.Equal(Enumerable.Range(0, complete).Select(i => BitConverter.HalfToUInt16Bits((Half)(-i - 1)))
-            .Concat(new ushort[Dim]), state.IndexPooled!);
+        Assert.Equal(Enumerable.Range(0, complete).Select(i => BitConverter.HalfToUInt16Bits((Half)(-i - 1))), state.IndexPooled!);
 
         restored.Load(state);
         AssertSame(state, restored.Save(length));
@@ -73,7 +72,7 @@ public unsafe class QsaKvStateTests
         using CpuQsaKvLayer layer = Poisoned(indexed: false);
         KvLayerState state = layer.Save(22);
         Assert.Equal(new ushort[22 * Dim], state.IndexRaw!);
-        Assert.Equal(new ushort[(22 / Ratio + 1) * Dim], state.IndexPooled!);
+        Assert.Equal(new ushort[22 / Ratio * Dim], state.IndexPooled!);
         AssertSame(state, ThroughABlock(state, layer.Layout));
     }
 
@@ -128,7 +127,8 @@ public unsafe class QsaKvStateTests
         foreach (KvLayerState layer in state.Layers.Where(l => l.IndexPooled is not null))
         {
             qsa++;
-            Assert.Equal(new ushort[q.IndexerDim], layer.IndexPooled![^q.IndexerDim..]);
+            Assert.Equal(length / q.CompressRatio * q.IndexerDim, layer.IndexPooled!.Length);
+            Assert.DoesNotContain(BitConverter.HalfToUInt16Bits((Half)Poison), layer.IndexPooled);
         }
         Assert.True(qsa > 0);
         restored.Kv.Restore(state);

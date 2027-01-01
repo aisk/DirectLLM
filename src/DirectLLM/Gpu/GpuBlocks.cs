@@ -548,15 +548,24 @@ internal sealed class GpuKvLayer : IKvLayer
 
     public KvRowLayout Layout => new(KvLayerKind.Kv, _kRowBytes, _vRowBytes);
 
-    public KvLayerState Save(int length)
+    public KvLayerState Save(int length) => SaveRows(Origin, length);
+
+    public KvLayerState SaveRows(int first, int end, KvLayerState? reuse = null)
     {
-        int rows = length - Origin;
-        // Uninitialized: the readback overwrites every byte (a zeroing pass would cost a tenth of the copy).
-        byte[] k = GC.AllocateUninitializedArray<byte>(checked((int)KBytes(rows)));
-        byte[] v = GC.AllocateUninitializedArray<byte>(checked((int)VBytes(rows)));
-        _device.Readback(K, k);
-        _device.Readback(V, v);
-        return new KvLayerState { Length = length, Start = Origin, MinLength = _window.MinLength, K = k, V = v };
+        int slot = _window.SlotOfRange(first, end, _rows);
+        byte[] k = KvLayerState.Room(reuse?.K, (long)KBytes(end - first));
+        byte[] v = KvLayerState.Room(reuse?.V, (long)VBytes(end - first));
+        _device.Readback(K, k, KBytes(slot));
+        _device.Readback(V, v, VBytes(slot));
+        return new KvLayerState { Length = end, Start = first, MinLength = _window.MinLength, K = k, V = v };
+    }
+
+    public void LoadRows(KvLayerState rows)
+    {
+        (byte[] k, byte[] v) = rows.Rows(_kRowBytes, _vRowBytes);
+        int slot = _window.SlotOfRange(rows.Start, rows.Length, _rows);
+        _device.Upload(K, k, KBytes(slot));
+        _device.Upload(V, v, VBytes(slot));
     }
 
     public void Load(KvLayerState state)

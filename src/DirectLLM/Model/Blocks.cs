@@ -278,6 +278,25 @@ internal interface IKvLayer : IDisposable
     /// shape saved on either device. A GPU layer uploads it: the caller submits the open list first.</summary>
     void Load(KvLayerState state);
 
+    /// <summary>Copies the rows of positions [<paramref name="first"/>, <paramref name="end"/>) to the host, the same bytes
+    /// <see cref="Save"/> has for them: K and V, and of a QSA layer the raw indexer keys and the pools that end in the range.
+    /// So ranges that follow each other hold every row and pool once, wherever they are cut. The arrays of
+    /// <paramref name="reuse"/> (an earlier range, which is lost) are filled again where the sizes match. A GPU layer reads
+    /// back what submitted work wrote: the caller submits the open list first. Default: a recurrent layer has no rows.</summary>
+    KvLayerState SaveRows(int first, int end, KvLayerState? reuse = null) =>
+        IsRecurrent ? new KvLayerState { Start = first, Length = end } : throw new NotSupportedException();
+
+    /// <summary>Writes rows that <see cref="SaveRows"/> copied from a layer of the same shape on either device to their
+    /// positions, in storage that already has room for them; the layer's other rows stay. A GPU layer uploads: the caller
+    /// submits the open list first. Default: a recurrent layer has no rows.</summary>
+    void LoadRows(KvLayerState rows)
+    {
+        if (!IsRecurrent)
+        {
+            throw new NotSupportedException();
+        }
+    }
+
     /// <summary>What a saved row of this layer holds: the layout a disk extent's layer table records, so a reader
     /// that expects other shapes rejects a file instead of misreading it.</summary>
     KvRowLayout Layout => default;
