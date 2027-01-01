@@ -308,7 +308,8 @@ public sealed partial class Session
     /// <summary>Under a background lease: a held conversation that nobody returned to for
     /// <see cref="PrefixCacheOptions.HoldLimit"/> goes to RAM or disk and frees its VRAM, or stays held when neither takes it.
     /// Not during a turn, and never before a request, which would wait for another conversation's write. A request that
-    /// arrives cancels <paramref name="ct"/>: it stays held, and the next time goes on after the files written.</summary>
+    /// arrives cancels <paramref name="ct"/> before the next block: it stays held, and the next time goes on after
+    /// the files written.</summary>
     internal void ExpireHold(CancellationToken ct)
     {
         if (_disposed || _inTurn || _generation != _engine.Generation || _engine.PrefixStore is not { } store ||
@@ -318,7 +319,7 @@ public sealed partial class Session
         }
         var evicted = new List<Eviction>();
         var ev = new PrefixEvent();
-        using Engine.WriteScope wait = _engine.WaitForWrites(ct, new DiskWaits(), inFile: false);
+        using Engine.WriteScope wait = _engine.WaitForWrites(ct, new DiskWaits(), inFile: true);
         try
         {
             GiveWay(_kv.Length, $"nobody returned to it for {store.Options.HoldLimit.TotalMinutes:F0} minutes", evicted, ref ev,
