@@ -1033,6 +1033,34 @@ The rule, set before the run: per 32 wins a model with at most 0.6 times the fli
 - The 8B wrote the same text with fp16 on both builds.
 - Limits: two dense models, no MoE or hybrid one, and the 8B only at a short context, where the KV is a small part of what a token reads. The large gains are the 0.6B's.
 
+**Speed on the GPU (2027-01-02).** RX 6800, 4a893572, no other lane running; medians of 3 runs that alternate with the other arm after a discarded one (Qwen3-0.6B: means of 2). `dllm dev ctxbench --text docs -c 33792 --points 2K,16K,32K --decode 64 --speculative off --prefix-cache-disk off`, tok/s, fp16 → q8:
+
+| Model | Decode at 2K | 16K | 32K | Prefill to 2K | 2K-16K | 16K-32K |
+|---|---|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | 242 → 276 | 78.1 → 119 | 49.4 → 83.4 | 7264 → 6733 | 2526 → 2266 | 1052 → 944 |
+| Qwen3.5-9B Q4_K_M | 68.4 → 67.8 | 63.9 → 66.1 | 59.9 → 63.7 | 1159 → 1158 | 978 → 971 | 704 → 696 |
+| Qwen4-35B-A3B Q4_K_M | 43.3 → 43.5 | 48.5 → 47.7 | 51.1 → 52.9 | 763 → 758 | 1618 → 1608 | 1726 → 1709 |
+
+- Decode gains with the length of the conversation, and most where attention is most of a token; the largest loss is 1.6% (the 35B at 16K, where the runs of the two overlap). The 35B's rates also move with its expert cache: its hit rate was the same at 16K and 2 points higher with q8 at 32K.
+- Prefill loses 7-10% on the 0.6B, whose prefill is mostly attention, and at most 1.1% on the other two.
+- The kernels, one decoded token over cold KV (`GpuBench attnq8`, rotations included; fp16 time over q8 time):
+
+| Shape (heads, KV heads, head dim) | 1K | 8K | 32K | 64K |
+|---|---|---|---|---|
+| Qwen3-8B (32, 8, 128), group 4 | 0.84× | 1.40× | 1.59× | 1.60× |
+| Qwen3.5-9B (16, 4, 256), group 4 | 0.84× | 1.43× | 1.64× | 1.80× |
+| Qwen3-30B-A3B (32, 4, 128), group 8 | 0.72× | 0.80× | 0.84× | 0.84× |
+| Qwen4-35B-A3B dense (16, 2, 256), group 8 | 0.79× | 0.96× | 1.02× | 1.05× |
+| Muse Glimmer (32, 2, 128), group 16 | 0.63× | 0.71× | 0.68× | 0.67× |
+
+- Storing a token's rows and the rotations add 7.5 us a layer at head dim 128 and 10.2 at 256 (`kvpack`). So q8 costs decode speed on Qwen3-30B-A3B and Muse Glimmer by their kernels; neither was run as a whole model. The per-head kernel (groups of 2, such as Qwen3-0.6B) takes about half the time.
+- Prefill, 512 rows (`attntile`, `attntileq8`): the tiled kernel keeps 86-90% of its fp16 rate at head dim 128 and 94-98% at 256, at 8K and 32K keys.
+- fp16 is not slower than before the kernels learned q8: `attndecode` on the build before the change to `attn_group.hlsl` (08c5d0f8) and on this one, alternated 3 times, differs by 0.3% at most over three shapes at 1K, 8K and 32K keys.
+
+**The plan prices q8 (2027-01-02).** Decode: the stored bytes on the CPU, and on the GPU a share of fp16's time a key from the table above (`PlacementSolver.Q8KeyCost`: 0.6 and 0.54 for groups of 4, 1.2 and 0.94 for 8 at head dim 128 and 256, 1.5 for 16, 0.5 per head), beside the four extra kernels a layer. Prefill: a rate against fp16's (`PrefillConstants.Q8AttentionRate`). Against the runs above at 32K: 80.4 tok/s estimated and 83.4 measured on the 0.6B, 63.3 and 63.7 on the 9B. Not measured and taken from the nearest kernel: Qwen4's sparse attention in batches. fp16 plans did not change.
+
+**What q8 saves, and where it goes.** It halves the KV rows (58 of 112 KiB a token on Qwen3-0.6B), not the fixed states of the hybrids, nor Qwen4's indexer keys: at 16K Qwen3.5-9B goes from 0.89 to 0.65 GiB and Qwen4-35B-A3B from 0.85 to 0.70, at 128K the latter from 3.38 to 2.15. At short contexts the planner spends the gain on a larger prefill batch, not on experts: Qwen4-35B-A3B at 16K takes batches of 2048 instead of 1024, whose scratch (1047 against 624 MiB) leaves 3053 expert slots against fp16's 3189. At 64K and 128K it gets more expert memory than with fp16 (9323 against 9223 MiB, and 9158 against 8993). That is the planner's usual trade, and it stays.
+
 **The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions). Since 2027-01-02 `attn_group.hlsl` reads q8 rows itself: `attnq8` times the engine's kernels, rotations included, and the draft kernel the table above was measured with (`attn_group_q8.hlsl`, scales in buffers of their own, no rotation) is gone. If q8 KV is dropped, they go, and the tables above stay as its record.
 
 **If it is built.** The design that was measured, for whoever takes it up:
