@@ -301,7 +301,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     [Fact]
     public void LongConversationsThatAlternateWriteTheirNewBlocks()
     {
-        using Engine engine = Load();
+        using Engine engine = Load("qwen3");
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
         disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(250) };
         using Session s = engine.CreateSession();
@@ -314,13 +314,13 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             s.Sync(both[c], out int reused);
             Assert.Equal(onDisk[c], reused);
             Assert.Equal(expected, disk.BytesWritten);
-            expected += WriteBytes(s, onDisk[c], both[c].Length - 4);
+            expected += WriteBytes(s, onDisk[c], both[c].Length - 4, hybrid: false);
             onDisk[c] = both[c].Length - 4;
             both[c] = [.. both[c][..onDisk[c]], .. LongPrompts.Random(engine, 10 + turn, 40)];
         }
         // The same prompt again: its end is there already.
         int[] again = both[1][..(onDisk[1] + 4)];
-        s.Sync(both[0], out _);
+        s.Sync(LongPrompts.Random(engine, 31, 80), out _);
         s.Sync(again, out _);
         long before = disk.BytesWritten;
         s.Sync(LongPrompts.Random(engine, 30, 80), out _);
@@ -733,6 +733,81 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal(1, engine.Recoveries);
     }
 
+    /// <summary>An unload writes at a rate a test makes up, in time it makes up, a conversation of 43 s of prefill, which
+    /// gets a quarter of that: whole when it takes 8 s; with a warning when it is cut short; not started when the disk would
+    /// take 15 s, as its rows cannot be restored without the states at their end.</summary>
+    [Theory]
+    [InlineData("slow")]
+    [InlineData("cut")]
+    [InlineData("late")]
+    public void AnUnloadSavesWhatIsWorthIt(string what)
+    {
+        int[] a;
+        void Turn(Engine engine)
+        {
+            DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+            var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(50));
+            disk.Time = clock;
+            disk.Options = disk.Options with { SpillUnprovenSeconds = 30, SpillCostShare = new DiskTierOptions().SpillCostShare };
+            engine.RecordPrefill(2048, 2048 / 6.0);
+            using Session s = engine.CreateSession();
+            s.Sync(a, out _);
+            disk.ReadBytesPerSecond = WriteBytes(s, 0, a.Length - 4) / (what == "late" ? 15.0 : 8.0);
+            disk.FileWrittenForTest = _ =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(4));
+                if (what == "cut")
+                {
+                    engine.CutSaveShort();
+                }
+            };
+            engine.SaveAtUnload();
+            Assert.Equal(what == "late", disk.BytesWritten == 0);
+        }
+        Func<EngineOptions, EngineOptions> unload = o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Unload } };
+        using (Engine engine = Load(with: unload))
+        {
+            a = LongPrompts.Random(engine, 1, 260);
+            Turn(engine);
+        }
+        Assert.Equal(what != "late", _log.Contains("prefix-cache: saving a conversation of 256 tokens to disk, about 8 s"));
+        if (what == "slow")
+        {
+            Assert.DoesNotContain(_log, l => l.StartsWith("warning: prefix-cache", StringComparison.Ordinal));
+            using Engine again = Load(with: unload);
+            SpillScenarios.Disk(_dir, again);
+            using Session s = again.CreateSession();
+            s.Sync([.. a, 7], out int reused);
+            Assert.Equal((PrefixSource.Disk, 256), (s.LastPrefixSource, reused));
+            return;
+        }
+        string why = what == "cut" ? "cut short" : "take about 15 s, and there are 11 s for it";
+        string warning = Assert.Single(_log, l => l.StartsWith("warning: prefix-cache", StringComparison.Ordinal));
+        Assert.StartsWith("warning: prefix-cache: a conversation of 256 tokens was not saved whole (", warning);
+        Assert.Contains(why, warning);
+        Assert.EndsWith("the next load can restore 0 tokens of it", warning);
+    }
+
+    /// <summary>Conversations of a few seconds of prefill have 5 s at unload together: the longer one is written, and a
+    /// warning names the one there was no time for.</summary>
+    [Fact]
+    public void AConversationWithoutTimeAtUnloadIsNamed()
+    {
+        using Engine engine = Load("qwen3", o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Unload } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(50));
+        disk.Time = clock;
+        disk.Options = disk.Options with { SpillUnprovenSeconds = 30 };
+        disk.FileWrittenForTest = _ => clock.Advance(TimeSpan.FromSeconds(6));
+        using Session x = engine.CreateSession(), y = engine.CreateSession();
+        x.Sync(LongPrompts.Random(engine, 1, 150), out _);
+        y.Sync(LongPrompts.Random(engine, 2, 250), out _);
+        engine.SaveAtUnload();
+        Assert.Equal(246, Assert.Single(disk.Nodes).End);
+        Assert.Equal("warning: prefix-cache: a conversation of 146 tokens was not saved whole (no time was left for it): the next load can restore 0 tokens of it",
+            Assert.Single(_log, l => l.StartsWith("warning: prefix-cache", StringComparison.Ordinal)));
+    }
+
     /// <summary>Without RAM for parked conversations the disk keeps a system prompt (T1) and the live conversation at unload
     /// (T5), from the cache itself when a host copy would take too much RAM.</summary>
     [Fact]
@@ -757,7 +832,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             Assert.True(engine.DiskStore!.Drain(TimeSpan.FromSeconds(60), now: true));
             Assert.Contains(engine.DiskStore.Nodes, n => n.Kind == DiskNodeKind.Anchor && n.First == PrefixAnchor.MinPosition);
             Assert.Equal(new PrefixCacheStatus(0, engine.PrefixStore.Bytes, 0) { Disk = true }, engine.PrefixCacheStatus);
-            engine.QueueUnloadWrites();
+            engine.SaveAtUnload();
         }
         using Engine again = Open();
         using Session x = again.CreateSession();

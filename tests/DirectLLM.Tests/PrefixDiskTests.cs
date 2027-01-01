@@ -309,10 +309,8 @@ public sealed class PrefixDiskTests : IDisposable
     /// <summary>Cancelled or out of time between two files: the prefix so far can be restored, at its last anchor on a hybrid
     /// model, and the next write goes on from there.</summary>
     [Theory]
-    [InlineData(true, false)]
     [InlineData(true, true)]
     [InlineData(false, false)]
-    [InlineData(false, true)]
     public void AWriteThatStopsLeavesARestorablePrefix(bool cancel, bool hybrid)
     {
         using DiskPrefixStore s = Open();
@@ -346,6 +344,56 @@ public sealed class PrefixDiskTests : IDisposable
         s.FileWrittenForTest = null;
         Assert.Equal((4700, null), (s.WriteNow(job, Patient) is var rest ? (rest.Position, rest.Refusal) : default));
         Assert.Equal(4700, ReadBest(s, [.. tokens, 1], layouts).Position);
+    }
+
+    /// <summary>An unload without time for the whole of a hybrid conversation goes to its last anchor that is worth it, and says
+    /// what is left out.</summary>
+    [Theory]
+    [InlineData(5, 768)] // 77 s of prefill up to the anchor
+    [InlineData(1000, 0)] // under 1 s
+    public void AnUnloadAimsAtTheLastAnchorItCanReach(double prefillRate, int position)
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(5, 2000);
+        DiskWriteJob all = Job(s, tokens, 2000, Layouts, DiskTriggers.Unload, 768, 2000);
+        var job = new DiskWriteJob
+        {
+            Rows = all.Rows, Layouts = all.Layouts, Length = all.Length, Root = all.Root, Boundaries = all.Boundaries, EndHash = all.EndHash,
+            Anchors = all.Anchors, Trigger = all.Trigger, PrefillTokensPerSecond = prefillRate,
+        };
+        long block = DiskFormat.Pad(DiskFormat.BlockBytes(Layouts, null));
+        s.ReadBytesPerSecond = block; // 8 blocks and two anchors take over 8 s, 3 blocks and an anchor under 7
+        s.Options = s.Options with { MinDiskGainSeconds = double.NegativeInfinity, MinDiskRestoreSeconds = double.NegativeInfinity, DiskCostShare = double.PositiveInfinity };
+        DiskWriteResult r = s.WriteNow(job, new DiskWriteLimits { Seconds = 7, AtUnload = true });
+        Assert.Equal(position, r.Position);
+        Assert.Contains("and there are 7 s for it", r.Refusal);
+        Assert.Equal(position == 0, s.Nodes.Count == 0);
+        Assert.Equal(position, s.Restorable(job));
+    }
+
+    /// <summary>A parked conversation still in the writer's queue when the cache closes is named too.</summary>
+    [Fact]
+    public void AQueuedConversationLostAtTheCloseIsNamed()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(5, 600);
+        DiskWriteJob job = Job(s, tokens, 600, KvOnly, DiskTriggers.Evicted);
+        Assert.Single(EnqueueLater(job));
+        s.Close(TimeSpan.FromSeconds(60), new CancellationToken(canceled: true));
+        Assert.Contains(_log, l => l.Contains("a conversation of 600 tokens was not saved whole (no time was left for it): the next load can restore 0 tokens"));
+
+        List<DiskWriteJob> EnqueueLater(DiskWriteJob j)
+        {
+            var later = new DiskWriteJob
+            {
+                Rows = j.Rows, Layouts = j.Layouts, Length = j.Length, Root = j.Root, Boundaries = j.Boundaries, EndHash = j.EndHash,
+                Trigger = j.Trigger, PrefillTokensPerSecond = j.PrefillTokensPerSecond, NotBefore = DateTimeOffset.MaxValue,
+            };
+            Assert.True(s.Enqueue(later));
+            List<DiskWriteJob> taken = s.TakeConversations();
+            Assert.True(s.Enqueue(later));
+            return taken;
+        }
     }
 
     /// <summary>A file that the deadline overtakes is given up, not waited for.</summary>

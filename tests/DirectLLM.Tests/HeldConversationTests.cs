@@ -540,15 +540,17 @@ public class HeldConversationTests(ITestOutputHelper output)
                 s.Sync(a, out _);
                 s.Sync(b, out _);
                 Assert.Equal(a.Length, s.HeldTokens);
-                engine.QueueUnloadWrites();
-                Assert.Equal((0, a.Length), (s.HeldTokens, s.Kv.Length));
-                Assert.Equal(b.Length, Assert.Single(engine.PrefixStore!.Entries).Snapshot.Length);
+                engine.SaveAtUnload();
+                Assert.Equal((a.Length, b.Length), (s.HeldTokens, s.Kv.Length)); // each was written from its own caches
             }
             using Engine again = LoadDisk();
             using Session next = again.CreateSession();
             next.Sync([.. a, 7], out int reused);
             Assert.Equal(PrefixSource.Disk, next.LastPrefixSource);
             Assert.InRange(reused, a.Length - Session.RecurrentCheckpointTail, a.Length);
+            next.Clear();
+            next.Sync([.. b, 7], out reused);
+            Assert.Equal((PrefixSource.Disk, b.Length - Session.RecurrentCheckpointTail), (next.LastPrefixSource, reused));
         }
         finally
         {

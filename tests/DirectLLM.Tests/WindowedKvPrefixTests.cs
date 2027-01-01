@@ -93,7 +93,9 @@ public sealed class WindowedKvPrefixTests : IDisposable
             Turn(s, [.. prompt[..262], .. LongPrompts.Random(first, 2, 138)]); // the prefix's second conversation
             Assert.True(first.DiskStore!.Drain(TimeSpan.FromSeconds(60), now: true));
             Assert.Equal(!trimmed, first.DiskStore.Nodes.Any(n => n.End == 256));
-            Assert.Equal(trimmed, s.UnloadJob(5) is null);
+            // Without time to write, so that only the reason is asked for.
+            DiskWriteResult unload = Assert.Single(s.UnloadSaves(first.DiskStore)).Write(new DiskWriteLimits { Seconds = 0, AtUnload = true });
+            Assert.Equal(trimmed, unload.Refusal!.Contains("sliding window"));
             using Session fresh = first.CreateSession();
             expected = fresh.Sync(second, out _);
             first.DiskStore.Options = first.DiskStore.Options with { MaxWriteBytesPerDay = 0 }; // the unload writes nothing

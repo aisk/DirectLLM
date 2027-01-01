@@ -562,70 +562,110 @@ public sealed partial class Engine : IDisposable
         };
     }
 
-    private System.Diagnostics.Stopwatch? _unloadWrites;
+    private bool _savedAtUnload;
+    private readonly CancellationTokenSource _saveCut = new();
 
-    /// <summary>Trigger T5 (docs/design-prefix-cache.md, "Write triggers"): queues the live conversations of the open
-    /// sessions and the parked ones for the disk prefix cache, to be written within
-    /// <see cref="DiskTierOptions.UnloadWriteSeconds"/> by <see cref="Dispose"/>. A host that disposes its sessions
-    /// before the engine calls this first; Dispose calls it when nobody did. Does nothing without a disk tier, or the
-    /// second time.</summary>
-    internal void QueueUnloadWrites()
+    /// <summary>Cuts short the writes of an unload (<see cref="SaveAtUnload"/>), under way or still to come: the user does
+    /// not want to wait, or Windows ends the session. What is not saved whole then is logged. Callable from any
+    /// thread.</summary>
+    internal void CutSaveShort() => _saveCut.Cancel();
+
+    /// <summary>Trigger T5 (docs/design-prefix-cache.md, "Write triggers"): writes the conversations of the open sessions,
+    /// the parked ones and those queued for the disk, the most valuable first. One that T6 would write (a request returned to
+    /// it, or reading it again takes 30 s) gets a quarter of the prefill it saves, the others 5 s together, and all of them
+    /// <see cref="DiskTierOptions.UnloadTotalSeconds"/>. A warning names each that is not kept whole. A host that
+    /// disposes its sessions before the engine calls this first; <see cref="Dispose"/> calls it when nobody did. Does nothing
+    /// without a disk tier, or the second time.</summary>
+    internal void SaveAtUnload()
     {
-        if (DiskStore is not { } disk || _unloadWrites is not null)
+        if (DiskStore is not { } disk || _savedAtUnload)
         {
             return;
         }
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        _unloadWrites = sw;
-        TimeSpan budget = TimeSpan.FromSeconds(disk.Options.UnloadWriteSeconds);
-        try
+        _savedAtUnload = true;
+        DiskTriggers triggers = Options.Debug.PrefixDiskWrite ??
+            (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
+        if (_fault is not null || (triggers & DiskTriggers.Unload) == 0)
         {
-            if (_fault is null)
+            return;
+        }
+        double rate = PrefixRates.PrefillTokensPerSecond;
+        DiskTierOptions o = disk.Options;
+        List<UnloadSave> left = LiveSessions().SelectMany(s => s.UnloadSaves(disk)).ToList();
+        foreach (PrefixEntry e in PrefixStore?.Entries ?? [])
+        {
+            if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Unload, rate, default) is { } job)
             {
-                Session[] sessions;
-                lock (_sessions)
-                {
-                    sessions = _sessions.Select(w => w.TryGetTarget(out Session? s) ? s : null).OfType<Session>().ToArray();
-                }
-                foreach (Session s in sessions)
-                {
-                    if (sw.Elapsed < budget && s.UnloadJob((budget - sw.Elapsed).TotalSeconds) is { } job)
-                    {
-                        disk.Enqueue(job);
-                    }
-                }
+                left.Add(new UnloadSave(job.Length, e.Snapshot.Returned, limits => disk.WriteNow(job, limits)));
             }
-            DiskTriggers triggers = Options.Debug.PrefixDiskWrite ??
-                (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
-            if (PrefixStore is { } store && (triggers & DiskTriggers.Unload) != 0)
+            else if (!e.Snapshot.NoDisk && e.Snapshot.Length >= o.MinDiskTokens)
             {
-                DateTimeOffset now = store.Time.GetUtcNow();
-                foreach (PrefixEntry e in store.Entries.OrderByDescending(e => PrefixScore.Decayed(e.Uses, now, PrefixScore.RamHalfLife)))
-                {
-                    if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Unload, PrefixRates.PrefillTokensPerSecond, default) is { } job)
-                    {
-                        disk.Enqueue(job);
-                    }
-                }
+                LogWarning(DiskPrefixStore.NotSavedLine(e.Snapshot.Length, -1,
+                    e.Snapshot.FromStart ? "it has no restore point" : "its first rows left the sliding window"));
             }
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException or OutOfMemoryException)
+        long start = disk.Time.GetTimestamp();
+        double others = 0;
+        while (true)
         {
-            LogWarning($"prefix-cache: writing at unload failed ({e.Message})");
+            left.AddRange(disk.TakeConversations().Select(job =>
+                new UnloadSave(job.Length, job.Trigger == DiskTriggers.ReturnedTo, limits => disk.WriteNow(job, limits))));
+            if (left.Count == 0)
+            {
+                return;
+            }
+            double Prefill(UnloadSave s) => PrefixScore.Prefill(s.Tokens, rate);
+            bool Qualifies(UnloadSave s) => s.Returned || Prefill(s) >= o.SpillUnprovenSeconds;
+            UnloadSave next = left.OrderByDescending(Qualifies).ThenByDescending(s => s.Tokens).First();
+            left.Remove(next);
+            long from = disk.Time.GetTimestamp();
+            double seconds = o.UnloadWriteSeconds - others;
+            if (Qualifies(next))
+            {
+                seconds = Math.Max(o.UnloadWriteSeconds, o.SpillCostShare * Prefill(next));
+            }
+            DiskWriteResult r;
+            try
+            {
+                r = next.Write(new DiskWriteLimits
+                {
+                    Seconds = Math.Min(seconds, o.UnloadTotalSeconds - disk.Time.GetElapsedTime(start).TotalSeconds),
+                    Cancellation = _saveCut.Token, AtUnload = true,
+                });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or OutOfMemoryException)
+            {
+                r = new DiskWriteResult(0, -1, e.Message);
+            }
+            if (!Qualifies(next))
+            {
+                others += disk.Time.GetElapsedTime(from).TotalSeconds;
+            }
+            if (r.Refusal is not { } why)
+            {
+                continue;
+            }
+            if (r.NotWorth && Prefill(next) < o.SpillUnprovenSeconds)
+            {
+                Log($"prefix-cache: not written to disk ({next.Tokens} tokens): {why}");
+            }
+            else
+            {
+                LogWarning(DiskPrefixStore.NotSavedLine(next.Tokens, r.Position, why));
+            }
         }
     }
 
-    /// <summary>T5 at dispose: the unload writes (queued now unless a host queued them), then the writer drains for what
-    /// is left of the unload budget.</summary>
+    /// <summary>T5 at dispose: the conversations, unless a host saved them already, then what else is queued for the
+    /// writer.</summary>
     private void CloseDiskTier()
     {
         if (DiskStore is not { } disk)
         {
             return;
         }
-        QueueUnloadWrites();
-        TimeSpan left = TimeSpan.FromSeconds(disk.Options.UnloadWriteSeconds) - _unloadWrites!.Elapsed;
-        disk.Close(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+        SaveAtUnload();
+        disk.Close(TimeSpan.FromSeconds(disk.Options.UnloadWriteSeconds), _saveCut.Token);
     }
 
     /// <summary>Records a prefill of <paramref name="tokens"/> evaluated tokens in <paramref name="seconds"/>.</summary>

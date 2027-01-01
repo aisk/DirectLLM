@@ -350,47 +350,47 @@ public sealed partial class Session
             return "off";
         }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _engine.DisposeToken);
-        string? refusal = WriteConversation(disk, DiskTriggers.Replaced, Waiting(disk, linked.Token), out long bytes);
+        DiskWriteResult r = WriteConversation(disk, DiskTriggers.Replaced, Waiting(disk, linked.Token));
         linked.Token.ThrowIfCancellationRequested();
-        ev = ev with { WrittenBytes = ev.WrittenBytes + bytes };
-        return refusal;
+        ev = ev with { WrittenBytes = ev.WrittenBytes + r.Bytes };
+        return r.Refusal is null ? null : r.Position > 0 ? $"only {r.Position} tokens of it: {r.Refusal}" : r.Refusal;
     }
 
     /// <summary>The current state up to its restore point (the rule of <see cref="JobFor"/>), written from the cache. On a
     /// hybrid model the cache is cut to that point for the states there, once all rows are written: a refusal leaves it
     /// whole.</summary>
-    private string? WriteConversation(DiskPrefixStore disk, DiskTriggers trigger, DiskWriteLimits limits, out long bytes)
+    private DiskWriteResult WriteConversation(DiskPrefixStore disk, DiskTriggers trigger, DiskWriteLimits limits)
     {
-        bytes = 0;
+        static DiskWriteResult Refused(string why) => new(0, -1, why);
         if ((Triggers & trigger) == 0)
         {
-            return "conversations are not kept there";
-        }
-        if (!disk.Ready)
-        {
-            return "its index is still loading";
+            return Refused("conversations are not kept there");
         }
         if (_liveNoDisk)
         {
-            return "cache_prompt was false";
+            return Refused("cache_prompt was false");
         }
         if (_kv.Origin > 0)
         {
-            return "its first rows left the sliding window";
+            return Refused("its first rows left the sliding window");
         }
         int want = _livePromptLength > 0 ? Math.Clamp(_livePromptLength - RecurrentCheckpointTail, 0, _kv.Length) : _kv.Length;
         int length = Math.Max(_kv.SettledLength(want), LiveAnchorAt(want)?.Position ?? 0);
         if (length < disk.Options.MinDiskTokens)
         {
-            return $"{length} tokens can be restored, under {disk.Options.MinDiskTokens}";
+            return Refused($"{length} tokens can be restored, under {disk.Options.MinDiskTokens}") with { NotWorth = true };
+        }
+        if (!disk.Ready)
+        {
+            return Refused("its index is still loading");
         }
         if (trigger == DiskTriggers.Replaced && !_returned)
         {
             double again = PrefixScore.Prefill(length, _engine.PrefixRates.PrefillTokensPerSecond), least = disk.Options.SpillUnprovenSeconds;
             if (again < least)
             {
-                return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"no request returned to it so far, and reading its {length} tokens again takes {again:F1} s, under {least:F0} s");
+                return Refused(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"no request returned to it so far, and reading its {length} tokens again takes {again:F1} s, under {least:F0} s"));
             }
             limits = limits with { CapShare = disk.Options.SpillUnprovenCapShare };
         }
@@ -398,17 +398,16 @@ public sealed partial class Session
         {
             _spec?.CatchUpPending();
             DiskWriteResult r = WriteLive(disk, length, trigger, limits);
-            bytes = r.Bytes;
             if (r is { Refusal: null, Bytes: 0 })
             {
                 _engine.Log($"prefix-cache: kept on disk: {length} tokens, all of them there already");
             }
-            return r.Refusal is null ? null : r.Position > 0 ? $"only {r.Position} tokens of it: {r.Refusal}" : r.Refusal;
+            return r;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or OutOfMemoryException or
                                       (InvalidOperationException and not Gpu.DeviceRemovedException))
         {
-            return e.Message;
+            return Refused(e.Message);
         }
     }
 
@@ -469,33 +468,64 @@ public sealed partial class Session
         }
     }
 
-    /// <summary>T5: the live conversation as a job (a readback), or null (empty, <c>cache_prompt: false</c>, too short). One
-    /// too large to wait for the writer in RAM is written here instead, for at most <paramref name="seconds"/>.</summary>
-    internal DiskWriteJob? UnloadJob(double seconds)
+    /// <summary>T5: the session's conversations, the current one and the one held beside it, to be written from their caches
+    /// (<see cref="Engine.SaveAtUnload"/>). None of a request with <c>cache_prompt: false</c>.</summary>
+    internal List<UnloadSave> UnloadSaves(DiskPrefixStore disk)
     {
         using (_engine.Gate.Enter())
         {
-            if (!_disposed && _generation == _engine.Generation)
+            var saves = new List<UnloadSave>();
+            if (_disposed || _generation != _engine.Generation || (Triggers & DiskTriggers.Unload) == 0)
             {
-                EndHold(spill: false); // the long conversation is the one written; the other joins the parked ones
+                return saves;
             }
-            if (_disposed || _generation != _engine.Generation || _kv.Length == 0 || _liveNoDisk ||
-                _engine.DiskStore is not { } disk || (Triggers & DiskTriggers.Unload) == 0)
+            void Add(HeldState s, bool held)
             {
-                return null;
-            }
-            long budget = _engine.PrefixStore?.BudgetBytes ?? 0;
-            if (ParkBytes() > Math.Max(disk.Options.QueueLimit(budget), budget))
-            {
-                if (WriteConversation(disk, DiskTriggers.Unload, new DiskWriteLimits { Seconds = seconds }, out _) is { } refusal)
+                int tokens = s.PromptLength > 0 ? Math.Clamp(s.PromptLength - RecurrentCheckpointTail, 0, s.Kv.Length) : s.Kv.Length;
+                if (tokens > 0 && !s.NoDisk)
                 {
-                    _engine.Log($"prefix-cache: not written to disk ({_kv.Length} tokens): {refusal}");
+                    saves.Add(new UnloadSave(tokens, s.Returned, limits => WriteAtUnload(disk, held, limits)));
                 }
-                return null;
             }
-            SessionSnapshot s = Park();
-            s.Chain = disk.Chain;
-            return JobFor(s, disk, DiskTriggers.Unload, _engine.PrefixRates.PrefillTokensPerSecond, default);
+            Add(CurrentState(), held: false);
+            if (_held is { } h)
+            {
+                Add(h, held: true);
+            }
+            return saves;
+        }
+    }
+
+    private DiskWriteResult WriteAtUnload(DiskPrefixStore disk, bool held, DiskWriteLimits limits)
+    {
+        using (_engine.Gate.Enter())
+        {
+            if (_disposed || _generation != _engine.Generation)
+            {
+                return new DiskWriteResult(0, -1, "the device was lost");
+            }
+            if (!held || _held is not { } h)
+            {
+                return WriteConversation(disk, DiskTriggers.Unload, limits);
+            }
+            _engine.Model.FlushDevices();
+            _spec?.SetAside();
+            HeldState side = CurrentState();
+            UseState(h);
+            try
+            {
+                _spec?.Resume();
+                DiskWriteResult r = WriteConversation(disk, DiskTriggers.Unload, limits);
+                _engine.Model.FlushDevices();
+                _spec?.SetAside();
+                return r;
+            }
+            finally
+            {
+                _held = CurrentState() with { Bytes = h.Bytes, Since = h.Since };
+                UseState(side);
+                _spec?.Resume();
+            }
         }
     }
 

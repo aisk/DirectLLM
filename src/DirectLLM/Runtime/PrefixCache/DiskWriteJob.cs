@@ -29,8 +29,12 @@ internal sealed record DiskTierOptions
     /// <summary>T3: a conversation restored from RAM is written this long after the restore.</summary>
     public double ParkWriteDelaySeconds { get; init; } = 10;
 
-    /// <summary>T5: at most this long of writes at unload.</summary>
+    /// <summary>T5: the time at unload for the conversations that the rule of T6 would not write, together.</summary>
     public double UnloadWriteSeconds { get; init; } = 5;
+
+    /// <summary>T5: the time at unload for all conversations together. One that the rule of T6 would write gets
+    /// <see cref="SpillCostShare"/> of the prefill it saves within it.</summary>
+    public double UnloadTotalSeconds { get; init; } = 60;
 
     /// <summary>Host memory the queued jobs may hold whatever the RAM tier's budget is (a larger budget allows more). A
     /// conversation above it is written straight from the live cache.</summary>
@@ -92,9 +96,18 @@ internal sealed record DiskWriteLimits
     /// <summary>The write stops after twice its estimate, at least a second, and at most this.</summary>
     public required double Seconds { get; init; }
 
-    /// <summary>Stops the write after the file in flight.</summary>
+    /// <summary>Stops the write after the file in flight; at once <see cref="AtUnload"/>.</summary>
     public CancellationToken Cancellation { get; init; }
+
+    /// <summary>The write of an unload: announced in the log, all of <see cref="Seconds"/> may be used, and on a hybrid model
+    /// nothing is started that cannot reach an anchor in that time. Its result says what can be restored even when nothing
+    /// was written, and IO errors are results too.</summary>
+    public bool AtUnload { get; init; }
 }
+
+/// <summary>A conversation to write at unload: the tokens its next prompt likely shares, whether a request returned to it,
+/// and its write within limits.</summary>
+internal sealed record UnloadSave(int Tokens, bool Returned, Func<DiskWriteLimits, DiskWriteResult> Write);
 
 /// <summary>What a write did: the bytes written, the longest prefix of the conversation the folder can restore afterwards
 /// as far as the write knows, and why that is not all of it (null: it is).</summary>
@@ -102,6 +115,9 @@ internal readonly record struct DiskWriteResult(long Bytes, int Position, string
 {
     /// <summary>A background write that made way for one a request waits for: it goes on later.</summary>
     public bool Yielded { get; init; }
+
+    /// <summary>Refused for what the prefix saves, not for what the disk or the time allows.</summary>
+    public bool NotWorth { get; init; }
 }
 
 /// <summary>What the writer writes (docs/design-prefix-cache.md, "Write triggers"): rows [0, <see cref="Length"/>) of
@@ -148,6 +164,14 @@ internal sealed class DiskWriteJob
     public required double PrefillTokensPerSecond { get; init; }
 
     public bool HasMedia { get; init; }
+
+    /// <summary>The same conversation up to the anchor at <paramref name="position"/>.</summary>
+    public DiskWriteJob Until(int position, UInt128 hash) => new()
+    {
+        Rows = Rows, Layouts = Layouts, DraftLayouts = DraftLayouts, Length = position, Root = Root, Boundaries = Boundaries,
+        EndHash = hash, Anchors = Anchors.Where(a => a.Position <= position).ToList(), Trigger = Trigger,
+        PrefillTokensPerSecond = PrefillTokensPerSecond, HasMedia = HasMedia,
+    };
 
     /// <summary>Host bytes the job holds (the queue's bound).</summary>
     public long HeldBytes { get; init; }

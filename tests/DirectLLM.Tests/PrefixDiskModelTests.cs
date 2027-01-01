@@ -120,7 +120,7 @@ public sealed class PrefixDiskModelTests : IDisposable
             Assert.Empty(first.DiskStore!.Nodes); // nothing before the unload
             if (sessionFirst)
             {
-                first.QueueUnloadWrites();
+                first.SaveAtUnload();
                 s.Dispose();
             }
             first.Dispose();

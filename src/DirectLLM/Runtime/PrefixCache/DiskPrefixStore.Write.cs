@@ -110,7 +110,12 @@ internal sealed partial class DiskPrefixStore
             bool yielded = false;
             try
             {
-                yielded = Write(job, null).Yielded;
+                DiskWriteResult r = Write(job, null);
+                yielded = r.Yielded;
+                if (_abort && !yielded && r is { Refusal: { } why, NotWorth: false })
+                {
+                    WarnNotSaved(job, why);
+                }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
@@ -136,6 +141,28 @@ internal sealed partial class DiskPrefixStore
     /// after the file it is at, and the write stops at its deadline or when it is cancelled, after the last whole file (a
     /// file under way at the deadline is given up). Throws as file IO does.</summary>
     internal DiskWriteResult WriteNow(DiskWriteJob job, DiskWriteLimits limits)
+    {
+        if (!limits.AtUnload)
+        {
+            return WriteWaiting(job, limits);
+        }
+        DiskWriteResult r;
+        try
+        {
+            r = limits.Cancellation.IsCancellationRequested ? new DiskWriteResult(0, 0, CutShort)
+                : limits.Seconds <= 0 ? new DiskWriteResult(0, 0, "no time was left for it")
+                : WriteWaiting(job, limits);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            r = new DiskWriteResult(0, 0, e.Message);
+        }
+        return r.Refusal is null ? r : r with { Position = Math.Max(r.Position, Restorable(job)) };
+    }
+
+    private const string CutShort = "cut short";
+
+    private DiskWriteResult WriteWaiting(DiskWriteJob job, DiskWriteLimits limits)
     {
         long start = Time.GetTimestamp();
         lock (_jobs)
@@ -164,7 +191,7 @@ internal sealed partial class DiskPrefixStore
                 // Perhaps with the writer still at its file; nothing may be reserved or evicted for this write.
                 _writingNow = false;
                 Monitor.PulseAll(_jobs);
-                return new DiskWriteResult(0, 0, "cancelled");
+                return new DiskWriteResult(0, 0, limits.AtUnload ? CutShort : "cancelled");
             }
         }
         try
@@ -185,7 +212,7 @@ internal sealed partial class DiskPrefixStore
     private string? StopReason(DiskWriteLimits? limits, long start, double deadline) =>
         _abort ? "the disk cache closes"
         : limits is null ? (_writingNow && !_stopping ? "a request waits for another write" : null)
-        : limits.Cancellation.IsCancellationRequested ? "cancelled"
+        : limits.Cancellation.IsCancellationRequested ? (limits.AtUnload ? CutShort : "cancelled")
         : Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : null;
 
     private static string SlowDisk(double deadline) =>
@@ -246,7 +273,7 @@ internal sealed partial class DiskPrefixStore
         int perExtent = DiskFormat.ExtentBlocks(blockBytes);
         if (!Admits(job.Length, estimate, job.PrefillTokensPerSecond, ReadBytesPerSecond ?? 1e9, Options, out string? refusal))
         {
-            return new DiskWriteResult(0, 0, refusal);
+            return new DiskWriteResult(0, 0, refusal) { NotWorth = true };
         }
         // A drive's rates are not measured before it is used; 0.2 GB/s is a slow SATA SSD.
         const double Slow = 0.2e9;
@@ -257,7 +284,7 @@ internal sealed partial class DiskPrefixStore
             out double cost, out double saved))
         {
             string reason = $"it would not be restored: {DiskRestorePolicy.Estimate(cost, saved)}";
-            return limits is null && !FirstRefusal(job) ? new DiskWriteResult(0, 0, reason) : Refused(reason);
+            return (limits is null && !FirstRefusal(job) ? new DiskWriteResult(0, 0, reason) : Refused(reason)) with { NotWorth = true };
         }
         // Where this chain's whole blocks already on disk end; the tail block is rewritten as part of the new extents.
         (int covered, HashSet<DiskNode> extended) = Covered(job);
@@ -286,9 +313,31 @@ internal sealed partial class DiskPrefixStore
                     (tail ? DiskFormat.Pad(tailBytes) + DiskFormat.Page : 0);
         double deadline = double.PositiveInfinity;
         double rate = double.IsNaN(_writeRate) ? ReadBytesPerSecond ?? Slow : _writeRate;
-        if (limits is not null)
+        double estimated = PrefixScore.Transfer(need, rate);
+        if (limits is { AtUnload: true })
         {
-            double seconds = PrefixScore.Transfer(need, rate), prefill = PrefixScore.Prefill(job.Length, job.PrefillTokensPerSecond);
+            if (estimated > limits.Seconds && job.Layouts.Any(l => l.Kind == KvLayerKind.Recurrent))
+            {
+                // Rows without an anchor after them cannot be restored: to the last one that is worth it instead, or nothing.
+                string late = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"writing {MiB(need)} would take about {estimated:F0} s, and there are {limits.Seconds:F0} s for it");
+                foreach (var a in job.Anchors.Where(a => a.Position < job.Length &&
+                             PrefixScore.Prefill(a.Position, job.PrefillTokensPerSecond) >= Options.SpillUnprovenSeconds)
+                             .OrderByDescending(a => a.Position))
+                {
+                    DiskWriteResult r = Write(job.Until(a.Position, a.Hash), limits);
+                    if (r.Refusal is null || r.Bytes > 0)
+                    {
+                        return r with { Refusal = r.Refusal ?? late };
+                    }
+                }
+                return Refused(late);
+            }
+            deadline = limits.Seconds;
+        }
+        else if (limits is not null)
+        {
+            double seconds = estimated, prefill = PrefixScore.Prefill(job.Length, job.PrefillTokensPerSecond);
             if (seconds > limits.CostShare * prefill)
             {
                 return Refused(string.Create(System.Globalization.CultureInfo.InvariantCulture,
@@ -314,6 +363,10 @@ internal sealed partial class DiskPrefixStore
             {
                 return Refused(refusal!);
             }
+            if (limits is { AtUnload: true })
+            {
+                _log(SavingLine(job.Length, estimated));
+            }
             while ((stopped = StopReason(limits, start, deadline)) is null)
             {
                 if (todo.TryPeek(out var a) && a.Position <= reached)
@@ -327,7 +380,8 @@ internal sealed partial class DiskPrefixStore
                 {
                     int end = Math.Min(job.Length, reached + perExtent * DiskFormat.BlockTokens);
                     written += WriteExtent(job, reached, end, draftLayouts,
-                        () => Time.GetElapsedTime(start).TotalSeconds >= deadline, ref spent);
+                        () => _giveUp || Time.GetElapsedTime(start).TotalSeconds >= deadline ||
+                              limits is { AtUnload: true, Cancellation.IsCancellationRequested: true }, ref spent);
                     reached = end;
                 }
                 else if (tail)
@@ -345,7 +399,7 @@ internal sealed partial class DiskPrefixStore
         }
         catch (DeadlineException)
         {
-            stopped = SlowDisk(deadline);
+            stopped = Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : CutShort;
         }
         finally
         {
@@ -380,6 +434,50 @@ internal sealed partial class DiskPrefixStore
                  $"{elapsed:F2} s): {why}" + (stopped is null ? "" : $", stopped: {stopped}"));
         }
         return new DiskWriteResult(written, position, stopped) { Yielded = stopped is not null && limits is null && !_abort };
+    }
+
+    internal const string LogPrefix = "prefix-cache: ", SavingPrefix = LogPrefix + "saving ";
+
+    /// <summary>What an unload says before it writes a conversation; hosts show it by <see cref="SavingPrefix"/>.</summary>
+    internal static string SavingLine(int tokens, double seconds) =>
+        $"{SavingPrefix}a conversation of {tokens} tokens to disk, " + (seconds < 1 ? "under 1 s" : $"about {Math.Ceiling(seconds):F0} s");
+
+    /// <summary>The warning about a conversation that the next load does not find whole; <paramref name="restorable"/> is
+    /// negative when that is not known.</summary>
+    internal static string NotSavedLine(int tokens, int restorable, string why) =>
+        $"prefix-cache: a conversation of {tokens} tokens was not saved whole ({why})" +
+        (restorable < 0 ? "" : $": the next load can restore {restorable} tokens of it");
+
+    private void WarnNotSaved(DiskWriteJob job, string why)
+    {
+        if (job.Trigger is DiskTriggers.Evicted or DiskTriggers.ReturnedTo && Restorable(job) is var kept && kept < job.Length)
+        {
+            _warn(NotSavedLine(job.Length, kept, why));
+        }
+    }
+
+    /// <summary>The longest prefix of <paramref name="job"/>'s conversation that the folder can restore now.</summary>
+    internal int Restorable(DiskWriteJob job)
+    {
+        int rows = job.Length % DiskFormat.BlockTokens != 0 && Has(DiskNodeKind.Extent, job.EndHash) ? job.Length : Covered(job).End;
+        return !job.Layouts.Any(l => l.Kind == KvLayerKind.Recurrent) ? rows
+            : rows >= job.Length && Has(DiskNodeKind.Anchor, job.EndHash) ? job.Length
+            : job.Anchors.Where(a => a.Position <= rows && Has(DiskNodeKind.Anchor, a.Hash)).Select(a => a.Position).DefaultIfEmpty(0).Max();
+    }
+
+    /// <summary>Takes the conversations out of the queue (T3, T4) for an unload, which writes the most valuable first.</summary>
+    internal List<DiskWriteJob> TakeConversations()
+    {
+        lock (_jobs)
+        {
+            List<DiskWriteJob> taken = _jobs.Where(j => j.Trigger is DiskTriggers.Evicted or DiskTriggers.ReturnedTo).ToList();
+            foreach (DiskWriteJob j in taken)
+            {
+                _jobs.Remove(j);
+                _queuedBytes -= j.HeldBytes;
+            }
+            return taken;
+        }
     }
 
     /// <summary>The ends of the background jobs that the restore rule refused, by trigger.</summary>

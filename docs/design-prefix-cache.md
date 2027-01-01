@@ -206,7 +206,7 @@ Not in the key: the context size (a prefix of `p` tokens fits any context of at 
 | T2 seen twice | The prefix where the prompt left another conversation (live or parked) inside that one's prompt | As T1 |
 | T3 returned to | A parked conversation restored for the first time | 10 s after the restore (`ParkWriteDelaySeconds`) |
 | T4 evicted | An entry the RAM budget evicts (not one superseded or evicted under RAM pressure) | At once; dropped when the queue would hold more than 1 GiB (`MaxQueuedBytes`; 256 MiB without a RAM budget) or, if that is more, a quarter of the RAM budget |
-| T5 unload | The live conversation, then the parked ones, most used first | At a graceful unload or exit, for at most 5 s (`UnloadWriteSeconds`) |
+| T5 unload | The conversations of the open sessions, the parked ones and those queued for the writer, the most valuable first | At a graceful unload or exit: [the unload waits](#saving-at-unload) |
 | T6 replaced | A conversation that a request replaces, or a held one that gives way, when neither VRAM nor the RAM budget keeps it, and it came back before or takes 30 s to read | Before it is replaced: [the request waits](#a-conversation-that-only-the-disk-can-keep) |
 
 The scope setting limits the disk to T1 and T2 ("System prompts and tools only"); the default is all six. `--debug prefix-disk-write=T1+T3` picks triggers. A raw prompt has no end of turn and so no stable head. On a hybrid model T1 and T2 need a live anchor exactly at the end of the prefix. T3 to T6 write up to the restore point 4 tokens before the end of the last prompt, where the next turn diverges, with the states there as a tail anchor.
@@ -239,6 +239,16 @@ At a 256K context the experts and the KV leave no RAM to park in, and the conver
 - **Refused** by the cap, the room, the cost, the deadline or an IO error, or for a conversation with a `cache_prompt: false` prompt or dropped window rows: the conversation is dropped as before, and its log line gives the reason.
 
 The restore still assembles the prefix in host memory before the upload. One larger than the RAM budget is restored only when that leaves 1 GiB of RAM and commit.
+
+### Saving at unload
+
+An exit, a model switch and a reload with other settings write the conversations before the engine goes (`Engine.SaveAtUnload`), one after the other on the unloading thread, straight from the live and held caches and the parked entries:
+
+- **Order.** First those T6 would write (a request returned to them, or reading them again takes 30 s), the longest first, then the others.
+- **Time.** Each of the first kind gets a quarter of the prefill it saves, at least 5 s. The others get 5 s together (`UnloadWriteSeconds`), and all of them 60 s (`UnloadTotalSeconds`). 200K tokens of a 35B hybrid take about 10 s on a SATA SSD (*derived*).
+- **No useless writes.** On a hybrid model rows without an anchor after them cannot be restored. When the estimate says that the anchor at the end comes too late, the write goes up to the last earlier anchor that still saves 30 s of prefill, or does not start.
+- **What the user sees.** One line before each write ("saving a conversation of 200000 tokens to disk, about 10 s"): in the console, in the app's log, and in the app's model status during a model switch. One warning for each conversation that is not kept whole, with the reason and the tokens that the next load can restore. Conversations that are not worth a file by the rules above get a plain log line.
+- **Cut short.** A second Ctrl+C in `dllm serve`, Quit again from the app's tray menu, or starting the app again while it quits. The file at hand is given up; whole files stay. When the console window closes or Windows shuts down, which leave about 5 s, `dllm serve` cuts it after 3 s. The app saves nothing when Windows ends the session.
 
 ## Disk budget
 
@@ -408,6 +418,7 @@ Drives of the dev machine: two SATA SSDs read 547 and 552 MB/s (`dllm cache benc
 | Idea | Expected gain | Gate |
 |---|---|---|
 | **Pipelined disk read**: several reads in flight, uploading checked blocks while the next ones are read | The total close to the slower of disk and upload. On a SATA SSD at most the upload (0.14 s of 1.5 s) | A measurement on an NVMe drive |
+| **Anchors on the way**: while a long hybrid conversation is written, more anchors than the one at its end | A write that is cut short still leaves most of it restorable | Unloads that are cut short in practice |
 | **Dropped conversations**: remember the hash of a conversation that was dropped, so that a second prefill of it proves that it comes back (T6) | One prefill less for a conversation of under 30 s that returns | Such conversations in practice |
 | **Prefetch**: read a queued prompt's extents (at most 512 MiB) while another request runs | The read time of that request (1 to 1.6 s on SATA) | As the pipelined read |
 | **Idle preload**: after a load, read the best-scoring head whose restore takes over 0.5 s into RAM | The first request restores at upload speed | As the pipelined read |

@@ -23,6 +23,9 @@ internal sealed partial class DiskPrefixStore : IDisposable
     private readonly List<DiskWriteJob> _jobs = new();
     private long _queuedBytes;
     private bool _stopping, _abort, _disposed;
+
+    /// <summary>The close was cut short: the file at hand is given up.</summary>
+    private volatile bool _giveUp;
     private bool _writing;
     private bool _drainNow;
     private volatile bool _writingNow; // a request waits for a write (WriteNow): the writer thread makes way
@@ -287,8 +290,8 @@ internal sealed partial class DiskPrefixStore : IDisposable
     // ------------------------------------------------------------------ close
 
     /// <summary>Writes what is queued for at most <paramref name="timeout"/>, then stops the writer, compacts the index
-    /// (when the lock is free) and closes the journal.</summary>
-    public void Close(TimeSpan timeout)
+    /// (when the lock is free) and closes the journal. <paramref name="cut"/> stops the writer at once.</summary>
+    public void Close(TimeSpan timeout, CancellationToken cut = default)
     {
         if (_disposed)
         {
@@ -296,17 +299,31 @@ internal sealed partial class DiskPrefixStore : IDisposable
         }
         lock (_jobs)
         {
+            _giveUp = _abort = cut.IsCancellationRequested;
             _stopping = true;
             Monitor.PulseAll(_jobs);
         }
-        if (!_writer.Join(timeout))
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        TimeSpan last = timeout + TimeSpan.FromSeconds(30); // for the file at hand
+        while (!_writer.Join(20) && sw.Elapsed < last)
         {
-            lock (_jobs)
+            _giveUp = cut.IsCancellationRequested;
+            if (!_abort && (_giveUp || sw.Elapsed >= timeout))
             {
-                _abort = true;
-                Monitor.PulseAll(_jobs);
+                lock (_jobs)
+                {
+                    _abort = true;
+                    Monitor.PulseAll(_jobs);
+                }
             }
-            _writer.Join(TimeSpan.FromSeconds(30));
+        }
+        lock (_jobs)
+        {
+            foreach (DiskWriteJob job in _jobs)
+            {
+                WarnNotSaved(job, "no time was left for it");
+            }
+            _jobs.Clear();
         }
         _disposed = true;
         Ledger.Flush();
