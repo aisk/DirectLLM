@@ -110,6 +110,11 @@ public class ShellViewModelTests
         Assert.Equal(("CPU only", "CPU only", "none"), (cpu.Device, cpu.Placement, cpu.Vram));
         Assert.Equal("est. 210 tok/s", cpu.Speed);
 
+        PlanSummary kv = SamplePlan() with { KvBytes = 1UL << 30, KvF16Bytes = 2UL << 30 };
+        Assert.Equal("f16: 1.00 GiB at this context", Plan(kv).Kv);
+        Assert.Equal("q8: 1.00 GiB at this context (2.00 GiB as f16)", Plan(kv with { KvName = "q8" }).Kv);
+        Assert.Equal("f16: 1.00 GiB at this context (no q8)", Plan(kv with { KvRefusal = "no q8" }).Kv);
+
         PlanSummary moe = SamplePlan() with { ExpertCount = 128, ExpertUsedCount = 8, Experts = new(ExpertMode.Cache, 12, 0) };
         Assert.Contains("128 experts of which 8 per token", Plan(moe).Model);
         Assert.Equal("28/28 layers on the GPU, experts cached in VRAM (12 slots)", Plan(moe).Placement);

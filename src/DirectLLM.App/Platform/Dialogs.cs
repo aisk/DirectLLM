@@ -228,7 +228,8 @@ public sealed class Dialogs(Func<Window> windowOf) : IDialogs
                 .. plan.Quant.Length > 0 ? [(Loc.Get("Plan_LabelQuant"), plan.Quant)] : Array.Empty<(string, string)>(),
                 (Loc.Get("Plan_LabelDevice"), plan.Device),
                 (Loc.Get("Plan_LabelPlacement"), plan.Placement), (Loc.Get("Plan_LabelVram"), plan.Vram), (Loc.Get("Plan_LabelRam"), plan.Ram),
-                (Loc.Get("Plan_LabelContext"), plan.Context), (Loc.Get("Plan_LabelSpeed"), plan.Speed),
+                (Loc.Get("Plan_LabelContext"), plan.Context), (Loc.Get("Plan_LabelKv"), plan.Kv),
+                (Loc.Get("Plan_LabelSpeed"), plan.Speed),
                 (Loc.Get("Plan_LabelAgents"), plan.Agents),
             ];
             for (int i = 0; i < items.Length; i++)

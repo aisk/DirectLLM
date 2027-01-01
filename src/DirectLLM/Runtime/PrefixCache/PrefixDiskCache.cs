@@ -8,9 +8,10 @@ namespace DirectLLM.Runtime.PrefixCache;
 internal sealed record PrefixDiskEntry(string Kind, int First, int End, long Bytes, int Hits, DateTimeOffset LastUse,
     double Uses, double SavedSeconds);
 
-/// <summary>One model's identity folder: its key, the model file it was written for, its files.</summary>
+/// <summary>One model's identity folder: its key, the model file it was written for, its files, and the KV type they
+/// were written with ("f16" or "q8").</summary>
 internal sealed record PrefixDiskModel(string Key, string? ModelFile, string? Quant, long Bytes,
-    IReadOnlyList<PrefixDiskEntry> Entries);
+    IReadOnlyList<PrefixDiskEntry> Entries, string? KvType = null);
 
 /// <summary>The cache folder: its path, its size, the volume's free space and kind, and per model what it holds.</summary>
 internal sealed record PrefixDiskFolder(string Path, bool Exists, long Bytes, long FreeBytes, bool? HardDisk,
@@ -64,11 +65,12 @@ internal static class PrefixDiskCache
                 index.ApplyJournal(j);
             }
             DiskPrefixStore.Reconcile(index, dir, now, null, repair: false);
-            (string? file, string? quant) = ReadIdentity(Path.Combine(dir, DiskPrefixStore.IdentityJson));
+            (string? file, string? quant, string? kv) = ReadIdentity(Path.Combine(dir, DiskPrefixStore.IdentityJson));
             var entries = index.Nodes.Values.OrderBy(n => n.Kind).ThenBy(n => n.First).Select(n => new PrefixDiskEntry(
                 n.Kind == DiskNodeKind.Extent ? "kv" : "anchor", n.First, n.End, n.Bytes, n.Hits, n.Uses.Last,
                 PrefixScore.Decayed(n.Uses, now, PrefixScore.DiskHalfLife), n.Saved)).ToList();
-            models.Add(new PrefixDiskModel(Path.GetFileName(dir), file, quant, DiskPrefixStore.FolderBytes(dir), entries));
+            models.Add(new PrefixDiskModel(Path.GetFileName(dir), file, quant, DiskPrefixStore.FolderBytes(dir), entries,
+                kv == Model.KvFormats.Q8Head.Id ? Model.KvFormats.Q8Head.Name : kv));
         }
         return new PrefixDiskFolder(root, true, DiskPrefixStore.FolderBytes(root), free, hdd, models)
         {
@@ -76,22 +78,22 @@ internal static class PrefixDiskCache
         };
     }
 
-    private static (string? File, string? Quant) ReadIdentity(string path)
+    private static (string? File, string? Quant, string? Kv) ReadIdentity(string path)
     {
         try
         {
             JsonNode? j = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) : null;
-            return (j?["file"]?.GetValue<string>(), j?["quant"]?.GetValue<string>());
+            return (j?["file"]?.GetValue<string>(), j?["quant"]?.GetValue<string>(), j?["kv_format"]?.GetValue<string>());
         }
         catch (Exception e) when (e is IOException or System.Text.Json.JsonException or InvalidOperationException)
         {
-            return (null, null);
+            return (null, null, null);
         }
     }
 
     /// <summary>Deletes every model's files, or those of <paramref name="modelPath"/> (its identities with no adapters
-    /// and no vision encoder, every KV type's), under the folder's lock; returns the bytes freed. A running engine on the folder sees misses
-    /// from then on.</summary>
+    /// and no vision encoder, every KV type's), under the folder's lock; returns the bytes freed. A running engine on the
+    /// folder sees misses from then on.</summary>
     public static long Clear(string? directory, string? modelPath = null)
     {
         string root = Resolve(directory);

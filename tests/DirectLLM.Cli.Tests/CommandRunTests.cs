@@ -51,6 +51,43 @@ public class CommandRunTests
         }
     }
 
+    /// <summary>q8 with its simulation is refused when the line is parsed, from the flag and from DLLM_DEBUG.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Q8WithKvSimIsAParseError(bool flag)
+    {
+        string? before = Environment.GetEnvironmentVariable("DLLM_DEBUG");
+        try
+        {
+            Environment.SetEnvironmentVariable("DLLM_DEBUG", flag ? null : "kv-sim=kv-rot");
+            string[] debug = flag ? ["--debug", "kv-sim=kv-rot"] : [];
+            CliRunner.Result r = await CliRunner.RunAsync(["plan", "-m", TinyModelPath, "--device", "cpu", "--kv-type", "q8", .. debug]);
+            Assert.NotEqual(0, r.Exit);
+            Assert.Contains("--kv-type: the debug key kv-sim", r.Err);
+            Assert.DoesNotContain("Unhandled", r.Err);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("DLLM_DEBUG", before);
+        }
+    }
+
+    /// <summary><c>dev kvq</c> measures the q8 cache, and refuses a model that would keep fp16.</summary>
+    [Fact]
+    public async Task KvqMeasuresQ8OrSaysWhyNot()
+    {
+        using var cal = new CliRunner.CalibratedCpu(Threads);
+        string[] Args(string model) => ["dev", "kvq", "-m", model, "--device", "cpu", "-t", $"{Threads}", "--at", "64", "--positions", "16", "--variants", "type:q8"];
+        CliRunner.Result no = await CliRunner.RunAsync(Args(TinyModelPath));
+        Assert.Equal(1, no.Exit);
+        Assert.Contains("head dim 32 is not a multiple of 64", no.Err);
+        Assert.DoesNotContain("type:q8 |", no.Out);
+        CliRunner.Result yes = await CliRunner.RunAsync(Args(TinyModel.Qwen3HeadDim64.File.Path));
+        Assert.True(yes.Exit == 0, yes.ToString());
+        Assert.Contains("| type:q8 | 64 |", yes.Out);
+    }
+
     [Fact]
     public async Task PlanOfAMissingFileIsAParseError()
     {

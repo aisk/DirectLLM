@@ -69,6 +69,13 @@ public sealed partial class PlanViewModel : ObservableObject
 
     public string Context => Summary is { } s ? Loc.Format("Plan_ContextTokens", s.ContextSize) : "";
 
+    /// <summary>The KV cache's type and its bytes at the plan's context; for q8 also what f16 would take, or why the
+    /// model keeps f16.</summary>
+    public string Kv => Summary is not { } s ? ""
+        : s.KvRefusal is { } why ? Loc.Format("Plan_KvRefused", Models.Format.GiB(s.KvBytes, 2), why)
+        : s.KvName == "q8" ? Loc.Format("Plan_KvQ8", Models.Format.GiB(s.KvBytes, 2), Models.Format.GiB(s.KvF16Bytes, 2))
+        : Loc.Format("Plan_Kv", Models.Format.GiB(s.KvBytes, 2));
+
     /// <summary>The estimate of the plan's side, beside it the CPU's when the plan uses the GPU.</summary>
     public string Speed
     {

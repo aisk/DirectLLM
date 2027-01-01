@@ -1,5 +1,7 @@
 using System.CommandLine;
 using System.Globalization;
+using DirectLLM.Hosting;
+using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.PrefixCache;
 
@@ -47,7 +49,7 @@ internal static class CacheCommand
             foreach (PrefixDiskModel model in f.Models.Where(x => only is null || only.Contains(x.Key)))
             {
                 Console.WriteLine();
-                Console.WriteLine($"{model.ModelFile ?? "(unknown model)"} {model.Quant} [{model.Key}]: {Size(model.Bytes)}");
+                Console.WriteLine($"{model.ModelFile ?? "(unknown model)"} {model.Quant}{(model.KvType is { } kv ? $" KV {kv}" : "")} [{model.Key}]: {Size(model.Bytes)}");
                 if (model.Entries.Count == 0)
                 {
                     continue;
@@ -93,9 +95,11 @@ internal static class CacheCommand
             Description = "The model's prefill rate in tokens per second, for the break-even (default 1000)",
             DefaultValueFactory = _ => 1000,
         };
+        var kvType = new Option<string?>("--kv-type") { Description = "The KV type to estimate the restore for: f16 (the default) or q8" };
+        kvType.AcceptOnlyFromAmong("f16", "q8");
         var cmd = new Command("bench", "Measure the folder's drive (an unbuffered read) and print what a 20K-token restore costs there")
         {
-            Dir, ModelFile, prefill,
+            Dir, ModelFile, kvType, prefill,
         };
         cmd.SetAction(r =>
         {
@@ -104,15 +108,17 @@ internal static class CacheCommand
             double rate = PrefixDiskCache.MeasureReadSpeed(root, useCache: false);
             Console.WriteLine($"folder: {root} ({(hdd switch { true => "hard disk", false => "SSD", _ => "unknown drive" })})");
             Console.WriteLine($"read speed: {Rate(rate)}");
-            long perToken = 36 << 10; // Qwen3.5-9B: 36 KiB of KV rows a token
-            string model = "a model with 36 KiB of KV a token (Qwen3.5-9B)";
+            KvType type = LoadSettings.ParseKvType(r.GetValue(kvType));
+            // Qwen3.5-9B: 36 KiB of fp16 KV rows a token, in heads of 256 values.
+            long perToken = (36L << 10) * KvFormats.For(type, 256).K.HeadBytes(256) / KvFormat.F16.HeadBytes(256);
+            string model = $"a model with {(perToken / 1024.0).ToString("0.#", CultureInfo.InvariantCulture)} KiB of KV a token (Qwen3.5-9B)";
             if (r.GetValue(ModelFile) is { } path)
             {
-                using Engine e = Engine.Load(path, new EngineOptions { Context = 1024, Device = ComputeDevice.Cpu, PrefixCacheBytes = 0, Log = _ => { } });
+                using Engine e = Engine.Load(path, new EngineOptions { Context = 1024, Device = ComputeDevice.Cpu, PrefixCacheBytes = 0, KvType = type, Log = _ => { } });
                 using (e.CreateSession())
                 {
                 }
-                Print(Path.GetFileName(path), e.PrefixRestoreBytes(20480) ?? 20480 * perToken, rate, r.GetValue(prefill));
+                Print($"{Path.GetFileName(path)} (KV {e.Config.Kv.Name})", e.PrefixRestoreBytes(20480) ?? 20480 * perToken, rate, r.GetValue(prefill));
                 return 0;
             }
             Print(model, 20480 * perToken, rate, r.GetValue(prefill));

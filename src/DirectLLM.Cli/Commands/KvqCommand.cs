@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Diagnostics;
 using System.Globalization;
+using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Tokenizer;
 
@@ -68,6 +69,11 @@ internal static class KvqCommand
                 using Engine engine = Engine.Load(r.GetValue(CliOptions.Model)!, options);
                 if (isReference)
                 {
+                    if (runs.Contains("type:q8") && KvFormats.Refusal(KvType.Q8, engine.Config.HeadDim) is { } refusal)
+                    {
+                        Console.Error.WriteLine($"error: type:q8 would compare f16 with f16 ({refusal})");
+                        return 1;
+                    }
                     Console.Error.WriteLine($"{engine.Config.Name}: {engine.DeviceSummary}");
                 }
                 int vocab = engine.Config.VocabSize;
@@ -128,6 +134,7 @@ internal static class KvqCommand
             {
                 Console.WriteLine("needle " + line);
             }
+            return 0;
         });
         return cmd;
     }

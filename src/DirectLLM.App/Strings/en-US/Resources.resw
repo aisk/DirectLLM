@@ -1244,6 +1244,19 @@ Result:
   <data name="Plan_LabelContext" xml:space="preserve">
     <value>Context</value>
   </data>
+  <data name="Plan_LabelKv" xml:space="preserve">
+    <value>Conversation memory</value>
+  </data>
+  <data name="Plan_Kv" xml:space="preserve">
+    <value>f16: {0} at this context</value>
+  </data>
+  <data name="Plan_KvQ8" xml:space="preserve">
+    <value>q8: {0} at this context ({1} as f16)</value>
+  </data>
+  <data name="Plan_KvRefused" xml:space="preserve">
+    <value>f16: {0} at this context ({1})</value>
+    <comment>{1}: the engine's reason (English).</comment>
+  </data>
   <data name="Plan_LabelDevice" xml:space="preserve">
     <value>Device</value>
   </data>
@@ -1787,7 +1800,7 @@ Result:
     <value>Conversation memory format</value>
   </data>
   <data name="Settings_KvTypeHint.Text" xml:space="preserve">
-    <value>f16 (the default) or q8: q8 takes about half the memory for the same conversation length, with a small loss of accuracy, and some models answer more slowly</value>
+    <value>f16 (the default) or q8: q8 takes about half the memory for the same conversation length, but the most likely token differed at about 2 to 5 of 100 positions in our measurements (more on some models), and some models answer more slowly. Applies from the next load</value>
   </data>
   <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
     <value>Conversation memory format</value>

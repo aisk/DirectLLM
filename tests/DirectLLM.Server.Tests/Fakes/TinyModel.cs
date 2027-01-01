@@ -49,9 +49,10 @@ internal static class TinyModel
         Load("tiny-qwen3-qwen35-template", "{# <|im_start|> <|im_end|> enable_thinking is defined and enable_thinking is true #}"));
 
     /// <summary>Writes the model (once per content) and loads it on the CPU. The engine lives for the test process.</summary>
-    private static Engine Load(string name, string template, int context = Context, (string Text, int Type)[]? specials = null)
+    private static Engine Load(string name, string template, int context = Context, (string Text, int Type)[]? specials = null,
+        int headDim = HeadDim)
     {
-        byte[] bytes = Build(name, template, Math.Max(4096, context), specials ?? Specials);
+        byte[] bytes = Build(name, template, Math.Max(4096, context), specials ?? Specials, headDim);
         string dir = Path.Combine(Path.GetTempPath(), "dllm-server-tests");
         Directory.CreateDirectory(dir);
         string path = Path.Combine(dir, $"{name}-{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..12]}.gguf");
@@ -88,7 +89,16 @@ internal static class TinyModel
     public static Engine LoadQwen35Flavour() =>
         Engine.Load(Qwen35Flavour.File.Path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, Log = _ => { } });
 
-    private static byte[] Build(string name, string template, int contextLength, (string Text, int Type)[] specials)
+    /// <summary>The Qwen3 model with heads of 64 values, the smallest the KV type q8 takes.</summary>
+    public static Engine Qwen3HeadDim64 => s_wide.Value;
+
+    private static readonly Lazy<Engine> s_wide = new(() => Load("tiny-qwen3-hd64", "{# <|im_start|> <|im_end|> #}", headDim: 64));
+
+    /// <summary>A new engine over the file of <see cref="Qwen3HeadDim64"/>, the caller's to dispose.</summary>
+    public static Engine LoadQwen3HeadDim64(KvType kv) =>
+        Engine.Load(Qwen3HeadDim64.File.Path, new EngineOptions { Context = Context, Device = ComputeDevice.Cpu, KvType = kv, Log = _ => { } });
+
+    private static byte[] Build(string name, string template, int contextLength, (string Text, int Type)[] specials, int headDim)
     {
         var tokens = new List<string>();
         var types = new List<int>();
@@ -112,8 +122,8 @@ internal static class TinyModel
         w.Add("qwen3.feed_forward_length", Ff);
         w.Add("qwen3.attention.head_count", Heads);
         w.Add("qwen3.attention.head_count_kv", Heads);
-        w.Add("qwen3.attention.key_length", HeadDim);
-        w.Add("qwen3.attention.value_length", HeadDim);
+        w.Add("qwen3.attention.key_length", headDim);
+        w.Add("qwen3.attention.value_length", headDim);
         w.Add("qwen3.attention.layer_norm_rms_epsilon", 1e-6f);
         w.Add("qwen3.rope.freq_base", 1000000f);
         w.Add("tokenizer.ggml.model", "gpt2");
@@ -133,12 +143,12 @@ internal static class TinyModel
         Ones("output_norm.weight", [Embd]);
         Random("output.weight", [Embd, vocab]);
         Ones("blk.0.attn_norm.weight", [Embd]);
-        Random("blk.0.attn_q.weight", [Embd, Heads * HeadDim]);
-        Random("blk.0.attn_k.weight", [Embd, Heads * HeadDim]);
-        Random("blk.0.attn_v.weight", [Embd, Heads * HeadDim]);
-        Random("blk.0.attn_output.weight", [Heads * HeadDim, Embd]);
-        Ones("blk.0.attn_q_norm.weight", [HeadDim]);
-        Ones("blk.0.attn_k_norm.weight", [HeadDim]);
+        Random("blk.0.attn_q.weight", [Embd, Heads * headDim]);
+        Random("blk.0.attn_k.weight", [Embd, Heads * headDim]);
+        Random("blk.0.attn_v.weight", [Embd, Heads * headDim]);
+        Random("blk.0.attn_output.weight", [Heads * headDim, Embd]);
+        Ones("blk.0.attn_q_norm.weight", [headDim]);
+        Ones("blk.0.attn_k_norm.weight", [headDim]);
         Ones("blk.0.ffn_norm.weight", [Embd]);
         Random("blk.0.ffn_gate.weight", [Embd, Ff]);
         Random("blk.0.ffn_up.weight", [Embd, Ff]);

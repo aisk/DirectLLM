@@ -381,6 +381,34 @@ public class ContextLimitTests
         Assert.StartsWith($"Context {Ctx} (planned, auto)", host.Context!.Line());
     }
 
+    /// <summary>The KV type of the loaded model; and a context planned for one type is not shown once the options ask
+    /// for the other.</summary>
+    [Fact]
+    public async Task HealthNamesTheKvTypeAndForgetsAPlanForAnother()
+    {
+        EngineOptions options = new() { Context = Ctx, Device = ComputeDevice.Cpu };
+        await using var host = new EngineHost(new EngineHostOptions
+        {
+            Load = (_, _, _) => TinyModel.LoadQwen3HeadDim64(KvType.Q8), Calibrate = (_, _, _) => false,
+        });
+        host.OptionsFor = _ => options;
+        string path = TinyModel.Qwen3HeadDim64.File.Path;
+        await host.UseAsync(path);
+        await using FakeServer fx = await FakeServer.StartAsync(host);
+        await host.PlanAsync(path);
+        Assert.Equal("f16", (string?)(await Health(fx.Client))["context"]!["kv"]);
+
+        options = options with { KvType = KvType.Q8 };
+        Assert.Null((await Health(fx.Client))["context"]);
+        await host.PlanAsync(path);
+        JsonNode planned = (await Health(fx.Client))["context"]!;
+        Assert.Equal(("q8", true), ((string?)planned["kv"], (bool)planned["planned"]!));
+
+        await host.LoadAsync();
+        JsonNode loaded = (await Health(fx.Client))["context"]!;
+        Assert.Equal(("q8", false), ((string?)loaded["kv"], (bool)loaded["planned"]!));
+    }
+
     /// <summary>A stream whose request could not be read once it had started (here: refused after a lazy load) ends
     /// with the Responses failure events, not a bare OpenAI error chunk.</summary>
     [Fact]

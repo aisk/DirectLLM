@@ -1141,6 +1141,18 @@
   <data name="Plan_LabelContext" xml:space="preserve">
     <value>コンテキスト</value>
   </data>
+  <data name="Plan_LabelKv" xml:space="preserve">
+    <value>会話メモリ</value>
+  </data>
+  <data name="Plan_Kv" xml:space="preserve">
+    <value>f16：このコンテキストで {0}</value>
+  </data>
+  <data name="Plan_KvQ8" xml:space="preserve">
+    <value>q8：このコンテキストで {0}（f16 なら {1}）</value>
+  </data>
+  <data name="Plan_KvRefused" xml:space="preserve">
+    <value>f16：このコンテキストで {0}（{1}）</value>
+  </data>
   <data name="Plan_LabelDevice" xml:space="preserve">
     <value>デバイス</value>
   </data>
@@ -1652,7 +1664,7 @@
     <value>会話メモリの形式</value>
   </data>
   <data name="Settings_KvTypeHint.Text" xml:space="preserve">
-    <value>f16（既定）または q8：q8 は同じ長さの会話に使うメモリが約半分になりますが、精度が少し下がり、モデルによっては応答が遅くなります</value>
+    <value>f16（既定）または q8：q8 は同じ長さの会話に使うメモリが約半分になりますが、測定では最有力トークンが 100 か所中およそ 2～5 か所で変わり（モデルによってはそれ以上）、応答が遅くなるモデルもあります。次回の読み込みから有効になります</value>
   </data>
   <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
     <value>会話メモリの形式</value>

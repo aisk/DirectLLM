@@ -1141,6 +1141,18 @@
   <data name="Plan_LabelContext" xml:space="preserve">
     <value>上下文</value>
   </data>
+  <data name="Plan_LabelKv" xml:space="preserve">
+    <value>会话内存</value>
+  </data>
+  <data name="Plan_Kv" xml:space="preserve">
+    <value>f16：此上下文占用 {0}</value>
+  </data>
+  <data name="Plan_KvQ8" xml:space="preserve">
+    <value>q8：此上下文占用 {0}（f16 为 {1}）</value>
+  </data>
+  <data name="Plan_KvRefused" xml:space="preserve">
+    <value>f16：此上下文占用 {0}（{1}）</value>
+  </data>
   <data name="Plan_LabelDevice" xml:space="preserve">
     <value>设备</value>
   </data>
@@ -1652,7 +1664,7 @@
     <value>会话内存格式</value>
   </data>
   <data name="Settings_KvTypeHint.Text" xml:space="preserve">
-    <value>f16（默认）或 q8：同样长度的会话，q8 占用的内存约为一半，但准确度略有下降，部分模型回复会变慢</value>
+    <value>f16（默认）或 q8：同样长度的会话，q8 占用的内存约为一半，但在我们的测量中，每 100 个位置约有 2 到 5 个的首选词元与 f16 不同（部分模型更多），部分模型回复会变慢。下次加载时生效</value>
   </data>
   <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
     <value>会话内存格式</value>

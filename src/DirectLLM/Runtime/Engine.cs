@@ -84,8 +84,9 @@ public sealed record EngineOptions
     /// default.</summary>
     public bool KvFirst { get; init; } = true;
 
-    /// <summary>How the KV cache stores its values. <see cref="KvType.Q8"/> takes about half the memory per token, for a
-    /// small loss of accuracy, and is slower where the model's attention shape has no kernel of its own for it. A model
+    /// <summary>How the KV cache stores its values. <see cref="KvType.Q8"/> takes about half the memory per token; the
+    /// most likely token differed from fp16's at about 2 to 5 of 100 positions in our measurements, at more on some models
+    /// (docs/decisions.md). It is slower where the model's attention shape has no kernel of its own for it. A model
     /// whose head size is not a multiple of 64 keeps fp16, with a line in the log. fp16 by default.</summary>
     public KvType KvType { get; init; }
 

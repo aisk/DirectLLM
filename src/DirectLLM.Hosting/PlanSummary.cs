@@ -37,10 +37,12 @@ public sealed record PlanSummary
     /// prior, forced, only candidate); empty without a GPU.</summary>
     public IReadOnlyList<string> KernelLines { get; init; } = [];
 
-    /// <summary>The KV cache's type ("f16" or "q8"), its bytes per token and at the plan's context, and what the latter
-    /// would be as fp16. The bytes per token leave recurrent layers' states out; the totals have them.</summary>
+    /// <summary>The KV cache's type ("f16" or "q8"), its bytes at the plan's context, and what those would be as
+    /// fp16. <see cref="KvBytesPerToken"/>: what a token adds once the sliding windows are full
+    /// (<see cref="KvWindowed"/>), index keys included.</summary>
     public string KvName { get; init; } = "f16";
     public long KvBytesPerToken { get; init; }
+    public bool KvWindowed { get; init; }
     public ulong KvBytes { get; init; }
     public ulong KvF16Bytes { get; init; }
 
@@ -50,7 +52,7 @@ public sealed record PlanSummary
     /// <summary>"q8 (int8 rows, a scale per head, rotated): 33 KiB a token, 1.03 GiB at 32768 (f16: 2.00 GiB)".</summary>
     public string KvLine =>
         (KvName == "q8" ? "q8 (int8 rows, a scale per head, rotated)" : KvRefusal is { } why ? $"f16 ({why})" : "f16") +
-        $": {KvBytesPerToken / 1024.0:0.#} KiB a token, {Format.GiB(KvBytes, 2)} at {ContextSize}" +
+        $": {KvBytesPerToken / 1024.0:0.#} KiB a token{(KvWindowed ? " once the sliding windows are full" : "")}, {Format.GiB(KvBytes, 2)} at {ContextSize}" +
         (KvName == "q8" ? $" (f16: {Format.GiB(KvF16Bytes, 2)})" : "");
 
     /// <summary>The adapter's name; null when the plan runs on the CPU alone.</summary>
@@ -222,7 +224,6 @@ public sealed record PlanSummary
         ulong kvBytes = inventory.SessionBytes(c.LayerCount, plan.ContextSize, 1);
         int[] kvLayers = [.. Enumerable.Range(0, c.LayerCount).Where(l => c.Linear?.IsRecurrent(l) != true)];
         long kvRows = kvLayers.Sum(l => (long)KvWindow.RowsFor(plan.ContextSize, c.WindowOf(l), inventory.WindowReserve));
-        string? refusal = KvFormats.Refusal(kvType, c.HeadDim);
         bool warn = plan.AgentFit is not null || goal is null;
         return new PlanSummary
         {
@@ -241,10 +242,12 @@ public sealed record PlanSummary
             GpuCapsLine = hw.Caps?.Describe(),
             KernelLines = hw.Kernels.Lines().ToArray(),
             KvName = c.Kv.Name,
-            KvBytesPerToken = (long)kvLayers.Length * c.KvRowBytes,
+            // Far past every window, over a whole number of index pools.
+            KvBytesPerToken = (long)(inventory.SessionBytes(c.LayerCount, (1 << 20) + 1024, 1) - inventory.SessionBytes(c.LayerCount, 1 << 20, 1)) / 1024,
+            KvWindowed = kvLayers.Any(l => c.WindowOf(l) > 0),
             KvBytes = kvBytes,
             KvF16Bytes = kvBytes + (ulong)(kvRows * (c.KvDim * 2L * sizeof(ushort) - c.KvRowBytes)),
-            KvRefusal = refusal,
+            KvRefusal = KvFormats.Refusal(kvType, c.HeadDim),
             Adapter = gpu ? hw.Adapter : null,
             GpuLayers = gpu ? plan.GpuLayers : 0,
             LayerCount = plan.LayerCount,
@@ -262,7 +265,7 @@ public sealed record PlanSummary
             SsdUncalibrated = hw.Cost.Calibrated && !hw.Cost.SsdCalibrated,
             Fit = Recommender.FitOf(plan),
             LargerThanFreeRam = inventory.FileBytes > hw.RamAvailable,
-            Notes = refusal is null ? plan.Notes : [.. plan.Notes, $"KV cache: f16 ({refusal})"],
+            Notes = plan.Notes,
             PlanText = plan.Describe(),
             Goal = goal,
             AgentFit = plan.AgentFit,
