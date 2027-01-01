@@ -62,6 +62,12 @@ public sealed partial class Session
     private int SidePositions(int prompt, int? maxTokens, int restore) =>
         (int)Math.Min(_kv.Capacity, Math.Max((long)prompt + Math.Clamp(maxTokens ?? HoldReplyTokens, 0, HoldReplyTokens), restore));
 
+    /// <summary>Whether a temporary KV takes VRAM from an expert cache.</summary>
+    private bool TakesFromExperts => TakesFromExpertsForTest ?? GpuOfModel?.KvShareOthers?.Invoke() > 0;
+
+    /// <summary>Test hook: <see cref="TakesFromExperts"/> without a GPU.</summary>
+    internal bool? TakesFromExpertsForTest { get; set; }
+
     /// <summary>Whether the live state, which a request replaces, should rather be held in VRAM than parked: it is large
     /// (<see cref="PrefixCacheOptions.HoldMinBytes"/>) or over the budget; without any RAM budget, when it loses
     /// <see cref="PrefixCacheOptions.NoRamHoldMinTokens"/> (or <see cref="PrefixCacheOptions.NoRamHoldMinTokensBesideExperts"/>).
@@ -72,7 +78,7 @@ public sealed partial class Session
     {
         if (!_engine.Options.KvFirst || !_engine.Options.Debug.PrefixHold ||
             l.Live.Bytes <= Math.Min(store.BudgetBytes, store.Options.HoldMinBytes) ||
-            (store.BudgetBytes == 0 && l.Lost < (GpuOfModel?.KvShareOthers?.Invoke() > 0
+            (store.BudgetBytes == 0 && l.Lost < (TakesFromExperts
                 ? store.Options.NoRamHoldMinTokensBesideExperts
                 : store.Options.NoRamHoldMinTokens)))
         {

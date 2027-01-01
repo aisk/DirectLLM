@@ -418,23 +418,27 @@ public class HeldConversationTests(ITestOutputHelper output)
         Assert.Equal((0, PrefixSource.None), (reused, s.LastPrefixSource));
     }
 
-    /// <summary>When nothing can be parked, only a conversation that loses 2048 tokens is held, and not when the request
+    /// <summary>When nothing can be parked, only a conversation that loses 2048 tokens is held (4096 when the temporary KV takes
+    /// VRAM from an expert cache), and not when the request
     /// reuses more of it than it drops: in a temporary KV it would read more again than the hold saves.</summary>
     [Theory]
     [InlineData(700, 600, 100, false)]
     [InlineData(600, 700, 100, true)]
     [InlineData(0, 2047, null, false)]
     [InlineData(0, 2048, null, true)]
-    public void WithoutRamAHoldMustSaveMoreThanItReadsAgain(int shared, int rest, int? minTokens, bool held)
+    [InlineData(0, 4095, null, false, true)]
+    [InlineData(0, 4096, null, true, true)]
+    public void WithoutRamAHoldMustSaveMoreThanItReadsAgain(int shared, int rest, int? minTokens, bool held, bool experts = false)
     {
         EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu);
-        using Engine engine = Engine.Load(SyntheticModels.Qwen3, o with { PrefixCacheBytes = 0, Context = 4096 });
+        using Engine engine = Engine.Load(SyntheticModels.Qwen3, o with { PrefixCacheBytes = 0, Context = 8192 });
         if (minTokens is { } min)
         {
             engine.PrefixStore = new PrefixStore(0, new PrefixCacheOptions { NoRamHoldMinTokens = min, NoRamHoldMinTokensBesideExperts = min });
         }
         using Session s = engine.CreateSession();
         s.SideKvRoomForTest = long.MaxValue;
+        s.TakesFromExpertsForTest = experts;
         int[] system = LongPrompts.Random(engine, 1, shared);
         s.Sync([.. system, .. LongPrompts.Random(engine, 2, rest)], out _);
         s.Sync([.. system, .. LongPrompts.Random(engine, 3, 50)], out int reused);
