@@ -1,5 +1,6 @@
 using DirectLLM.Models;
 using DirectLLM.Runtime;
+using static DirectLLM.TestSupport.PlannerInputs;
 
 namespace DirectLLM.Tests;
 
@@ -186,5 +187,18 @@ public class RecommenderTests
         Assert.NotNull(r.BestExperience);
         Assert.True(r.MostCapable!.Entry.Rank >= r.BestExperience!.Entry.Rank);
         Assert.All(r.All, e => Assert.Null(e.Error));
+    }
+
+    /// <summary>The estimates are of a load with the KV type of the settings, for models outside the catalog too.</summary>
+    [Fact]
+    public void TheEstimatesFollowTheKvType()
+    {
+        HardwareInfo hw = Machine(10, 64, Measured);
+        CatalogEntry entry = Catalog.Embedded().Find("qwen3-8b-q4_k_m")!;
+        Recommendation Of(KvType type) => Recommender.Recommend([entry], Survey() with { Hardware = hw }, kvType: type,
+            untracked: [new LocalModel { Path = SyntheticModels.Qwen3, Size = 1 }]);
+        Recommendation f16 = Of(KvType.F16), q8 = Of(KvType.Q8);
+        Assert.True(q8.Untracked[0].Plan!.PrefixEntryBytes < f16.Untracked[0].Plan!.PrefixEntryBytes);
+        Assert.True(q8.All[0].AgentPlan!.ContextSize > f16.All[0].AgentPlan!.ContextSize);
     }
 }

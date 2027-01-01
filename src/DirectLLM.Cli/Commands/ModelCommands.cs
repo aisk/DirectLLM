@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Globalization;
 using DirectLLM.Cli.Chat;
+using DirectLLM.Hosting;
 using DirectLLM.Models;
 using DirectLLM.Runtime;
 
@@ -147,7 +148,7 @@ internal static class ModelCommands
     {
         var all = new Option<bool>("--all") { Description = "List every catalog entry, including those too slow here" };
         var cmd = new Command("recommend", "Recommend models for this PC from the catalog, with estimated speeds")
-            { all, CliOptions.Threads, CliOptions.KvFirst };
+            { all, CliOptions.Threads, CliOptions.KvFirst, CliOptions.KvType };
         cmd.SetAction(r =>
         {
             ModelLocations locations = CliOptions.Locations(r);
@@ -157,7 +158,7 @@ internal static class ModelCommands
             IReadOnlyDictionary<string, string> installed = locations.Installed(catalog, local);
             Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
                 untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray(),
-                kvFirst: r.GetValue(CliOptions.KvFirst) != "off");
+                kvFirst: r.GetValue(CliOptions.KvFirst) != "off", kvType: LoadSettings.ParseKvType(r.GetValue(CliOptions.KvType)));
             foreach (string line in Describe(survey, rec, r.GetValue(all), installed))
             {
                 Console.WriteLine(line);

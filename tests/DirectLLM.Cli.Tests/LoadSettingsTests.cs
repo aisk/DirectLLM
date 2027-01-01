@@ -162,6 +162,7 @@ public class LoadSettingsTests
             Assert.Equal(KvType.Q8, CliOptions.ToEngineOptions(Program.BuildRoot().Parse(command + " --kv-type q8")).KvType);
         }
         Assert.NotEmpty(Program.BuildRoot().Parse("serve -m model.gguf --kv-type q4").Errors);
+        Assert.Empty(Program.BuildRoot().Parse("recommend --kv-type q8").Errors);
         Assert.Equal(KvType.Q8, JsonSerializer.Deserialize<LoadSettings>("""{ "kvType": "Q8" }""")!.ToEngineOptions().KvType);
         Assert.Equal([nameof(LoadSettings.KvType)], (LoadSettings.Default with { KvType = "q4" }).Validate().Select(e => e.Field));
     }

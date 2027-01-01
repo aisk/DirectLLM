@@ -135,7 +135,7 @@ dllm serve     -m model.gguf [--host 127.0.0.1] [--port 3556] [--api-key KEY] [-
 dllm plan      -m model.gguf [--vram-limit 6G] [--ram-limit 16G]     # placement and estimated speed, without loading weights
 dllm inspect   -m model.gguf [--all]
 dllm calibrate [-m model.gguf] [--device gpu:N] [--full] [--selector ID] [--reset] [--json]   # measure the cost model and the kernel paths again; with -m also the SSD holding the model
-dllm recommend [--all] [--kv-first on|off]                       # the catalog's models for this PC: three picks, estimated speed and fit
+dllm recommend [--all] [--kv-first on|off] [--kv-type f16|q8]    # the catalog's models for this PC: three picks, estimated speed and fit
 dllm pull      <id|owner/repo[:QUANT]|URL> [--quant Q] [--no-mmproj]   # download a model (resumable, SHA-256 checked)
 dllm list                                                          # the model folders and every model in them
 dllm folders   [add D | remove D | download D|default]             # show or edit the model folders (shared with the app)

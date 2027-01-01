@@ -256,7 +256,7 @@ public static class Recommender
 
     /// <summary>The plan of <paramref name="entry"/> on <paramref name="hardware"/>: the engine's choice between the
     /// GPU and the CPU (a MoE model runs on the CPU when that is estimated faster), its decode estimate and fit.</summary>
-    internal static Estimate Plan(CatalogEntry entry, HardwareInfo hardware, bool kvFirst = true)
+    internal static Estimate Plan(CatalogEntry entry, HardwareInfo hardware, bool kvFirst = true, KvType kvType = KvType.F16)
     {
         QuantMix? mix = null;
         (PlacementPlan? plan, string? error) = PlanModel(() =>
@@ -264,31 +264,31 @@ public static class Recommender
             GgufFile header = entry.OpenHeader();
             mix = QuantMix.Of(header);
             return header;
-        }, hardware, ContextSize.Auto, kvFirst);
+        }, hardware, ContextSize.Auto, kvFirst, kvType);
         if (plan is null)
         {
             return new Estimate { Entry = entry, Error = error, Fit = FitKind.Cpu, Mix = mix };
         }
-        PlacementPlan? agent = PlanModel(entry.OpenHeader, hardware, ContextSize.Agents, kvFirst).Plan;
+        PlacementPlan? agent = PlanModel(entry.OpenHeader, hardware, ContextSize.Agents, kvFirst, kvType).Plan;
         return new Estimate { Entry = entry, Plan = plan, TokensPerSecond = plan.EstimatedTokensPerSecond, Fit = FitOf(plan), AgentPlan = agent, Mix = mix };
     }
 
     /// <summary>The plan of a model on this PC that is not in the catalog, from its own header.</summary>
-    internal static LocalEstimate Plan(LocalModel model, HardwareInfo hardware, bool kvFirst = true)
+    internal static LocalEstimate Plan(LocalModel model, HardwareInfo hardware, bool kvFirst = true, KvType kvType = KvType.F16)
     {
-        (PlacementPlan? plan, string? error) = PlanModel(() => GgufFile.Open(model.Path), hardware, ContextSize.Auto, kvFirst);
+        (PlacementPlan? plan, string? error) = PlanModel(() => GgufFile.Open(model.Path), hardware, ContextSize.Auto, kvFirst, kvType);
         return plan is null
             ? new LocalEstimate { Model = model, Error = error, Fit = FitKind.Cpu }
             : new LocalEstimate { Model = model, Plan = plan, TokensPerSecond = plan.EstimatedTokensPerSecond, Fit = FitOf(plan) };
     }
 
     private static (PlacementPlan? Plan, string? Error) PlanModel(Func<GgufFile> open, HardwareInfo hardware, ContextSize context,
-        bool kvFirst)
+        bool kvFirst, KvType kvType)
     {
         try
         {
             using GgufFile header = open();
-            var options = new EngineOptions { Context = context, KvFirst = kvFirst };
+            var options = new EngineOptions { Context = context, KvFirst = kvFirst, KvType = kvType };
             PlacementPlan plan = Engine.Plan(header, hardware, options).Plan;
             if (hardware.GpuAvailable && !plan.AutoUsesGpu)
             {
@@ -334,13 +334,14 @@ public static class Recommender
     /// entries are on this PC already: their size need not fit the volume, and on a tie (another quantization of the
     /// same model that qualifies for the same pick) the installed entry is picked over one still to download.
     /// <paramref name="untracked"/> are models on this PC outside the catalog: planned and listed, never picked.
-    /// <paramref name="kvFirst"/>: the setting the models load with (<see cref="EngineOptions.KvFirst"/>).
+    /// <paramref name="kvFirst"/> and <paramref name="kvType"/>: the settings the models load with
+    /// (<see cref="EngineOptions.KvFirst"/>, <see cref="EngineOptions.KvType"/>).
     /// <paramref name="plan"/> replaces the planner (tests).</summary>
     internal static Recommendation Recommend(IReadOnlyList<CatalogEntry> catalog, MachineSurvey survey,
         Func<CatalogEntry, bool>? installed = null, Func<CatalogEntry, HardwareInfo, Estimate>? plan = null,
-        IReadOnlyList<LocalModel>? untracked = null, bool kvFirst = true)
+        IReadOnlyList<LocalModel>? untracked = null, bool kvFirst = true, KvType kvType = KvType.F16)
     {
-        plan ??= (entry, hardware) => Plan(entry, hardware, kvFirst);
+        plan ??= (entry, hardware) => Plan(entry, hardware, kvFirst, kvType);
         installed ??= _ => false;
         var all = new List<Estimate>();
         foreach (CatalogEntry entry in catalog.OrderByDescending(e => e.Rank))
@@ -380,7 +381,7 @@ public static class Recommender
             BestExperience = comfortable,
             BestForAgents = agents,
             All = all,
-            Untracked = (untracked ?? []).Select(m => Plan(m, survey.Hardware)).ToArray(),
+            Untracked = (untracked ?? []).Select(m => Plan(m, survey.Hardware, kvFirst, kvType)).ToArray(),
             Rough = !survey.Calibrated,
             Notes = notes,
         };
