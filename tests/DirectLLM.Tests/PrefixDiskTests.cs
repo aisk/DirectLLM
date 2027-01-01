@@ -584,6 +584,68 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Equal(files, s.Nodes.Count);
     }
 
+    /// <summary>The rows end inside a block whose other rows an extent of another chain holds: that block is loaded again, from
+    /// its first row.</summary>
+    [Fact]
+    public void AFallbackInAnotherChainLoadsTheCutBlockAgain()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(3, 3000);
+        s.Write(Job(s, tokens, 1100, Layouts, 1100));
+        s.Write(Job(s, tokens, 2600, Layouts, 2600));
+        List<DiskCandidate> all = s.Plan(HashOf(s, [.. tokens[..2600], 1]), 2600, recurrent: true).Candidates;
+        DiskCandidate shorter = all.Single(c => c.Position == 1100), longer = all.Single(c => c.Position == 2600);
+        File.Delete(Path.Combine(s.Folder, shorter.Anchor!.RelativePath));
+        _rows = new DiskFormat.Assembly(Layouts, 0, 2600);
+        DiskReadResult r = s.Read(shorter, [longer], Layouts, null, 100, Keep(Layouts));
+        Assert.Equal([(0, 1100), (1024, 2600)], _loaded);
+        Assert.Equal(2600, r.Position);
+        AssertRows(State(tokens, Layouts), r, Layouts);
+    }
+
+    /// <summary>What the files promise before any row is read.</summary>
+    [Fact]
+    public void ARestoreCanBeJudgedByTheHeaders()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(3, 3000);
+        s.Write(Job(s, tokens, 1100, Layouts, 1100));
+        s.Write(Job(s, tokens, 2600, Layouts, 2600));
+        List<DiskCandidate> all = s.Plan(HashOf(s, [.. tokens[..2600], 1]), 2600, recurrent: true).Candidates;
+        DiskCandidate best = all[^1];
+        List<DiskCandidate> lower = [.. all.SkipLast(1)];
+        int Expected(out string? problem, params int[] inRam) => s.Expected(best, lower, Layouts, inRam, out problem);
+        Assert.Equal((2600, null), (Expected(out string? why), why));
+        File.Delete(Path.Combine(s.Folder, best.Anchor!.RelativePath));
+        Assert.Equal(2000, Expected(out why, 500, 2000));
+        Assert.Contains("missing", why);
+        Assert.Equal(1100, Expected(out _));
+        DiskNode extent = best.Pieces[^1].Extent;
+        using (FileStream f = File.OpenWrite(Path.Combine(s.Folder, extent.RelativePath)))
+        {
+            f.SetLength(f.Length - DiskFormat.Page);
+        }
+        Assert.Equal(1100, Expected(out _, 500, 2000));
+        File.Delete(Path.Combine(s.Folder, lower[^1].Anchor!.RelativePath));
+        Assert.Equal(500, Expected(out _, 500, 2000));
+        Assert.Equal(0, Expected(out _));
+    }
+
+    /// <summary>A background write that a restore would refuse says so once per conversation.</summary>
+    [Fact]
+    public void ABackgroundRefusalIsLoggedOnce()
+    {
+        using DiskPrefixStore s = Open();
+        s.Options = Options with { MinDiskRestoreSeconds = 60 };
+        int Lines() => _log.Count(l => l.Contains("it would not be restored"));
+        Assert.Equal(0, s.Write(Job(s, Tokens(5, 600), 600, KvOnly, DiskTriggers.ReturnedTo)));
+        Assert.Equal(0, s.Write(Job(s, Tokens(5, 900), 900, KvOnly, DiskTriggers.ReturnedTo)));
+        Assert.Equal(1, Lines());
+        Assert.Equal(0, s.Write(Job(s, Tokens(6, 600), 600, KvOnly, DiskTriggers.ReturnedTo)));
+        Assert.Equal(2, Lines());
+        Assert.Empty(s.Nodes);
+    }
+
     /// <summary>What a restore would refuse is not written.</summary>
     [Fact]
     public void AWriteARestoreWouldRefuseIsNotMade()

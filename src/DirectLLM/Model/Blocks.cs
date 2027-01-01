@@ -288,8 +288,8 @@ internal interface IKvLayer : IDisposable
 
     /// <summary>Writes rows that <see cref="SaveRows"/> copied from a layer of the same shape on either device to their
     /// positions, in storage that already has room for them; the layer's other rows stay. A sliding-window layer
-    /// without that room drops its oldest rows, and of these the ones it will not keep. A GPU layer uploads: the caller submits the
-    /// open list first. Default: a recurrent layer has no rows.</summary>
+    /// without that room keeps the newest of these, or throws when they need some of its earlier ones. The arrays have been read
+    /// when it returns. A GPU layer uploads: the caller submits the open list first. Default: a recurrent layer has no rows.</summary>
     void LoadRows(KvLayerState rows)
     {
         if (!IsRecurrent)

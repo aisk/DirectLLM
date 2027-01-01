@@ -29,6 +29,9 @@ public sealed partial class Session
 
     private DiskReadResult? _diskRead;
 
+    /// <summary>The last read of a restore (tests).</summary>
+    internal DiskReadResult? DiskReadForTest => _diskRead;
+
     /// <summary>The disk tier's best candidate for the running prompt beyond <paramref name="keepBest"/> (what the live
     /// state or a RAM entry keeps), when the cost model accepts it (<see cref="DiskRestorePolicy"/>).</summary>
     private DiskCandidate? PlanDisk(PrefixStore store, int keepBest, int promptLength)
@@ -59,11 +62,12 @@ public sealed partial class Session
     }
 
     /// <summary>Reads <paramref name="c"/> from disk into the live cache, one extent's rows at a time. The live state (saved
-    /// or given up by now) is untouched until the first of them were checked. A read that ends early leaves the rows that
+    /// or given up by now) is untouched until the first of them were checked, and when the files there promise no more than the
+    /// <paramref name="keepLive"/> tokens it would keep (<see cref="DiskPrefixStore.Expected"/>). A read that ends early leaves the rows that
     /// arrived, on a hybrid model up to the last anchor below their end, in RAM or on disk; the rest of the prompt is
     /// prefilled. When <paramref name="ct"/> ends it the cache is empty or untouched.</summary>
     private PrefixEvent RestoreFromDisk(PrefixStore store, DiskCandidate c, ReadOnlySpan<int> prompt, PromptMedia? media,
-        PrefixEvent ev, CancellationToken ct)
+        int keepLive, PrefixEvent ev, CancellationToken ct)
     {
         DiskPrefixStore disk = _engine.DiskStore!;
         var sw = Stopwatch.StartNew();
@@ -77,7 +81,13 @@ public sealed partial class Session
         // Anchors in RAM on this prompt's prefix: the rows from disk below them are as good as those they were taken on.
         List<PrefixAnchor> inRam = c.Anchor is null ? []
             : store.Anchors.Where(a => a.IsAlive && a.Position <= c.Position && a.Hash == _prompt!.HashAt(a.Position)).ToList();
-        bool opened = false, failed = true;
+        int expected = disk.Expected(c, fallbacks, _kv.Layouts, inRam.Select(a => a.Position), out string? problem);
+        if (expected < keepLive + store.Options.MinRestoreGain)
+        {
+            _engine.Log($"prefix-cache: not restored from disk ({problem}): {expected} of {c.Position} tokens are left, the live state keeps {keepLive}");
+            return ev;
+        }
+        bool opened = false, failed = true, lost = false;
         DiskReadResult r;
         int p;
         try
@@ -90,12 +100,13 @@ public sealed partial class Session
                     opened = true;
                     OpenLive(c.Position, draft is not null);
                 }
+                // The next range overwrites these arrays: LoadRows has read them when it returns (GpuDevice.Upload copies them).
                 _kv.LoadRows(main);
                 if (draft is not null)
                 {
                     _spec!.Kv.LoadRows(draft);
                 }
-            }, linked.Token);
+            }, linked.Token, rowsAlone: inRam.Count > 0);
             _diskRead = r;
             p = r.Position;
             PrefixAnchor? anchor = inRam.Where(a => a.Position <= r.Rows && a.Position > r.Position).MaxBy(a => a.Position);
@@ -140,11 +151,24 @@ public sealed partial class Session
             _engine.LogWarning($"prefix-cache: restoring {c.Position} tokens from disk failed ({e.Message}); reading the prompt again");
             return ev;
         }
+        catch (Gpu.DeviceRemovedException)
+        {
+            lost = true;
+            throw;
+        }
         finally
         {
             if (opened && failed)
             {
-                ClearLive();
+                try
+                {
+                    ClearLive();
+                }
+                catch (Exception e) when (lost)
+                {
+                    // The loss is the error to report; the caches go with the device.
+                    _engine.LogWarning($"prefix-cache: the caches of a lost device could not be cleared ({e.Message})");
+                }
             }
         }
         KeepStoreBudget(store); // the anchor joined it

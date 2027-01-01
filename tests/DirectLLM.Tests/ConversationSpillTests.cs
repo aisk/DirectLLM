@@ -438,6 +438,80 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal((PrefixSource.Disk, 452), (s.LastPrefixSource, reused));
     }
 
+    /// <summary>The device goes while a conversation is restored: the error reaches the request, and the cache is empty.</summary>
+    [Theory]
+    [InlineData("qwen3")]
+    [InlineData("qwen35moe")]
+    public void ADeviceLostDuringARestoreLeavesAnEmptyCache(string model)
+    {
+        using Engine engine = Load(model);
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 80);
+        using Session s = engine.CreateSession();
+        float[] expected = (float[])s.Sync(a, out _).Clone();
+        s.Sync(b, out _);
+        disk.LoadedForTest = _ => throw new Gpu.DeviceRemovedException("lost by a test");
+        Assert.Throws<Gpu.DeviceRemovedException>(() => s.Sync(a, out _));
+        disk.LoadedForTest = null;
+        Assert.Equal(0, s.Kv.Length);
+        Assert.Equal(expected, s.Sync(a, out int reused));
+        Assert.Equal((PrefixSource.Disk, 256), (s.LastPrefixSource, reused));
+    }
+
+    /// <summary>Every anchor's file is gone, and the store still has one of them in RAM: the restore ends there.</summary>
+    [Fact]
+    public void ARestoreEndsOnAnAnchorInRam()
+    {
+        using Engine engine = Load();
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 80);
+        int[] a2 = [.. a[..256], .. LongPrompts.Random(engine, 3, 200)];
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        float[] expected = (float[])s.Sync(a2, out _).Clone(); // brings the anchor at 256 into the store
+        s.Sync(b, out _);
+        Assert.Equal([256], engine.PrefixStore!.Anchors.Select(x => x.Position));
+        foreach (DiskNode n in disk.Nodes.Where(n => n.Kind == DiskNodeKind.Anchor))
+        {
+            File.Delete(Path.Combine(disk.Folder, n.RelativePath));
+        }
+        Assert.Equal(expected, s.Sync(a2, out int reused));
+        Assert.Equal((PrefixSource.Disk, 256), (s.LastPrefixSource, reused));
+        Assert.Null(s.DiskReadForTest!.States);
+    }
+
+    /// <summary>A conversation from disk runs in the temporary KV beside a held one.</summary>
+    [Theory]
+    [InlineData("qwen3")]
+    [InlineData("qwen35moe")]
+    public void ARestoreGoesIntoTheTemporaryKv(string model)
+    {
+        using Engine engine = Load(model, o => o with { KvFirst = true });
+        SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 300), c = LongPrompts.Random(engine, 2, 260);
+        float[] expectedA, expectedC;
+        using (Session alone = engine.CreateSession())
+        {
+            alone.Sync(c, out _);
+            expectedC = (float[])alone.Sync([.. c[..256], 7], out _).Clone();
+        }
+        using (Session alone = engine.CreateSession())
+        {
+            alone.Sync(a, out _);
+            expectedA = (float[])alone.Sync([.. a, 7], out _).Clone();
+        }
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = 0;
+        s.Sync(c, out _);
+        s.Sync(a, out _);
+        s.SideKvRoomForTest = long.MaxValue;
+        Assert.Equal(expectedC, s.Sync([.. c[..256], 7], out int reused));
+        Assert.Equal((PrefixSource.Disk, 256, a.Length), (s.LastPrefixSource, reused, s.HeldTokens));
+        Assert.Equal(expectedA, s.Sync([.. a, 7], out reused));
+        Assert.Equal((PrefixSource.Live, a.Length), (s.LastPrefixSource, reused));
+    }
+
     /// <summary>A first file that is missing costs the live conversation nothing.</summary>
     [Fact]
     public void AMissingFirstFileLeavesTheLiveState()
@@ -451,6 +525,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         File.Delete(Path.Combine(disk.Folder, Assert.Single(disk.Nodes).RelativePath));
         Assert.Equal(expected, s.Sync(a, out int reused));
         Assert.Equal((PrefixSource.Live, 40), (s.LastPrefixSource, reused));
+        Assert.Contains(_log, l => l.Contains("missing") && l.Contains("0 of 256 tokens are left, the live state keeps 40"));
     }
 
     /// <summary>A hybrid conversation is cut to its restore point for the states there only once its rows are written: after a
@@ -683,6 +758,36 @@ public sealed class ConversationSpillQsaTests(ITestOutputHelper output) : IDispo
     [SkippableFact]
     public void TwoConversationsAlternateBitForBit() => SpillScenarios.TwoConversationsAlternate(output, _dir,
         TestModels.Require(TestModels.Qwen4Tiny), SpillScenarios.Options(_dir, ComputeDevice.Cpu));
+
+    /// <summary>QSA layers and the draft head's rows over two extents, the last block cut short: the same tokens.</summary>
+    [SkippableFact]
+    public void TheDraftHeadComesBackOverSeveralExtents()
+    {
+        using Engine engine = Engine.Load(TestModels.Require(TestModels.Qwen4Tiny), SpillScenarios.Options(_dir, ComputeDevice.Cpu) with
+        {
+            Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 },
+        });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        int[] a = LongPrompts.Random(engine, 1, 300), b = LongPrompts.Random(engine, 2, 80);
+        int[] a2 = [.. a[..296], .. LongPrompts.Random(engine, 3, 200)], a3 = [.. a2[..492], .. LongPrompts.Random(engine, 4, 30)];
+        int[] expected;
+        using (Session alone = engine.CreateSession())
+        {
+            alone.Sync(a, out _);
+            alone.Sync(a2, out _);
+            expected = HeldScenarios.Generate(alone, a3, 12);
+        }
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        s.Sync(a2, out _);
+        s.Sync(b, out _);
+        var loaded = new List<int>();
+        disk.LoadedForTest = loaded.Add;
+        Assert.Equal(expected, HeldScenarios.Generate(s, a3, 12));
+        Assert.Equal([256, 492], loaded);
+        Assert.Equal((492, true), (s.DiskReadForTest!.Position, s.DiskReadForTest.HasDraft));
+    }
 }
 
 /// <summary><see cref="SpillScenarios"/> on the GPU.</summary>

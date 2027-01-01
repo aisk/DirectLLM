@@ -111,10 +111,16 @@ internal sealed class KvWindow
         return next - next % Step;
     }
 
-    /// <summary>The Origin for loading the rows up to <paramref name="end"/> after those before them
+    /// <summary>The Origin for loading the rows [<paramref name="first"/>, <paramref name="end"/>) after those before them
     /// (<see cref="IKvLayer.LoadRows"/>): the current one while they fit, else one that leaves the gap free and keeps the
-    /// window of the token at <paramref name="end"/>.</summary>
-    public int NextForRows(int end) => Window == 0 || end > _capacity ? Origin : LoadOrigin(Origin, end);
+    /// window of the token at <paramref name="end"/>. Throws when rows before <paramref name="first"/> would have to move
+    /// along: no layer writes such a range (the reserve would have to shrink between a write and its restore).</summary>
+    public int OriginForRows(int first, int end)
+    {
+        int next = Window == 0 || end > _capacity ? Origin : LoadOrigin(Origin, end);
+        return next == Origin || next >= first ? next
+            : throw new InvalidOperationException($"the rows [{first}, {end}) do not fit {Rows} rows beside those from {next} on");
+    }
 
     /// <summary>The caller's storage now starts at <paramref name="origin"/>.</summary>
     public void MoveTo(int origin) => Origin = origin;

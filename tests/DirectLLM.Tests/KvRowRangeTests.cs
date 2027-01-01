@@ -157,6 +157,29 @@ public abstract class KvRowRangeChecks
     [InlineData("muse-glimmer")]
     public void ACacheReadInRangesContinuesTheSame(string model) => Continues(SyntheticModels.All[model](), 600, 512);
 
+    /// <summary>Ranges longer than a sliding-window layer's storage: it keeps the newest rows of one range, and refuses a range
+    /// that needs rows of the one before.</summary>
+    [SkippableFact]
+    public void AWindowTakesTheNewestRowsOfOneRangeOnly()
+    {
+        using IKvLayer expected = Create("window"), layer = Create("window"), refused = Create("window");
+        KvLayerState all = Rows("window", 0, Length);
+        expected.Load(all);
+        layer.LoadRows(all);
+        Same(expected.Save(Length), layer.Save(Length));
+        int half = Length - Window / 2;
+        ModelConfig c = Config("window");
+        KvLayerState Part(int first, int end) => new()
+        {
+            Start = first, Length = end, K = all.K![(first * c.KRowBytes)..(end * c.KRowBytes)], V = all.V![(first * c.VRowBytes)..(end * c.VRowBytes)],
+        };
+        refused.LoadRows(Part(0, half));
+        int origin = refused.Origin;
+        // Within the gap the next rows fit beside the others; past it they would have to move.
+        Assert.Throws<InvalidOperationException>(() => refused.LoadRows(Part(half, Length)));
+        Assert.Equal(origin, refused.Origin);
+    }
+
     /// <summary>More positions than a GPU layer starts with: the cache grows before the rows are loaded (a small step, as
     /// the synthetic models end at 4096 positions).</summary>
     [SkippableTheory]
@@ -309,6 +332,13 @@ public class KvRowRangeTests : KvRowRangeChecks
         Assert.Equal(log.Select(a.Kv.MediaKey), log.Select(b.Kv.MediaKey));
         Assert.Throws<InvalidOperationException>(() => b.Kv.Adopt(log, null));
         Assert.Throws<InvalidOperationException>(() => b.Kv.LoadRows([]));
+        // A prefix that ends inside the image, and the rest of the prompt after it.
+        using Session d = engine.CreateSession();
+        d.Kv.Adopt(log.AsSpan(0, 6), null, media);
+        Assert.Equal(log[..6].Select(a.Kv.RopePosition), log[..6].Select(d.Kv.RopePosition));
+        d.Kv.StagePositions(log.Length - 6, media, 6);
+        Assert.Equal(log.Select(a.Kv.RopePosition), log.Select(d.Kv.RopePosition));
+        Assert.Equal(log.Select(a.Kv.MediaKey), log.Select(d.Kv.MediaKey));
     }
 }
 

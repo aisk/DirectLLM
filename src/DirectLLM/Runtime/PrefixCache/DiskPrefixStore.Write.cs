@@ -256,7 +256,8 @@ internal sealed partial class DiskPrefixStore
         if (!DiskRestorePolicy.Accepts(job.Length, read, (blocks + perExtent - 1) / perExtent + 1, rates, Options,
             out double cost, out double saved))
         {
-            return new DiskWriteResult(0, 0, $"it would not be restored: {DiskRestorePolicy.Estimate(cost, saved)}");
+            string reason = $"it would not be restored: {DiskRestorePolicy.Estimate(cost, saved)}";
+            return limits is null && !FirstRefusal(job) ? new DiskWriteResult(0, 0, reason) : Refused(reason);
         }
         // Where this chain's whole blocks already on disk end; the tail block is rewritten as part of the new extents.
         (int covered, HashSet<DiskNode> extended) = Covered(job);
@@ -379,6 +380,31 @@ internal sealed partial class DiskPrefixStore
                  $"{elapsed:F2} s): {why}" + (stopped is null ? "" : $", stopped: {stopped}"));
         }
         return new DiskWriteResult(written, position, stopped) { Yielded = stopped is not null && limits is null && !_abort };
+    }
+
+    /// <summary>The ends of the background jobs that the restore rule refused, by trigger.</summary>
+    private readonly HashSet<(DiskTriggers, UInt128)> _refused = [];
+
+    /// <summary>Whether no shorter state of the job's conversation was refused before: its turns repeat the log line
+    /// otherwise.</summary>
+    private bool FirstRefusal(DiskWriteJob job)
+    {
+        lock (_refused)
+        {
+            for (int p = DiskFormat.BlockTokens; p <= job.Length; p += DiskFormat.BlockTokens)
+            {
+                if (_refused.Contains((job.Trigger, job.HashAt(p))))
+                {
+                    return false;
+                }
+            }
+            if (_refused.Count >= 1024)
+            {
+                _refused.Clear();
+            }
+            int end = job.Length / DiskFormat.BlockTokens * DiskFormat.BlockTokens;
+            return _refused.Add((job.Trigger, job.HashAt(end > 0 ? end : job.Length)));
+        }
     }
 
     /// <summary>How far the job's chain has whole blocks on disk from position 0, and the extents that hold them.</summary>
