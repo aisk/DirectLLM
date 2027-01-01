@@ -119,8 +119,12 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
         int vocab = cpu.Config.VocabSize;
         NearMost("against the CPU", b.Logits, a.Logits, vocab, 3e-3, 1.5e-2);
         NearRows("against the CPU", b.State, a.State, 8e-3, 1.5e-2);
-        NearMost("batches of 7", c.Logits, b.Logits, vocab, 1e-5, 2e-4);
-        NearRows("batches of 7", c.State, b.State, 1e-3, 5e-3);
+        // Small batches run another kernel than the whole prompt, about 1e-6 apart, which now and then moves an int8 a step.
+        // Muse Glimmer's layers, whose windows average few keys, multiply that (RX 6800: 2e-4 in layer 1, 4e-3 in layer 7;
+        // from fp16 rows 1e-5 and 1e-4), as far as the distance to the CPU, and by one kernel its batches agree within 5e-5.
+        bool grows = model.StartsWith("muse-glimmer", StringComparison.Ordinal);
+        NearMost("batches of 7", c.Logits, b.Logits, vocab, grows ? 3e-3 : 1e-5, grows ? 1.5e-2 : 2e-4);
+        NearRows("batches of 7", c.State, b.State, grows ? 8e-3 : 1e-3, grows ? 1.5e-2 : 5e-3);
 
         void NearRows(string what, KvCacheState got, KvCacheState want, double median, double most)
         {
