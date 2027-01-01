@@ -38,6 +38,7 @@ internal static class SpillScenarios
         engine.PrefixStore = new PrefixStore(0, new PrefixCacheOptions
         {
             MinParkTokens = 64, MinRestoreGain = 32, ContinuationSlack = 8, CommitReserve = 0, NoRamHoldMinTokens = 64,
+            NoRamHoldMinTokensBesideExperts = 64,
         })
         {
             Chain = opened.Chain, Identity = opened.Identity, AnchorFloorBytes = opened.AnchorFloorBytes,

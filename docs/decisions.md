@@ -840,6 +840,25 @@ The plan was 9% to 14% too low on decode and 9% to 15% too high on prefill. That
 
 **What would change it.** That run, more RAM, or experts on an NVMe SSD, where the same reads cost less.
 
+## Held conversations without RAM: 2048 tokens, or 4096 beside an expert cache
+**Decision (2027-01-02).** Without a RAM budget a replaced conversation is held in VRAM when it loses 2048 tokens or more, and 4096 or more on a model whose expert cache gives up VRAM for the temporary KV. Shorter ones are written to disk if that is worth it, or dropped and read again.
+
+**Evidence** (`ATitleRequestWithoutARamBudget`, RX 6800: a 200-token request with a reply of 32, then the conversation's next turn of 100 tokens; seconds for both, means of 5 rounds):
+
+| Tokens of the conversation | Qwen3.5-9B, held | dropped | Qwen4-35B-A3B, held | dropped |
+|---|---|---|---|---|
+| 512 | 1.3 | 1.7 | 3.8 | 2.6 |
+| 1024 | 1.1 | 2.0 | 3.1 | 2.7 |
+| 2048 | 1.4 | 2.7 | 3.7 | 3.0 |
+| 4096 | 1.4 | 4.9 | 3.3 | 4.1 |
+| 8192 | 1.1 | 8.4 | 3.2 | 6.9 |
+
+On the 9B the hold costs 0.2 s, to allocate and release 530 MiB. On the 35B that takes about 0.5 s, and the short request itself is slower, probably because the expert cache gave up 1.0 to 1.4 GiB. The 35B's curves cross near 3000 tokens (interpolated).
+
+**Limits of the figures.** One run per case on one PC, with other test suites on every core and the test process at high priority. At normal priority the same holds cost up to 4 s on the 9B, since the driver's allocations then wait for the CPU; in one such run dropping was faster even at 8192 tokens.
+
+**What would change it.** A run on an idle PC, a temporary KV that stays allocated, or a GPU that prefills much faster.
+
 ## Prefix cache: park at a divergence inside the previous prompt
 **Decision (2026-12-13).** The live conversation is parked when a request would drop 512 tokens or more of it, unless the prompt diverges only after the previous prompt (less 64 tokens), that is in the previous reply.
 

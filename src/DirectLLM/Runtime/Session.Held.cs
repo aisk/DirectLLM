@@ -64,14 +64,17 @@ public sealed partial class Session
 
     /// <summary>Whether the live state, which a request replaces, should rather be held in VRAM than parked: it is large
     /// (<see cref="PrefixCacheOptions.HoldMinBytes"/>) or over the budget; without any RAM budget, when it loses
-    /// <see cref="PrefixCacheOptions.NoRamHoldMinTokens"/>. The temporary KV starts empty, so not when the
+    /// <see cref="PrefixCacheOptions.NoRamHoldMinTokens"/> (or <see cref="PrefixCacheOptions.NoRamHoldMinTokensBesideExperts"/>).
+    /// The temporary KV starts empty, so not when the
     /// request would reuse so much of the state (an agent's long system block) that reading that again takes longer than
     /// what the hold avoids: the park and the restore, or, when it cannot be parked, reading the lost rest again.</summary>
     private bool PrefersHold(PrefixStore store, in Lookup l)
     {
         if (!_engine.Options.KvFirst || !_engine.Options.Debug.PrefixHold ||
             l.Live.Bytes <= Math.Min(store.BudgetBytes, store.Options.HoldMinBytes) ||
-            (store.BudgetBytes == 0 && l.Lost < store.Options.NoRamHoldMinTokens))
+            (store.BudgetBytes == 0 && l.Lost < (GpuOfModel?.KvShareOthers?.Invoke() > 0
+                ? store.Options.NoRamHoldMinTokensBesideExperts
+                : store.Options.NoRamHoldMinTokens)))
         {
             return false;
         }

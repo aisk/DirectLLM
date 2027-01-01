@@ -431,7 +431,7 @@ public class HeldConversationTests(ITestOutputHelper output)
         using Engine engine = Engine.Load(SyntheticModels.Qwen3, o with { PrefixCacheBytes = 0, Context = 4096 });
         if (minTokens is { } min)
         {
-            engine.PrefixStore = new PrefixStore(0, new PrefixCacheOptions { NoRamHoldMinTokens = min });
+            engine.PrefixStore = new PrefixStore(0, new PrefixCacheOptions { NoRamHoldMinTokens = min, NoRamHoldMinTokensBesideExperts = min });
         }
         using Session s = engine.CreateSession();
         s.SideKvRoomForTest = long.MaxValue;
@@ -862,7 +862,8 @@ public abstract class HeldConversationTiming(string model, ITestOutputHelper out
     }
 
     /// <summary>Without a RAM budget, a title and the next turn beside conversations of several lengths, held or dropped and
-    /// read again: what <see cref="PrefixCacheOptions.NoRamHoldMinTokens"/> is set by.</summary>
+    /// read again: what <see cref="PrefixCacheOptions.NoRamHoldMinTokens"/> and
+    /// <see cref="PrefixCacheOptions.NoRamHoldMinTokensBesideExperts"/> are set by.</summary>
     [SkippableTheory]
     [InlineData(true)]
     [InlineData(false)]
@@ -875,7 +876,8 @@ public abstract class HeldConversationTiming(string model, ITestOutputHelper out
         {
             Context = 65536, Device = ComputeDevice.Gpu, PrefixCacheDiskBytes = 0, PrefixCacheBytes = 0, KvFirst = true,
         });
-        engine.PrefixStore = new PrefixStore(0, new PrefixCacheOptions { NoRamHoldMinTokens = hold ? 1 : int.MaxValue });
+        int min = hold ? 1 : int.MaxValue;
+        engine.PrefixStore = new PrefixStore(0, new PrefixCacheOptions { NoRamHoldMinTokens = min, NoRamHoldMinTokensBesideExperts = min });
         using Session s = engine.CreateSession();
         int seed = 1;
         foreach (int length in (int[])[512, 512, 1024, 2048, 4096, 8192]) // the first one warms up

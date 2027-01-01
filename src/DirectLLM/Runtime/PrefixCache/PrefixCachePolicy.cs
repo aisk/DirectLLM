@@ -24,8 +24,12 @@ internal sealed record PrefixCacheOptions
     public long HoldMinBytes { get; init; } = 1L << 30;
 
     /// <summary>Without a RAM budget nothing can be parked and any size could be held; only a conversation that loses this
-    /// many tokens is (a few seconds of prefill). To be set from HeldConversationTiming's figures.</summary>
+    /// many tokens is (docs/decisions.md, "Held conversations without RAM").</summary>
     public int NoRamHoldMinTokens { get; init; } = 2048;
+
+    /// <summary>The same where an expert cache gives up VRAM for the temporary KV: the request then also misses
+    /// experts.</summary>
+    public int NoRamHoldMinTokensBesideExperts { get; init; } = 4096;
 
     /// <summary>A held conversation that nobody returned to for this long leaves VRAM when RAM or disk can take it; when
     /// neither can, it stays held and is tried again after as long.</summary>
