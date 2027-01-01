@@ -727,6 +727,19 @@ Plans from the solver (measured costs of the dev machine, 22 GiB of RAM free, VR
 | | off | 65536 (1.9, 51) | 65536 (1.9, 51) | 65536 (1.9, 51) |
 | Qwen3-8B | on and off | 40960 (1.9, 36) | 40960 (1.9, 36) | 40960 (1.9, 36) |
 
+**Measured at the defaults** (2027-01-02, RX 6800, about 14.1 GiB usable, 24-25 GiB of RAM free, `ctxbench --text docs --decode 128` at the context `auto:agents` chose, KV first on, disk cache off; single runs, tok/s, estimates in parentheses; lowest free VRAM at the measured points, RAM and commit every 5 s):
+
+| Model | Context | Prefill 0 to 16K, first / repeated | Decode | Lowest free VRAM / RAM / commit |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | 262144 | 301 / 1064 (867) | 46.4 (45.8) at 32K, 52.6 (44.0) at 64K | 1.7 / 0.4 / 15.4 GiB |
+| Qwen3.5-35B-A3B | 180224 | 370 / 1382 (1161) | 58.9 (54.3) at 32K, 58.9 (49.8) at 64K | 1.6 / 3.6 / 16.2 GiB |
+| Qwen3.5-9B | 184320 | not split | 49.8 (59.2) at 32K, 35.8 (34.6) at 178K | 3.7 / 18.7 / 19.1 GiB |
+
+Windows demoted nothing. The 35B models were filled to 66K only, and no conversation was parked.
+- *The price on Qwen4-35B-A3B.* Against a load with a context of 66972 tokens, the repeated 16K prefill took 1064 instead of 1304 tok/s (estimates 867 and 1151) and decode at 64K 52.6 instead of 63.0, where the estimates are equal (44.0 and 44.1). The file cache may explain part of the decode gap.
+- *The reading limit.* Qwen3.5-9B read 182K at 301 tok/s (312), so its full context takes about 10.2 minutes, just over the 10.
+- *Free RAM* fell steadily to 0.4 GiB on Qwen4-35B-A3B while free commit stayed above 15 GiB. Mapped expert pages, which Windows can take back, would look like that; the cause was not verified.
+
 **Limits.** With KV first the default goal's reading time is the only rule beyond those of `auto:N`. In 1296 planned cases (10 models, as trained and as if trained for 1M, 0 to 48 GB of VRAM, three cost models, 22 and 64 GB of RAM):
 - dropping the reading time changes 154 contexts and dropping the full-context decode line 400, so both are needed: the first stops models that decode well but read slowly (attention over a long context), the second plans that read fast and decode slowly;
 - dropping the 95% rule for a short chat changes none. The KV a context takes at the start comes out of the expert cache, and where it costs more the plan loses a layer, the head or the expert mode, which the first rule refuses. It stays as a guard against a new reservation that grows with the context.
