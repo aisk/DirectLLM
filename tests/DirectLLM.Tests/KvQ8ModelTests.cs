@@ -76,6 +76,19 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
         Assert.True(err < max, $"{what}: rel err {err:E2}");
     }
 
+    /// <summary><see cref="Near"/> by rows of <paramref name="width"/> values: half of them within
+    /// <paramref name="median"/>, 95% within <paramref name="most"/>. A random MoE has a few positions that multiply
+    /// any difference by hundreds, fp16 rows or not, and the error over all positions, held to 5e-2, is theirs.</summary>
+    private void NearMost(string what, float[] got, float[] want, int width, double median, double most)
+    {
+        double[] rows = [.. Enumerable.Range(0, want.Length / width)
+            .Select(i => ErrorMetrics.L2Rel(got.AsSpan(i * width, width), want.AsSpan(i * width, width))).Order()];
+        double half = rows[rows.Length / 2], p95 = rows[rows.Length * 95 / 100], all = ErrorMetrics.L2Rel(got, want);
+        output.WriteLine($"{what}: rows' median {half:E2}, 95% {p95:E2}, worst {rows[^1]:E2}; rel err {all:E2}");
+        Assert.Equal(want.Length, got.Length);
+        Assert.True(half < median && p95 < most && all < 5e-2, $"{what}: rows' median {half:E2}, 95% {p95:E2}, rel err {all:E2}");
+    }
+
     /// <summary>A prompt and decoded tokens against the CPU, and the prompt again in small batches. What the CPU
     /// runs has F32 weights, and the MoE models use every expert, so neither its rounded activations nor a route that flips
     /// hides the error of the rows (each moves a MoE's logits by 0.2 to 0.3, with fp16 rows as well). The rows are compared too: the logits of the hybrid hardly show its one attention layer.</summary>
@@ -103,12 +116,13 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
         string on = where == All ? model : Widened(model);
         using Engine cpu = Cpu(model), gpu = Load(on, where, KvFormats.Q8Head), small = Load(on, where, KvFormats.Q8Head, batch: 7);
         (float[] Logits, KvCacheState State) a = Run(cpu), b = Run(gpu), c = Run(small);
-        Near("against the CPU", b.Logits, a.Logits, 1.5e-2);
-        NearRows("against the CPU", b.State, a.State, 1.5e-2);
-        Near("batches of 7", c.Logits, b.Logits, 5e-3);
-        NearRows("batches of 7", c.State, b.State, 5e-3);
+        int vocab = cpu.Config.VocabSize;
+        NearMost("against the CPU", b.Logits, a.Logits, vocab, 3e-3, 1.5e-2);
+        NearRows("against the CPU", b.State, a.State, 8e-3, 1.5e-2);
+        NearMost("batches of 7", c.Logits, b.Logits, vocab, 1e-5, 2e-4);
+        NearRows("batches of 7", c.State, b.State, 1e-3, 5e-3);
 
-        void NearRows(string what, KvCacheState got, KvCacheState want, double max)
+        void NearRows(string what, KvCacheState got, KvCacheState want, double median, double most)
         {
             ModelConfig config = cpu.Config;
             foreach ((int l, KvLayerState x, KvLayerState y) in got.Layers.Zip(want.Layers, (x, y) => (x, y)).Select((p, i) => (i, p.x, p.y)))
@@ -118,8 +132,8 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
                     continue;
                 }
                 // A layer with a window keeps the rows its batches left it: the last ones are in both.
-                Near($"{what}, K of layer {l}", Last(x.K, y.K!, config.Kv.K), Last(y.K!, x.K, config.Kv.K), max);
-                Near($"{what}, V of layer {l}", Last(x.V!, y.V!, config.Kv.V), Last(y.V!, x.V!, config.Kv.V), max);
+                NearMost($"{what}, K of layer {l}", Last(x.K, y.K!, config.Kv.K), Last(y.K!, x.K, config.Kv.K), config.KvDim, median, most);
+                NearMost($"{what}, V of layer {l}", Last(x.V!, y.V!, config.Kv.V), Last(y.V!, x.V!, config.Kv.V), config.KvDim, median, most);
             }
 
             float[] Last(byte[] rows, byte[] other, KvFormat f) =>
