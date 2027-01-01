@@ -797,7 +797,7 @@ public sealed partial class Session : IDisposable
         }
         finally
         {
-            // After the last piece: a write to disk may take seconds.
+            // After the last piece: a long prefix takes a moment to read back.
             if (!ended)
             {
                 FinishTurn(options.CachePrompt, ct);

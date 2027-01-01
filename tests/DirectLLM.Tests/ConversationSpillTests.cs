@@ -1035,40 +1035,27 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal((1, 0, 0), (engine.Recoveries, s.LastStats.ReusedTokens, s.HeldTokens));
     }
 
-    /// <summary>The writes after a reply start once its last piece, half a character here, went out. A device loss they meet is
-    /// no failed write: the reply is whole, and the next request recovers.</summary>
+    /// <summary>A device loss met by a write from the idle cache is no failed write: the next request recovers.</summary>
     [Fact]
-    public void ALossInTheWritesAfterAReplyIsRecorded()
+    public void ALossInAnIdleWriteIsRecorded()
     {
         using Engine engine = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.StableHead } });
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
-        disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = 0 }; // the rows are written at once
+        disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = 0 };
         int[] prompt = [.. LongPrompts.SystemBlock(engine, 1, PrefixAnchor.MinPosition + 50), .. LongPrompts.Random(engine, 2, 20)];
         using Session s = engine.CreateSession();
-        DiskTierOptions options = disk.Options, none = options with { MaxWriteBytesPerDay = 1 };
-        disk.Options = none;
-        IEnumerable<TokenPiece> Reply(int seed) =>
-            s.Generate(prompt, new SamplingOptions { Seed = seed, Temperature = 1e6f }, new GenerationOptions { MaxTokens = 4 });
-        int seed = Enumerable.Range(0, 200).First(i => Reply(i).Last().Token == -1);
-        disk.Options = options;
-        _log.Clear();
-        var reply = new List<int>();
-        bool? whole = null;
-        disk.FileWrittenForTest = _ =>
+        int[] reply;
+        using (engine.Gate.Enter())
         {
-            whole = reply.Contains(-1);
-            throw new Gpu.DeviceRemovedException("lost by a test");
-        };
-        foreach (TokenPiece p in Reply(seed))
-        {
-            reply.Add(p.Token);
+            reply = HeldScenarios.Generate(s, prompt, 4);
+            disk.FileWrittenForTest = _ => throw new Gpu.DeviceRemovedException("lost by a test");
+            Assert.False(s.WriteWhenIdle(default));
+            disk.FileWrittenForTest = null;
+            Assert.True(engine.IsDeviceLost);
         }
-        disk.FileWrittenForTest = null;
-        disk.Options = none;
-        Assert.Equal((5, true), (reply.Count, whole));
-        Assert.True(engine.IsDeviceLost);
+        disk.Options = disk.Options with { MaxWriteBytesPerDay = 1 }; // the rest is not needed here
         Assert.DoesNotContain(_log, l => l.Contains("not written to disk"));
-        Assert.Equal(reply, Reply(seed).Select(p => p.Token));
+        Assert.Equal(reply, HeldScenarios.Generate(s, prompt, 4));
         Assert.Equal(1, engine.Recoveries);
     }
 
@@ -1176,7 +1163,8 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     }
 
     /// <summary>Without RAM for parked conversations the disk keeps a system prompt (T1) and the live conversation at unload
-    /// (T5), from the cache itself when a host copy would take too much RAM.</summary>
+    /// (T5), from the cache itself when a host copy would take too much RAM: the system prompt when the engine is idle, not
+    /// before the request ends, and again when a request interrupted it.</summary>
     [Fact]
     public void HeadsAndUnloadsNeedNoRamBudget()
     {
@@ -1194,7 +1182,17 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             prompt = [.. system, .. LongPrompts.Random(engine, 2, 200)];
             other = [.. system, .. LongPrompts.Random(engine, 3, 200)];
             using Session s = engine.CreateSession();
-            HeldScenarios.Generate(s, prompt, 1);
+            using (engine.Gate.Enter()) // the engine is not idle
+            {
+                HeldScenarios.Generate(s, prompt, 1);
+                Assert.Equal(0, engine.DiskStore!.BytesWritten);
+                using var arrived = new CancellationTokenSource();
+                engine.DiskStore.FileWrittenForTest = _ => arrived.Cancel();
+                Assert.True(s.WriteWhenIdle(arrived.Token));
+                engine.DiskStore.FileWrittenForTest = null;
+                Assert.Equal(DiskNodeKind.Extent, Assert.Single(engine.DiskStore.Nodes).Kind);
+            }
+            Assert.True(SpinWait.SpinUntil(() => engine.DiskStore.Nodes.Count == 2, TimeSpan.FromSeconds(60)));
             Assert.InRange(engine.PrefixStore!.Bytes, 1, PrefixStore.DiskAnchorBytes); // the anchor at the system prompt's end
             Assert.True(engine.DiskStore!.Drain(TimeSpan.FromSeconds(60), now: true));
             Assert.Contains(engine.DiskStore.Nodes, n => n.Kind == DiskNodeKind.Anchor && n.First == PrefixAnchor.MinPosition);

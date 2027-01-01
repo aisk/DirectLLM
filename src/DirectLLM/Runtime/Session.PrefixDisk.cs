@@ -230,7 +230,8 @@ public sealed partial class Session
 
     /// <summary>After a generation (under the gate): T1, the prompt's stable head (up to its first template mark), and
     /// T2, the position where it diverged from another conversation, when not on disk yet: a readback of their rows and
-    /// a job for the writer. Nothing for a request with <c>cache_prompt: false</c>.</summary>
+    /// a job for the writer, or, when they are too large for that, a write once the engine is idle
+    /// (<see cref="WriteWhenIdle"/>). Nothing for a request with <c>cache_prompt: false</c>.</summary>
     private void QueueTurnWrites(bool cachePrompt)
     {
         if (!cachePrompt || _engine.DiskStore is not { Ready: true } disk || _prompt is not { } prompt ||
@@ -268,12 +269,9 @@ public sealed partial class Session
         long budget = _engine.PrefixStore.BudgetBytes, most = Math.Max(disk.Options.QueueLimit(budget), budget);
         if (bytes > most)
         {
-            // Too large for a host copy that waits for the writer, so written now, until a request arrives.
-            using var watch = new RequestWatch(_engine.Gate);
-            if (WriteLive(disk, target, why, Waiting(disk, watch.Arrived)) is { Refusal: { } refusal, Bytes: 0 })
-            {
-                _engine.Log($"prefix-cache: not written to disk ({target} tokens): {refusal}");
-            }
+            // Too large for a host copy that waits for the writer, and the client waits for the end of this request.
+            _idleWrite = (target, prompt.HashAt(target), why);
+            _engine.ScheduleIdleWrites();
             return;
         }
         if (!disk.HasRoomFor(bytes, most))
@@ -304,6 +302,53 @@ public sealed partial class Session
         {
             stats.DiskQueuedBytes = job.HeldBytes;
         }
+    }
+
+    /// <summary>The prefix (its length, chain hash and trigger) to write from the live cache when the engine is idle.</summary>
+    private (int Length, UInt128 Hash, DiskTriggers Why)? _idleWrite;
+
+    /// <summary>Under the gate: writes the prefix <see cref="QueueTurnWrites"/> left for now, if the live cache still holds it,
+    /// for at most <paramref name="seconds"/> at unload (null: a spill's limits). True when it has to go on later, from the files written: a reply is under way,
+    /// or <paramref name="ct"/> ended it (a request arrived).</summary>
+    internal bool WriteWhenIdle(CancellationToken ct, double? seconds = null)
+    {
+        if (_idleWrite is not { } w)
+        {
+            return false;
+        }
+        if (_inTurn)
+        {
+            return true;
+        }
+        if (_disposed || _liveNoDisk || _generation != _engine.Generation || _engine.DiskStore is not { } disk || !Writable(w.Length) ||
+            disk.Chain.At(_kv.History(w.Length), _kv.HasMedia ? _kv.MediaKey : null, [w.Length])[0] != w.Hash)
+        {
+            _idleWrite = null;
+            return false;
+        }
+        try
+        {
+            DiskWriteLimits limits = Waiting(disk, ct);
+            DiskWriteResult r = WriteLive(disk, w.Length, w.Why, limits with { Seconds = seconds ?? limits.Seconds });
+            if (r.Refusal is not null && seconds is null && ct.IsCancellationRequested)
+            {
+                return true;
+            }
+            if (r is { Refusal: { } refusal, Bytes: 0 })
+            {
+                _engine.Log($"prefix-cache: not written to disk ({w.Length} tokens): {refusal}");
+            }
+        }
+        catch (Gpu.DeviceRemovedException e)
+        {
+            _engine.OnForwardFailed(e);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or OutOfMemoryException or InvalidOperationException)
+        {
+            _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
+        }
+        _idleWrite = null;
+        return false;
     }
 
     /// <summary>Whether the live cache can supply prefix [0, <paramref name="p"/>): it holds it, and on a hybrid model

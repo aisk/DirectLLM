@@ -652,6 +652,40 @@ public sealed partial class Engine : IDisposable
         }
     }
 
+    private BackgroundJob? _idleWrites;
+
+    /// <summary>How long the engine is idle before it writes from a live cache.</summary>
+    private static readonly TimeSpan IdleBeforeWrite = TimeSpan.FromSeconds(0.5);
+
+    /// <summary>Under the gate: a session has a prefix to write once the engine is idle
+    /// (<see cref="Session.WriteWhenIdle"/>). A request that arrives ends the write after the file at hand, and it goes on at
+    /// the next idle moment.</summary>
+    internal void ScheduleIdleWrites()
+    {
+        if (_idleWrites is { HasEnded: false })
+        {
+            return;
+        }
+        _idleWrites = new BackgroundJob("prefix-cache writes", EngineBackground.Priorities.DiskWrites, IdleBeforeWrite, _ =>
+        {
+            bool again = false;
+            if (!_disposed && _fault is null && !_deviceLost)
+            {
+                using var watch = new RequestWatch(Gate);
+                foreach (Session s in LiveSessions())
+                {
+                    again |= s.WriteWhenIdle(watch.Arrived);
+                }
+            }
+            if (!again)
+            {
+                _idleWrites = null; // under the gate, so what comes next makes a new job
+            }
+            return again ? BackgroundStep.Again(IdleBeforeWrite) : BackgroundStep.Done;
+        });
+        Background.Add(_idleWrites);
+    }
+
     private bool _savedAtUnload;
     private readonly CancellationTokenSource _saveCut = new();
 
@@ -662,7 +696,8 @@ public sealed partial class Engine : IDisposable
 
     /// <summary>Trigger T5 (docs/design-prefix-cache.md, "Write triggers"): writes the conversations of the open sessions,
     /// the parked ones and those queued for the disk, the most valuable first. One that T6 would write (a request returned to
-    /// it, or reading it again takes 30 s) gets a quarter of the prefill it saves, the others 5 s together, and all of them
+    /// it, or reading it again takes 30 s) gets a quarter of the prefill it saves. The system prompts that no idle moment came
+    /// for (<see cref="ScheduleIdleWrites"/>) come next and have 5 s together with the other conversations, and all of them
     /// <see cref="DiskTierOptions.UnloadTotalSeconds"/>; <see cref="Dispose"/> then gives what else is queued 5 s more.
     /// A warning names each that is not kept whole. A host that disposes its sessions before the engine calls this first;
     /// <see cref="Dispose"/> calls it when nobody did. Does nothing without a disk tier, or the second time.</summary>
@@ -675,14 +710,15 @@ public sealed partial class Engine : IDisposable
         _savedAtUnload = true;
         DiskTriggers triggers = Options.Debug.PrefixDiskWrite ??
             (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
-        if (_fault is not null || (triggers & DiskTriggers.Unload) == 0)
+        if (_fault is not null)
         {
             return;
         }
+        bool conversations = (triggers & DiskTriggers.Unload) != 0, prefixes = true;
         double rate = PrefixRates.PrefillTokensPerSecond;
         DiskTierOptions o = disk.Options;
         List<UnloadSave> left = LiveSessions().SelectMany(s => s.UnloadSaves(disk)).ToList();
-        foreach (PrefixEntry e in PrefixStore?.Entries ?? [])
+        foreach (PrefixEntry e in (conversations ? PrefixStore?.Entries : null) ?? [])
         {
             if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Unload, rate, default, out _) is { } job)
             {
@@ -698,17 +734,49 @@ public sealed partial class Engine : IDisposable
         double others = 0;
         while (true)
         {
-            left.AddRange(disk.TakeConversations().Select(job => // queued by the rule of T6
-                new UnloadSave(job.Length, Returned: true, limits => disk.WriteNow(job, limits))));
-            if (left.Count == 0)
+            if (conversations)
             {
-                return;
+                left.AddRange(disk.TakeConversations().Select(job => // queued by the rule of T6
+                    new UnloadSave(job.Length, Returned: true, limits => disk.WriteNow(job, limits))));
             }
             double Prefill(UnloadSave s) => PrefixScore.Prefill(s.Tokens, rate);
             bool Qualifies(UnloadSave s) => s.Returned || Prefill(s) >= o.SpillUnprovenSeconds;
-            UnloadSave next = left.OrderByDescending(Qualifies).ThenByDescending(s => s.Tokens).First();
-            left.Remove(next);
+            UnloadSave? next = left.OrderByDescending(Qualifies).ThenByDescending(s => s.Tokens).FirstOrDefault();
             long from = disk.Time.GetTimestamp();
+            if (prefixes && (next is null || !Qualifies(next)))
+            {
+                prefixes = false;
+                foreach (Session s in LiveSessions().TakeWhile(_ => !_deviceLost))
+                {
+                    try
+                    {
+                        using (Gate.Enter())
+                        {
+                            s.WriteWhenIdle(_saveCut.Token, Math.Min(o.UnloadWriteSeconds - disk.Time.GetElapsedTime(from).TotalSeconds,
+                                o.UnloadTotalSeconds - disk.Time.GetElapsedTime(start).TotalSeconds));
+                        }
+                    }
+                    catch (Gpu.DeviceRemovedException e)
+                    {
+                        OnForwardFailed(e);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or OutOfMemoryException)
+                    {
+                        LogWarning($"prefix-cache: a system prompt was not written to disk ({e.Message})");
+                    }
+                }
+                if (_deviceLost)
+                {
+                    LiveOnesAreGone(null, "the device was lost");
+                }
+                others += disk.Time.GetElapsedTime(from).TotalSeconds;
+                continue;
+            }
+            if (next is null)
+            {
+                return;
+            }
+            left.Remove(next);
             double seconds = o.UnloadWriteSeconds - others;
             if (Qualifies(next))
             {
@@ -725,11 +793,7 @@ public sealed partial class Engine : IDisposable
             }
             catch (Gpu.DeviceRemovedException e)
             {
-                // Recorded by the session. The other conversations in the caches went with it, those in RAM did not.
-                List<UnloadSave> gone = [next, .. left.Where(s => s.Live)];
-                left.RemoveAll(s => s.Live);
-                LogWarning(gone.Count == 1 ? DiskPrefixStore.NotSavedLine(next.Tokens, -1, e.Message)
-                    : $"prefix-cache: {gone.Count} conversations of {string.Join(", ", gone.Select(s => s.Tokens))} tokens were not saved whole ({e.Message})");
+                LiveOnesAreGone(next, e.Message); // recorded by the session
                 continue;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or OutOfMemoryException)
@@ -751,6 +815,22 @@ public sealed partial class Engine : IDisposable
             else
             {
                 LogWarning(DiskPrefixStore.NotSavedLine(next.Tokens, r.Position, why));
+            }
+        }
+
+        // The conversations in the caches went with the device, those in RAM did not.
+        void LiveOnesAreGone(UnloadSave? first, string why)
+        {
+            List<UnloadSave> gone = [.. left.Where(s => s.Live)];
+            left.RemoveAll(s => s.Live);
+            if (first is not null)
+            {
+                gone.Insert(0, first);
+            }
+            if (gone.Count > 0)
+            {
+                LogWarning(gone.Count == 1 ? DiskPrefixStore.NotSavedLine(gone[0].Tokens, -1, why)
+                    : $"prefix-cache: {gone.Count} conversations of {string.Join(", ", gone.Select(s => s.Tokens))} tokens were not saved whole ({why})");
             }
         }
     }

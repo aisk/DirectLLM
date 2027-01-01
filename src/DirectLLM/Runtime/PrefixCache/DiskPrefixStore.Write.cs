@@ -283,8 +283,8 @@ internal sealed partial class DiskPrefixStore
         : (limits.AtUnload || limits.CancelInFile) && limits.Cancellation.IsCancellationRequested ? (limits.AtUnload ? CutShort : "cancelled")
         : Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : null;
 
-    private static string WaitedEnough(DiskWaits waits) =>
-        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the request waited {waits.Waited:F0} s for other writes");
+    private static string WaitedEnough(DiskWaits waits) => waits.Waited <= 0 ? "no time was left for it"
+        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the request waited {waits.Waited:F0} s for other writes");
 
     private static string SlowDisk(double deadline) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the disk took longer than {deadline:F0} s");
