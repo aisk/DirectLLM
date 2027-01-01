@@ -73,7 +73,6 @@ public class KvFirstPlanTests
         Assert.Equal((0UL, off.ArenaSlots), (none.PrefixCacheBytes, none.ArenaSlots));
         Assert.Equal(PlacementSolver.PrefixCacheMin, tried[^1]);
         Assert.Contains("a budget of 512 MiB would slow decode with the context full by an estimated 25%", none.KvFirstNote);
-        Assert.Contains("written to the disk cache (if it is on)", none.KvFirstNote);
         // A budget the plan has without the option stays.
         PlacementPlan kept = Split(5 * G, 0.5, off with { PrefixCacheBytes = G });
         Assert.Equal(G, kept.PrefixCacheBytes);
@@ -221,6 +220,29 @@ public class KvFirstPlanTests
         PlacementPlan tight = PlacementSolver.KvFirstKeep(inv.Config, host, min + G, 2 * G, off,
             (h, bytes) => off with { ArenaSlots = h.ArenaSlots, PrefixCacheBytes = bytes });
         Assert.Equal((min >> 20, G), ((ulong)tight.ArenaSlots, tight.PrefixCacheBytes));
+    }
+
+    /// <summary>A plan whose automatic budget is 0 says what then keeps a replaced conversation; one the user turned off,
+    /// or one with a budget, does not.</summary>
+    [Fact]
+    public void ThePlanSaysWhatNoRamForConversationsMeans()
+    {
+        foreach (ModelInventory inv in new[] { Moe30B(), Dense8B() })
+        {
+            PlacementPlan none = PlacementSolver.Solve(inv, Machine(10, 4, SataSsd), On);
+            Assert.Equal(0UL, none.PrefixCacheBytes);
+            Assert.EndsWith(". " + PlacementSolver.KvFirstWithoutRam, none.KvFirstNote);
+            Assert.Contains(PlacementSolver.KvFirstWithoutRam, none.Describe());
+            foreach (PlacementPlan p in new[]
+                     {
+                         PlacementSolver.Solve(inv, Machine(10, 64, SataSsd), On),
+                         PlacementSolver.Solve(inv, Machine(10, 4, SataSsd), On with { PrefixCacheBytes = 0 }),
+                         PlacementSolver.Solve(inv, Machine(10, 4, SataSsd), On with { KvFirst = false }),
+                     })
+            {
+                Assert.DoesNotContain(PlacementSolver.KvFirstWithoutRam, p.Describe());
+            }
+        }
     }
 
     /// <summary>A rebuild while the model's own mapped pages, the parked conversations and the sessions' copies fill the

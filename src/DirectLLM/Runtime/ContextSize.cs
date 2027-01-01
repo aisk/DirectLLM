@@ -40,8 +40,10 @@ public readonly record struct ContextSize
     /// <summary>The default goal for code agents (<c>auto:agents</c>), of <c>dllm serve</c> and of the app's Automatic
     /// choice with the server on. With conversations first (<see cref="EngineOptions.KvFirst"/>) it aims at
     /// <see cref="AgentCeiling"/>, and past <see cref="AgentTarget"/> takes only what is read again from nothing within
-    /// <see cref="AgentReadSeconds"/>; otherwise it is <see cref="AutoTarget"/> of <see cref="AgentTarget"/>.</summary>
-    internal static ContextSize Agents => new(0, -1);
+    /// <see cref="AgentReadSeconds"/>; otherwise it aims at
+    /// <see cref="AgentTarget"/>. <see cref="IsAuto"/> is true and <see cref="Target"/> null, since what it aims at depends on
+    /// that option.</summary>
+    public static ContextSize Agents => new(0, -1);
 
     /// <summary>The model's trained context length.</summary>
     public static ContextSize Max => new(-1);
@@ -108,7 +110,7 @@ public readonly record struct ContextSize
     /// (<c>Recommender.SafetyFactor</c>).</summary>
     internal const double AgentSafetyFactor = 0.8;
 
-    /// <summary>The planner picks the context (<see cref="Auto"/> or <see cref="AutoTarget"/>).</summary>
+    /// <summary>The planner picks the context (<see cref="Auto"/>, <see cref="Agents"/> or <see cref="AutoTarget"/>).</summary>
     public bool IsAuto => _tokens == 0;
 
     /// <summary>The default goal for code agents (<see cref="Agents"/>).</summary>
@@ -123,7 +125,7 @@ public readonly record struct ContextSize
 
     public bool IsMax => _tokens < 0;
 
-    /// <summary>The token count, or null for <see cref="Auto"/> and <see cref="Max"/>.</summary>
+    /// <summary>The token count, or null for <see cref="Auto"/>, <see cref="Agents"/> and <see cref="Max"/>.</summary>
     public int? Value => _tokens > 0 ? _tokens : null;
 
     /// <summary>"auto", "auto:agents", "auto:N" (N a count, e.g. auto:64K or auto:65536), "max", a token count, or a count with a K

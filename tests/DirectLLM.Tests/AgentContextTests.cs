@@ -1,3 +1,4 @@
+using System.Text;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
@@ -55,6 +56,8 @@ public class AgentContextTests
         Assert.Equal((262144, 262144, null), Of(ContextSize.AutoTarget(262144), true));
         Assert.Equal((131072, 262144, null), Of(ContextSize.AutoTarget(262144), false));
         Assert.Equal((131072, null, null), Of(ContextSize.Auto, true));
+        Assert.True(ModelBuilder.Options.From(new EngineOptions { Context = c, KvFirst = false }, config, null).PlanOptions.AgentsGoal);
+        Assert.False(ModelBuilder.Options.From(new EngineOptions { Context = ContextSize.AutoTarget(65536) }, config, null).PlanOptions.AgentsGoal);
     }
 
     /// <summary>Past 64K the default goal stops at the last step whose full context is read from nothing in time, says
@@ -65,7 +68,8 @@ public class AgentContextTests
         ModelInventory dense = Inventory(8, moe: false);
         ModelInventory inv = dense with { Config = dense.Config with { HeadCount = 8, HeadCountKv = 1, ContextLength = 262144 } };
         HardwareInfo hw = M(24);
-        PlanOptions Of(double? read) => PlacementSolver.ChooseAgentContext(inv, _ => hw, Opts, 262144, 262144, read);
+        PlanOptions Of(double? read) => PlacementSolver.ChooseAgentContext(inv, _ => hw,
+            Opts with { AgentsGoal = read is not null }, 262144, 262144, read);
         double Read(int ctx) => Plan(inv, hw, Opts with { ContextSize = ctx }).ReadSeconds;
         PlanOptions named = Of(null);
         Assert.Equal(262144, named.ContextSize);
@@ -80,7 +84,103 @@ public class AgentContextTests
         Assert.Contains("min to read from nothing", limited.ContextNote);
 
         int off = PlacementSolver.ChooseAgentContext(inv, _ => hw, Opts, ContextSize.AutoCeiling, ContextSize.AgentTarget).ContextSize;
-        Assert.True(Of(0.001).ContextSize >= off);
+        PlanOptions least = Of(0.001);
+        Assert.True(least.ContextSize >= off);
+
+        // Auto goes further than the limit would: the note is about its result, not about a smaller context.
+        (int auto, _) = PlacementSolver.ChooseContext(inv, _ => hw, Opts, ContextSize.AutoCeiling);
+        Assert.Equal((131072, auto), (auto, least.ContextSize));
+        Assert.Equal("auto:agents: auto's result, which the reading limit (0 min) does not go below", least.ContextNote);
+    }
+
+    /// <summary>The search between two doublings ends at a context within the limit whose next step is not, also when a
+    /// larger context is read faster than a smaller one (another prefill batch), and when the upper bound is no whole
+    /// step away.</summary>
+    [Fact]
+    public void TheSearchEndsAtTheLimitWithoutAMonotonicCondition()
+    {
+        const int Step = ContextSize.AutoFloor;
+        foreach ((int good, int bad) in new[] { (65536, 131072), (131072, 262144), (65536, 73000), (65536, 73728), (65536, 69632), (65536, 100001) })
+        {
+            int steps = (bad - good + Step - 1) / Step;
+            for (int seed = 0; seed < 50; seed++)
+            {
+                var rng = new Random(seed);
+                bool[] within = Enumerable.Range(0, steps).Select(i => i == 0 || rng.Next(2) == 0).ToArray();
+                bool Within(int ctx) => ctx < bad && within[(ctx - good) / Step];
+                var asked = new List<int>();
+                int got = PlacementSolver.LastWithin(good, bad, Step, ctx => { asked.Add(ctx); return Within(ctx); });
+                Assert.True(Within(got) && !Within(got + Step), $"{good}-{bad}, seed {seed}: {got}");
+                Assert.All(asked, ctx => Assert.True(ctx > good && ctx < bad && (ctx - good) % Step == 0));
+                Assert.True(asked.Count <= 6);
+            }
+            int edge = good + steps / 2 * Step;
+            Assert.Equal(edge, PlacementSolver.LastWithin(good, bad, Step, ctx => ctx <= edge));
+        }
+    }
+
+    /// <summary>A CPU-only plan is limited by the reading time of the batch a CPU build runs, not of the one a GPU plan
+    /// would choose.</summary>
+    [Fact]
+    public void ACpuPlanIsLimitedAtItsOwnBatch()
+    {
+        ModelInventory dense = Inventory(2, moe: false, attn: 2 << 20, ffn: 6 << 20);
+        ModelInventory inv = dense with { Config = dense.Config with { HeadCount = 8, HeadCountKv = 1, ContextLength = 262144 } };
+        HardwareInfo hw = Machine(0, 64, Measured);
+        ModelBuilder.Options o = ModelBuilder.Options.From(new EngineOptions { Context = ContextSize.Agents }, inv.Config, null);
+        Assert.True(o.AutoBatch);
+        double Read(HardwareInfo on, int batch) =>
+            Plan(inv, on, o.CpuPlanOptions with { ContextSize = 262144, MaxBatch = batch }).ReadSeconds;
+        Assert.True(Read(hw, 512) < Read(hw, o.MaxBatch));
+        Assert.NotEqual(o.MaxBatch, PlacementSolver.ChooseBatch(inv, hw, o.CpuPlanOptions));
+
+        // A CPU whose speed puts the limit between the two batches' times.
+        double speed = (Read(hw, 512) + Read(hw, o.MaxBatch)) / 2 / ContextSize.AgentReadSeconds;
+        hw = hw with
+        {
+            Cost = Measured with { CpuPrefillFlops = Measured.CpuPrefillFlops * speed, CpuBandwidth = Measured.CpuBandwidth * speed },
+        };
+        Assert.True(Read(hw, 512) < ContextSize.AgentReadSeconds && Read(hw, o.MaxBatch) > ContextSize.AgentReadSeconds);
+        PlacementPlan plan = ModelBuilder.PlanCpu(inv, o, hw).Plan;
+        Assert.Equal(o.MaxBatch, plan.MaxBatch);
+        Assert.Equal(262144 - ContextSize.AutoFloor, plan.ContextSize);
+        Assert.True(plan.ReadSeconds <= ContextSize.AgentReadSeconds);
+    }
+
+    /// <summary>A model trained for 256K loads with the default goal at 256K with conversations first and at 64K
+    /// without, and the engine's plan names the goal.</summary>
+    [Fact]
+    public void TheEngineLoadsTheDefaultGoalWithAndWithoutConversationsFirst()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"dllm-agents-{Guid.NewGuid():N}.gguf");
+        byte[] bytes = File.ReadAllBytes(SyntheticModels.Qwen3);
+        byte[] key = Encoding.ASCII.GetBytes("qwen3.context_length");
+        int value = bytes.AsSpan().IndexOf(key) + key.Length + 4; // after the value's type
+        Assert.Equal(4096, BitConverter.ToInt32(bytes, value));
+        BitConverter.TryWriteBytes(bytes.AsSpan(value), 262144);
+        File.WriteAllBytes(path, bytes);
+        try
+        {
+            foreach ((bool kvFirst, int context) in new[] { (true, 262144), (false, 65536) })
+            {
+                var options = new EngineOptions
+                {
+                    Context = ContextSize.Agents, KvFirst = kvFirst, Device = ComputeDevice.Cpu, Threads = 2, PrefixCacheDiskBytes = 0,
+                    Log = _ => { },
+                };
+                PlacementPlan plan = Engine.Plan(path, options).Plan;
+                Assert.Equal((context, true), (plan.ContextSize, plan.AgentsGoal));
+                Assert.StartsWith("auto:agents: ", plan.ContextNote);
+                using Engine engine = Engine.Load(path, options);
+                Assert.Equal(context, engine.ContextSize);
+                using Session s = engine.CreateSession();
+                Assert.NotEmpty(s.EvalAll([1, 2, 3]));
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static PlanOptions Agent(ModelInventory inv, HardwareInfo hw, int target = 65536, PlanOptions? o = null) =>

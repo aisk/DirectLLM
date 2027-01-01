@@ -129,6 +129,11 @@ internal static partial class PlacementSolver
         return hw.RamLimit == 0 ? shared : Math.Min(shared, hw.RamLimit > fixedBytes ? hw.RamLimit - fixedBytes : 0);
     }
 
+    /// <summary>What becomes of a replaced conversation when a plan leaves no RAM to park it.</summary>
+    internal const string KvFirstWithoutRam =
+        "With no RAM to park them, a long conversation is held in VRAM beside a short request, or written to the disk cache " +
+        "(if it is on, within its daily limit); a short one that cannot be held and never came back is dropped, which costs under 30 s of prefill";
+
     /// <summary>The RAM split of <see cref="PlanOptions.KvFirst"/> (docs/design-prefix-cache.md, "Host memory"): the
     /// plan with the largest budget for parked conversations, in steps of <see cref="KvFirstStep"/>, that keeps every
     /// speed of an agent's turn within <see cref="KvFirstTolerance"/> of <paramref name="off"/>, the plan without the
@@ -163,8 +168,7 @@ internal static partial class PlacementSolver
         return off with
         {
             KvFirstNote = today > 0 ? $"the RAM split is the same as with it off: {reason}"
-                : $"no RAM for parked conversations: {reason}. A long conversation is held in VRAM beside " +
-                  "a short request, or written to the disk cache (if it is on) when it came back before or takes long to read",
+                : $"no RAM for parked conversations: {reason}",
         };
     }
 

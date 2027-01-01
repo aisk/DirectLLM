@@ -350,6 +350,9 @@ internal sealed record PlacementPlan
     /// <summary>The target of <c>--context auto:N</c> the context was chosen for; null for any other goal.</summary>
     public int? AgentTarget { get; init; }
 
+    /// <summary>That target is the one of <see cref="Runtime.ContextSize.Agents"/>, not one the user named.</summary>
+    public bool AgentsGoal { get; init; }
+
     /// <summary>How well the plan serves code agents: set for <c>auto:N</c> plans (<see cref="AgentTarget"/>),
     /// null otherwise.</summary>
     public AgentFit? AgentFit { get; init; }

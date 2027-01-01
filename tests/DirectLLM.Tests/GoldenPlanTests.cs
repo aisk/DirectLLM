@@ -207,8 +207,9 @@ public class GoldenPlanTests
                 return ($"{a.ContextSize} {a.AgentFit} mtp={a.Mtp} {decision}", $"{estimate} ({a.ContextNote})");
             });
             AddAgent("agent", () => PlacementSolver.ChooseAgentContext(inv, _ => hw, Ctx4K, ceiling, ContextSize.AgentTarget));
-            AddAgent("agents-kv-first", () => PlacementSolver.ChooseAgentContext(inv, _ => hw, Ctx4K,
-                Math.Min(inv.Config.ContextLength, ContextSize.AgentCeiling), ContextSize.AgentCeiling, ContextSize.AgentReadSeconds, autoBatch: true));
+            AddAgent("agents-kv-first", () => PlacementSolver.ChooseAgentContext(inv, _ => hw,
+                Ctx4K with { AgentsGoal = true }, Math.Min(inv.Config.ContextLength, ContextSize.AgentCeiling), ContextSize.AgentCeiling,
+                ContextSize.AgentReadSeconds, autoBatch: hw.GpuAvailable));
         }
         return (decisions.ToString(), estimates.ToString());
     }

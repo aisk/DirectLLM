@@ -1637,7 +1637,7 @@
     <value>关闭窗口后继续在托盘中运行（服务器开启或正在下载时）</value>
   </data>
   <data name="Settings_KvFirstHint.Text" xml:space="preserve">
-    <value>处理短请求时保留长会话，随时可以继续；在对速度影响很小时，为会话分配更多内存。推荐编程 Agent 使用</value>
+    <value>处理短请求时保留长会话，随时可以继续；在对速度影响很小时，为会话分配更多内存。编程 Agent 的上下文最多 256K，关闭时为 64K。推荐编程 Agent 使用</value>
   </data>
   <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
     <value>会话优先</value>
@@ -2054,7 +2054,7 @@
     <value>为 Agent 重新加载</value>
   </data>
   <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>以适合编程 Agent 的长上下文加载模型（最多 256K）</value>
+    <value>以适合编程 Agent 的长上下文加载模型（最多 256K，关闭“会话优先”时为 64K）</value>
   </data>
   <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
     <value>适合 Agent 的模型…</value>

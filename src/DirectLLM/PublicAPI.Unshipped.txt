@@ -8,4 +8,5 @@ DirectLLM.Runtime.EngineOptions.PrefixCacheDiskWriteBytes.init -> void
 DirectLLM.Runtime.ReasoningEffort.High = 4 -> DirectLLM.Runtime.ReasoningEffort
 DirectLLM.Runtime.ReasoningEffort.Medium = 3 -> DirectLLM.Runtime.ReasoningEffort
 DirectLLM.Runtime.ReasoningEffort.XHigh = 5 -> DirectLLM.Runtime.ReasoningEffort
+static DirectLLM.Runtime.ContextSize.Agents.get -> DirectLLM.Runtime.ContextSize
 static DirectLLM.Runtime.SamplingOptions.MuseGlimmer.get -> DirectLLM.Runtime.SamplingOptions!

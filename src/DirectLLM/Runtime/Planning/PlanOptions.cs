@@ -22,6 +22,10 @@ internal sealed record PlanOptions
     /// <summary>The target of <c>auto:N</c> the context was chosen for, its agent fit and what it paid up front (null
     /// for other goals); copied into the plan.</summary>
     public int? AgentTarget { get; init; }
+
+    /// <summary>The goal was <see cref="Runtime.ContextSize.Agents"/>, not a target the user named; copied into the plan.</summary>
+    public bool AgentsGoal { get; init; }
+
     public AgentFit? AgentFit { get; init; }
     public AgentCost? AgentCost { get; init; }
 

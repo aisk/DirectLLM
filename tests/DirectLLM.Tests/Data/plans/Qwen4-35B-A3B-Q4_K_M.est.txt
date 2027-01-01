@@ -29,7 +29,7 @@ cpu vision-mtp: 10.070441148256629 #470AB4C2BE7EB4DB
 cpu context: auto: the auto ceiling (trained for 1048576); est. decode 10.1 tok/s at 4096, 10.2 empty and 9.8 (98%) with 131072 full
 cpu context-batch: auto: the auto ceiling (trained for 1048576); est. decode 10.1 tok/s at 4096, 10.2 empty and 9.8 (98%) with 131072 full
 cpu agent: 9.946691537545819 #71398206CB75187D (auto:64K: auto's 131072 is past the target)
-cpu agents-kv-first: 9.946691537545819 #71398206CB75187D (auto:agents: what auto gives; 8192 would decode at 10.1 tok/s full)
+cpu agents-kv-first: 9.946691537545819 #71398206CB75187D (auto:agents: auto's result)
 1G ctx4k: 10.65557982954255 #FE4DB95057DD4B78
 1G mtp: 10.65557982954255 #C86EF72F933B7E45
 1G ctx32k-b512: 10.35046849153702 #60FFD1542FB84654
@@ -310,7 +310,7 @@ cpu agents-kv-first: 9.946691537545819 #71398206CB75187D (auto:agents: what auto
 8G-ram8 context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 9.1 tok/s at 4096, 9.3 empty and 7.3 (80%) with 65536 full; 5.7 (62%) with 131072 full
 8G-ram8 context-batch: auto: 65536 would take a 4095-token turn 47.5 s at batch 256 against 32.2 s at 4096 (batch 256); by decode alone the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 9.1 tok/s at 4096, 9.3 empty and 7.3 (80%) with 65536 full; 5.7 (62%) with 131072 full
 8G-ram8 agent: 8.217035002765076 #541FB8574DF1C831 (auto:64K: the target)
-8G-ram8 agents-kv-first: 8.217035002765076 #541FB8574DF1C831 (auto:agents: what auto gives; 8192 would decode at 9.0 tok/s full)
+8G-ram8 agents-kv-first: 8.217035002765076 #541FB8574DF1C831 (auto:agents: auto's result)
 14G-ramlimit6 ctx4k: 29.05836741872773 #611C0F1E775AAA9D
 14G-ramlimit6 mtp: 29.05836741872773 #627927D721D00FB3
 14G-ramlimit6 ctx32k-b512: 26.407173616177666 #3FE636499C426C51

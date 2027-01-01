@@ -121,8 +121,9 @@ internal static partial class ModelBuilder
         return PlanCpu(options.Inventory(file), options, hw);
     }
 
-    private static PlanReport PlanCpu(ModelInventory inventory, Options options, HardwareInfo hw)
+    internal static PlanReport PlanCpu(ModelInventory inventory, Options options, HardwareInfo hw)
     {
+        options = options with { AutoBatch = false }; // a CPU build keeps its batch
         PlanOptions o = options.CpuPlanOptions with
         {
             Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: false),

@@ -254,9 +254,10 @@ public sealed record PlanSummary
         };
     }
 
-    /// <summary>The goal of a plan whose options are not at hand: "auto:N" for an agent plan, else null.</summary>
+    /// <summary>The goal of a plan whose options are not at hand: "auto:agents" or "auto:N" for an agent
+    /// plan, else null.</summary>
     private static string? GoalOf(PlanReport report) =>
-        report.Plan.AgentTarget is { } t ? ContextSize_.AutoTarget(t).ToString() : null;
+        report.Plan.AgentsGoal ? ContextSize_.AgentsText : report.Plan.AgentTarget is { } t ? ContextSize_.AutoTarget(t).ToString() : null;
 
     /// <summary>Plans <paramref name="path"/> with <paramref name="options"/> and, for plain auto under the agent
     /// minimum, the agent goal beside it (<see cref="AgentAlternative"/>).</summary>

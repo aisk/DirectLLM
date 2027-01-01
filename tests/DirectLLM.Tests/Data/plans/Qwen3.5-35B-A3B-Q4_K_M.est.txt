@@ -28,8 +28,8 @@ cpu vision: 12.400839242114387 #E042A7FE0C4525A2
 cpu vision-mtp: 12.400839242114387 #E042A7FE0C4525A2
 cpu context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 12.4 tok/s at 4096, 12.6 empty and 10.1 (81%) with 32768 full; 8.4 (68%) with 65536 full
 cpu context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 12.4 tok/s at 4096, 12.6 empty and 10.1 (81%) with 32768 full; 8.4 (68%) with 65536 full
-cpu agent: 11.201339732944241 #B19CF09D8F462CC6 (auto:64K: what auto gives; 8192 would decode at 11.9 tok/s full)
-cpu agents-kv-first: 11.201339732944241 #B19CF09D8F462CC6 (auto:agents: what auto gives; 8192 would decode at 11.9 tok/s full)
+cpu agent: 11.201339732944241 #B19CF09D8F462CC6 (auto:64K: auto's result)
+cpu agents-kv-first: 11.201339732944241 #B19CF09D8F462CC6 (auto:agents: auto's result)
 1G ctx4k: 13.362653381770233 #83ADAF00C3DB0859
 1G mtp: 13.362653381770233 #83ADAF00C3DB0859
 1G ctx32k-b512: 11.811808453853583 #ED7B3C94CE04F2D7

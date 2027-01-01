@@ -1771,7 +1771,7 @@ Result:
     <value>Keep running in the tray when the window is closed (while the server is on or a download runs)</value>
   </data>
   <data name="Settings_KvFirstHint.Text" xml:space="preserve">
-    <value>Keeps a long conversation ready beside short requests, and gives conversations RAM where it costs little speed. Recommended for code agents</value>
+    <value>Keeps a long conversation ready beside short requests, and gives conversations RAM where it costs little speed. The context for code agents is then up to 256K, otherwise 64K. Recommended for code agents</value>
   </data>
   <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
     <value>Conversations first</value>
@@ -2205,7 +2205,7 @@ Result:
     <value>Reload for agents</value>
   </data>
   <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>Load the model with a long context for code agents (up to 256K)</value>
+    <value>Load the model with a long context for code agents (up to 256K, or 64K with Conversations first off)</value>
   </data>
   <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
     <value>Models for agents…</value>

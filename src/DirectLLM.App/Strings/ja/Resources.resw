@@ -1637,7 +1637,7 @@
     <value>ウィンドウを閉じても通知領域で実行を続ける（サーバーがオンの間、またはダウンロード中）</value>
   </data>
   <data name="Settings_KvFirstHint.Text" xml:space="preserve">
-    <value>短い要求の間も長い会話をすぐ続けられるように保ち、速度への影響が小さい場合は会話に RAM を割り当てます。コードエージェントにおすすめです</value>
+    <value>短い要求の間も長い会話をすぐ続けられるように保ち、速度への影響が小さい場合は会話に RAM を割り当てます。コード エージェント向けのコンテキストは最大 256K（オフのときは 64K）です。コードエージェントにおすすめです</value>
   </data>
   <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
     <value>会話を優先</value>
@@ -2054,7 +2054,7 @@
     <value>エージェント向けに再読み込み</value>
   </data>
   <data name="Agents_ReloadForAgentsButton.[using:Microsoft.UI.Xaml.Controls]ToolTipService.ToolTip" xml:space="preserve">
-    <value>コード エージェント向けの長いコンテキストでモデルを読み込みます（最大 256K）</value>
+    <value>コード エージェント向けの長いコンテキストでモデルを読み込みます（最大 256K、「会話を優先」がオフのときは 64K）</value>
   </data>
   <data name="Agents_ModelsForAgentsButton.Content" xml:space="preserve">
     <value>エージェント向けのモデル…</value>

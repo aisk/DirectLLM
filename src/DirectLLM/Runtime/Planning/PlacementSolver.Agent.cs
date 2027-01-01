@@ -9,13 +9,14 @@ internal static partial class PlacementSolver
     /// <summary>The options of an <c>auto:N</c> plan: the context, its note, the agent fit and what it paid up front,
     /// and the variant of the options it was solved with (stage B may turn the MTP draft head or the prefill stream off).
     /// <paramref name="readSeconds"/>: the longest a full context past <see cref="ContextSize.AgentTarget"/> may take to
-    /// be read from nothing (<see cref="ContextSize.Agents"/>); null for a target the user named. <paramref name="autoBatch"/>: the
-    /// prefill batch is chosen after the context, so the reading time is that of the batch each context would get.</summary>
+    /// be read from nothing (<see cref="ContextSize.Agents"/>); null for a target the user named. <paramref name="autoBatch"/>: a
+    /// GPU plan whose prefill batch is chosen after the context, so the reading time is that of the batch each context would
+    /// get; otherwise it is that of <paramref name="o"/>'s batch.</summary>
     internal static PlanOptions ChooseAgentContext(ModelInventory inv, Func<int, HardwareInfo> hardware, PlanOptions o,
         int ceiling, int target, double? readSeconds = null, bool autoBatch = false)
     {
         static string F1(double x) => x.ToString("F1", CultureInfo.InvariantCulture);
-        string goal = readSeconds is null ? "auto:" + ContextSize.Short(target) : ContextSize.AgentsText;
+        string goal = o.AgentsGoal ? ContextSize.AgentsText : "auto:" + ContextSize.Short(target);
         (int auto, string autoNote) = ChooseContext(inv, hardware, o, Math.Min(ceiling, ContextSize.AutoCeiling));
         int floor = Math.Min(ContextSize.AutoFloor, ceiling);
         int aim = Math.Min(target, ceiling);
@@ -60,6 +61,7 @@ internal static partial class PlacementSolver
             candidates.Add(aim);
         }
         string? why = null; // why the next larger candidate was not taken
+        int whyAt = 0; // that candidate
         int stageA = floor;
         PlacementPlan stageAPlan = at;
         double Reading(int ctx, PlacementPlan p)
@@ -101,29 +103,27 @@ internal static partial class PlacementSolver
                 break;
             }
             why = miss;
+            whyAt = ctx;
             above = read ? ctx : 0;
             byReading = read;
         }
         // The reading time grows with every token, so its limit is met between two doublings, not at one.
-        for (int step = ContextSize.AutoFloor; above - stageA > step;)
+        if (above > 0)
         {
-            int ctx = stageA + (above - stageA) / (2 * step) * step;
-            if (ctx == stageA)
+            LastWithin(stageA, above, ContextSize.AutoFloor, ctx =>
             {
-                break;
-            }
-            (string? miss, bool read, PlacementPlan? p) = Check(ctx);
-            if (miss is null)
-            {
-                stageA = ctx;
-                stageAPlan = p!;
-            }
-            else
-            {
-                above = ctx;
+                (string? miss, bool read, PlacementPlan? p) = Check(ctx);
+                if (miss is null)
+                {
+                    stageA = ctx;
+                    stageAPlan = p!;
+                    return true;
+                }
                 why = miss;
+                whyAt = ctx;
                 byReading = read;
-            }
+                return false;
+            });
         }
         // What held the context under the aim: the rule it stops at, and what the next larger one would have cost.
         string Held(int ctx, string note) => (byReading ? "the largest within the reading time" : note) + (why is null ? "" : $"; {why}");
@@ -134,7 +134,10 @@ internal static partial class PlacementSolver
             string note = auto > aim ? $"auto's {auto} is past the target" : NoteFor(auto, aim, target, inv.Config.ContextLength);
             if (auto < aim)
             {
-                note = auto == stageA ? Held(auto, note) : $"what auto gives; {why}";
+                // Auto's own rules went further: the limit quoted is never one of a context below its result.
+                note = auto == stageA ? Held(auto, note)
+                    : byReading ? $"auto's result, which the reading limit ({readSeconds / 60:F0} min) does not go below"
+                    : "auto's result" + (whyAt > auto ? $"; {why}" : "");
             }
             return Done(auto, note, FitOf(auto, autoPlan));
         }
@@ -193,6 +196,27 @@ internal static partial class PlacementSolver
         }
         int fallback = Math.Max(auto, stageA);
         return Done(fallback, unreachable, FitOf(fallback, null));
+    }
+
+    /// <summary>A context that is <paramref name="within"/> a limit while the one a <paramref name="step"/> above it is not,
+    /// by bisection between <paramref name="good"/>, which is, and <paramref name="bad"/>, which is not. Where the condition
+    /// is not monotonic (a larger context may get another prefill batch and be read faster) it is one such context, not
+    /// always the largest.</summary>
+    internal static int LastWithin(int good, int bad, int step, Func<int, bool> within)
+    {
+        while (bad - good > step)
+        {
+            int middle = good + Math.Max(1, (bad - good) / (2 * step)) * step;
+            if (within(middle))
+            {
+                good = middle;
+            }
+            else
+            {
+                bad = middle;
+            }
+        }
+        return good;
     }
 
     /// <summary>Why the agent context stops where it does when nothing was paid up front.</summary>

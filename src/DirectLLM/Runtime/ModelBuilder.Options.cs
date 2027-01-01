@@ -90,6 +90,9 @@ internal static partial class ModelBuilder
         /// <see cref="Runtime.ContextSize.AgentTarget"/> may take to be read from nothing; null without that limit.</summary>
         public double? AutoReadSeconds { get; init; }
 
+        /// <summary>The request is <see cref="Runtime.ContextSize.Agents"/>; kept when the context is fixed.</summary>
+        public bool AgentsGoal { get; init; }
+
         /// <summary>How the context was chosen (null = as given).</summary>
         public string? ContextNote { get; init; }
 
@@ -240,7 +243,7 @@ internal static partial class ModelBuilder
         {
             Debug = Debug, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
             PrefixCacheBytes = PrefixCacheBytes, PrefixCacheAtLoad = PrefixCacheAtLoad,
-            KvFirst = KvFirst, AgentTarget = AgentTarget, AgentFit = AgentFit, AgentCost = AgentCost,
+            KvFirst = KvFirst, AgentTarget = AgentTarget, AgentsGoal = AgentsGoal, AgentFit = AgentFit, AgentCost = AgentCost,
         };
 
         /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
@@ -260,6 +263,7 @@ internal static partial class ModelBuilder
             PrefixCacheAtLoad = PrefixCacheAtLoad,
             KvFirst = KvFirst,
             AgentTarget = AgentTarget,
+            AgentsGoal = AgentsGoal,
             AgentFit = AgentFit,
             AgentCost = AgentCost,
         };
@@ -298,6 +302,7 @@ internal static partial class ModelBuilder
                 AutoContext = request.IsAuto,
                 AutoTarget = !request.IsAgents ? request.Target
                     : options.KvFirst ? Runtime.ContextSize.AgentCeiling : Runtime.ContextSize.AgentTarget,
+                AgentsGoal = request.IsAgents,
                 AutoReadSeconds = request.IsAgents && options.KvFirst ? Runtime.ContextSize.AgentReadSeconds : null,
                 Kv = config.Kv,
             };

@@ -656,8 +656,16 @@ internal static partial class PlacementSolver
                   "MiB free next to the host-read weights, the page cache and the prefix cache"
                 : null;
 
-    /// <summary>The draft's plan, with the RAM split of <see cref="PlanOptions.KvFirst"/> where it applies.</summary>
+    /// <summary>The draft's plan, with the RAM split of <see cref="PlanOptions.KvFirst"/> where it applies. An automatic
+    /// budget of 0 says what then keeps a conversation that a request replaces.</summary>
     private static PlacementPlan BuildPlan(PlanDraft d)
+    {
+        PlacementPlan p = BuildSplitPlan(d);
+        return p.KvFirst && d.O.PrefixCacheBytes is null && p.PrefixCacheBytes == 0
+            ? p with { KvFirstNote = $"{p.KvFirstNote}. {KvFirstWithoutRam}" } : p;
+    }
+
+    private static PlacementPlan BuildSplitPlan(PlanDraft d)
     {
         PlacementPlan off = BuildPlan(d, null, 0);
         PlanOptions o = d.O;
@@ -897,6 +905,7 @@ internal static partial class PlacementSolver
             ContextSize = o.ContextSize,
             ContextNote = o.ContextNote,
             AgentTarget = o.AgentTarget,
+            AgentsGoal = o.AgentsGoal,
             AgentFit = o.AgentFit,
             AgentCost = o.AgentCost,
             MtpBytes = d.MtpBytes,

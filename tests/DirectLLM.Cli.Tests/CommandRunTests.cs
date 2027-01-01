@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using DirectLLM.Hosting;
+using DirectLLM.Runtime;
 using DirectLLM.Server.Tests.Fakes;
 
 namespace DirectLLM.Cli.Tests;
@@ -28,6 +30,25 @@ public class CommandRunTests
         Assert.DoesNotContain("Calibrating", r.Err);
         Assert.DoesNotContain(lines, l => l.Contains("cost model is not calibrated", StringComparison.Ordinal));
         Assert.Contains("Context: 1024 tokens per session", lines);
+    }
+
+    /// <summary>A summary made without the options names the goal the plan was made for.</summary>
+    [Fact]
+    public void TheSummaryOfAPlanNamesItsGoal()
+    {
+        using var cal = new CliRunner.CalibratedCpu(Threads);
+        foreach ((string context, bool kvFirst, string? goal) in new[]
+                 {
+                     ("auto:agents", true, "auto:agents"), ("auto:agents", false, "auto:agents"), ("auto:64K", true, "auto:64K"),
+                     ("auto:256K", true, "auto:256K"), ("1024", true, (string?)null),
+                 })
+        {
+            PlanReport report = Engine.Plan(TinyModelPath, new EngineOptions
+            {
+                Context = ContextSize.Parse(context), KvFirst = kvFirst, Device = ComputeDevice.Cpu, Threads = Threads,
+            });
+            Assert.Equal(goal, PlanSummary.From(report, TinyModelPath).Goal);
+        }
     }
 
     [Fact]
