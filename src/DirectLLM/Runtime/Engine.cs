@@ -403,10 +403,14 @@ public sealed partial class Engine : IDisposable
                 log(MemorySettle.Describe(memory));
             }
             string? shortContext = null;
-            _build = _build with { OnContextChosen = warning => shortContext = warning };
+            string model = Path.GetFullPath(path).ToUpperInvariant();
+            if (!s_warnedShortContext.ContainsKey(model))
+            {
+                _build = _build with { OnContextChosen = warning => shortContext = warning };
+            }
             (Model, Placement) = BuildModel(options.Device, GpuFallback.Auto);
             _build = _build with { Cancellation = default, OnContextChosen = null }; // rebuilds after the load are not the load's to cancel
-            if (shortContext is not null)
+            if (shortContext is not null && s_warnedShortContext.TryAdd(model, true))
             {
                 LogWarning(shortContext);
             }
@@ -462,6 +466,10 @@ public sealed partial class Engine : IDisposable
             throw;
         }
     }
+
+    /// <summary>The models whose short context (<see cref="ShortContext"/>) this process has warned about: once each, as a
+    /// server may load one again after every pause.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> s_warnedShortContext = new();
 
     /// <summary>Whether the plan of a load leaves something to the free memory: the context, the GPU layers, or the RAM for
     /// parked conversations.</summary>

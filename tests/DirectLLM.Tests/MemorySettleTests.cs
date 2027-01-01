@@ -89,14 +89,19 @@ public class MemorySettleTests
         CacheDirectory = Path.Combine(Path.GetTempPath(), $"dllm-no-cache-{Guid.NewGuid():N}"), Log = log,
     };
 
-    /// <summary>A load plans with the RAM after the wait; one with steady RAM that is too little says so.</summary>
+    /// <summary>A load plans with the RAM after the wait; one with steady RAM that is too little says so, once. RAM, clock and
+    /// costs (a cache folder that is not there) are the same on every PC.</summary>
     [Fact]
     public void ALoadPlansWithTheMemoryThatCameBack()
     {
+        TimeSpan now = TimeSpan.Zero;
+        MemorySettle.ClockForTest.Value = (t => now += t, () => now);
         try
         {
             HardwareInfo.RamForTest.Value = () => Ram(20 * G);
-            ModelInventory inventory = Engine.Plan(SyntheticModels.Granite, Options(_ => { })).Inventory;
+            PlanReport report = Engine.Plan(SyntheticModels.Granite, Options(_ => { }));
+            Assert.False(report.Hardware.Cost.Calibrated);
+            ModelInventory inventory = report.Inventory;
             // The KV of 262144 tokens is half of this, over the quarter a CPU plan gives it; that of 131072 is not.
             ulong little = 2 * inventory.SessionBytes(inventory.Layers, 262144, 1);
 
@@ -107,7 +112,8 @@ public class MemorySettleTests
             {
                 Assert.Equal(262144, engine.ContextSize);
             }
-            Assert.Single(log, l => l.StartsWith("memory: what ran before was still giving memory back", StringComparison.Ordinal));
+            Assert.Single(log, l => l.StartsWith("memory: what ran before was still giving memory back; waited 0.3 s", StringComparison.Ordinal));
+            Assert.Equal(MemorySettle.SteadyRam, now);
             Assert.DoesNotContain(log, l => l.Contains("the context is"));
 
             HardwareInfo.RamForTest.Value = () => Ram(little);
@@ -120,10 +126,18 @@ public class MemorySettleTests
             string warning = Assert.Single(log, l => l.Contains("the context is"));
             Assert.StartsWith("warning: the context is 131072 tokens, not 262144, because only ", warning);
             Assert.Contains("of 32.0 GiB RAM were free", warning);
+
+            log.Clear();
+            using (Engine engine = Engine.Load(SyntheticModels.Granite, Options(log.Add)))
+            {
+                Assert.Equal(131072, engine.ContextSize);
+            }
+            Assert.DoesNotContain(log, l => l.Contains("the context is"));
         }
         finally
         {
             HardwareInfo.RamForTest.Value = null;
+            MemorySettle.ClockForTest.Value = null;
         }
     }
 
@@ -145,6 +159,21 @@ public class MemorySettleTests
         string? warning = ShortContext.Warning(hw, Context(hw), 262144, on => Context(on(hw)));
         Assert.Equal(names is null ? null : $"the context is 65536 tokens, not 262144, because only {names} were free when the model " +
             "loaded; close other programs and load the model again for the longer one", warning);
+    }
+
+    /// <summary>What a PC is taken to have free with few programs open; one that has that much is never told to close
+    /// some.</summary>
+    [Theory]
+    [InlineData(8, 2.0)]
+    [InlineData(16, 9.6)]
+    [InlineData(32, 19.2)]
+    [InlineData(64, 38.4)]
+    public void TheIdleRamIsACarefulGuess(int total, double free)
+    {
+        ulong idle = HardwareInfo.IdleRam((ulong)total * G);
+        Assert.Equal(free, idle / (double)G, 3);
+        var hw = new HardwareInfo { RamAvailable = idle, RamTotal = (ulong)total * G };
+        Assert.Null(ShortContext.Warning(hw, 65536, 262144, _ => throw new InvalidOperationException("asked again")));
     }
 
     /// <summary>A PC on which the context is as short with its memory free gets no warning.</summary>

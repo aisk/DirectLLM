@@ -135,11 +135,15 @@ internal sealed record HardwareInfo
     /// <summary>VRAM free now: physically, or by DXGI's budget where that is not known.</summary>
     public ulong FreeVram => PhysicalFree ?? (VramBudget > VramUsage ? VramBudget - VramUsage : 0);
 
-    /// <summary>This machine with the memory free that it has when idle, at least: three quarters of the RAM
+    /// <summary>RAM that a PC of <paramref name="total"/> bytes has free with few programs open, on the careful side: 60%, and
+    /// all but 6 GiB for Windows where that is less (9.6 of 16 GiB, 19.2 of 32, 2 of 8).</summary>
+    public static ulong IdleRam(ulong total) => Math.Min((ulong)(total * 0.6), total > 6UL << 30 ? total - (6UL << 30) : 0);
+
+    /// <summary>This machine with the memory free that it has when idle, at least: <see cref="IdleRam"/>
     /// (<paramref name="ram"/>), and the VRAM but for 1 GiB and what this process holds (<paramref name="vram"/>).</summary>
     public HardwareInfo Idle(bool ram, bool vram)
     {
-        HardwareInfo hw = ram && RamAvailable > 0 ? this with { RamAvailable = Math.Max(RamAvailable, RamTotal / 4 * 3) } : this;
+        HardwareInfo hw = ram && RamAvailable > 0 ? this with { RamAvailable = Math.Max(RamAvailable, IdleRam(RamTotal)) } : this;
         if (!vram || !GpuAvailable || Uma || DedicatedVram <= 1UL << 30)
         {
             return hw;

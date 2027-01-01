@@ -7,7 +7,11 @@ namespace DirectLLM.Runtime.Memory;
 /// <summary>Free memory at the start of a load and before its plan. A process that just ended (the server before a
 /// restart) gives its memory back over a second or so, and a plan made meanwhile keeps a small context and expert arena
 /// until the next load: when the free memory grew between the two samples, the load waits until it is steady
-/// (<see cref="WaitSteady"/>). Otherwise it costs the second sample only.</summary>
+/// (<see cref="WaitSteady"/>). Otherwise it costs the second sample only.
+///
+/// VRAM that comes back alone may be missed: its counters are refreshed about once a second, so two samples within one
+/// refresh show no growth, and waiting for the next one would delay every load. A process that ends gives its RAM back at
+/// the same time, which shows at once.</summary>
 internal sealed class MemorySettle : IDisposable
 {
     /// <summary>Free RAM and VRAM (null: not read).</summary>
@@ -46,13 +50,22 @@ internal sealed class MemorySettle : IDisposable
     {
         _vram.Wait(CounterWait, ct);
         VramCounter? Vram() => _vram.IsCompletedSuccessfully ? _vram.Result : null; // late counters join a wait
+        Free first = new(_ram, Vram()?.First);
+        Free Sample() => new(Ram(), Vram()?.Read());
+        if (ClockForTest.Value is { } fake)
+        {
+            return WaitSteady(first, Sample, fake.Pause, fake.Now);
+        }
         var clock = Stopwatch.StartNew();
-        return WaitSteady(new Free(_ram, Vram()?.First), () => new Free(Ram(), Vram()?.Read()), pause =>
+        return WaitSteady(first, Sample, pause =>
         {
             ct.WaitHandle.WaitOne(pause);
             ct.ThrowIfCancellationRequested();
         }, () => clock.Elapsed);
     }
+
+    /// <summary>Tests: the clock of a load's wait (in this async flow).</summary>
+    internal static readonly AsyncLocal<(Action<TimeSpan> Pause, Func<TimeSpan> Now)?> ClockForTest = new();
 
     internal static Outcome WaitSteady(Free first, Func<Free> sample, Action<TimeSpan> pause, Func<TimeSpan> now)
     {
