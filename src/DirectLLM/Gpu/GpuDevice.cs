@@ -123,7 +123,8 @@ internal sealed unsafe partial class GpuDevice : IDisposable
                 AdapterDescription1 description = adapter!.Description1;
                 adapters.Add(new GpuAdapterInfo((int)i, description.Description,
                     (ulong)description.DedicatedVideoMemory,
-                    (description.Flags & AdapterFlags.Software) != AdapterFlags.None));
+                    (description.Flags & AdapterFlags.Software) != AdapterFlags.None,
+                    (description.Luid.LowPart, description.Luid.HighPart)));
             }
         }
         return adapters;

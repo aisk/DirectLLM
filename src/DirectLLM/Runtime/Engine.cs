@@ -2,6 +2,7 @@ using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
+using DirectLLM.Runtime.Memory;
 using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Storage;
 using DirectLLM.Tokenizer;
@@ -345,6 +346,9 @@ public sealed partial class Engine : IDisposable
         Options = options;
         Action<string> log = options.LogSink ?? (_ => { });
         Background = new EngineBackground(Gate, log: log);
+        // Before the file is opened: what is free now is compared with what is free at the plan.
+        using MemorySettle? settle = PlansByFreeMemory(options)
+            ? new MemorySettle(() => ModelBuilder.UsesGpu(options.Device, options.Debug.GpuLayers), options.AdapterIndex ?? -1) : null;
         File = OpenModel(path);
         LoadStep step = LoadStep.Config;
         try
@@ -394,8 +398,18 @@ public sealed partial class Engine : IDisposable
             Threads = _build.Threads;
 
             step = LoadStep.Build;
+            if (settle?.Wait(ct) is { } memory && memory.Waited > TimeSpan.Zero)
+            {
+                log(MemorySettle.Describe(memory));
+            }
+            string? shortContext = null;
+            _build = _build with { OnContextChosen = warning => shortContext = warning };
             (Model, Placement) = BuildModel(options.Device, GpuFallback.Auto);
-            _build = _build with { Cancellation = default }; // rebuilds after the load are not the load's to cancel
+            _build = _build with { Cancellation = default, OnContextChosen = null }; // rebuilds after the load are not the load's to cancel
+            if (shortContext is not null)
+            {
+                LogWarning(shortContext);
+            }
             if (options.Debug.MemoryRebuild && Placement is not null && Model.Memory is { } governor)
             {
                 _rebuild = new Memory.LayerRebuildMonitor(governor.Policy);
@@ -448,6 +462,11 @@ public sealed partial class Engine : IDisposable
             throw;
         }
     }
+
+    /// <summary>Whether the plan of a load leaves something to the free memory: the context, the GPU layers, or the RAM for
+    /// parked conversations.</summary>
+    private static bool PlansByFreeMemory(EngineOptions options) =>
+        options.Context.IsAuto || options.Debug.GpuLayers is null || options.PrefixCacheBytes is null;
 
     /// <summary>What a load was doing when it failed (<see cref="LoadError"/>).</summary>
     private enum LoadStep

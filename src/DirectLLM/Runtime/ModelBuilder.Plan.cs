@@ -87,18 +87,34 @@ internal static partial class ModelBuilder
             Mtp = options.GpuMtp && options.Debug.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
             Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: true),
         };
-        if (options.AutoContext && options.AutoTarget is null && options.AutoBatch)
+        PlanOptions Choose(Func<int, HardwareInfo> on)
         {
-            // Both left to the plan: the context and the batch weighed together on the reference turn.
-            (int context, int batch, string note) = PlacementSolver.ChooseContextAndBatch(inventory, at, o, options.ContextSize);
-            return new PlanReport(inventory, at(context), o with { ContextSize = context, ContextNote = note, MaxBatch = batch });
+            if (options.AutoContext && options.AutoTarget is null && options.AutoBatch)
+            {
+                // Both left to the plan: the context and the batch weighed together on the reference turn.
+                (int context, int batch, string note) = PlacementSolver.ChooseContextAndBatch(inventory, on, o, options.ContextSize);
+                return o with { ContextSize = context, ContextNote = note, MaxBatch = batch };
+            }
+            return ChooseContext(inventory, options, on, o);
         }
-        o = ChooseContext(inventory, options, at, o);
-        if (options.AutoBatch)
+        PlanOptions chosen = Choose(at);
+        ReportContext(options, at, chosen.ContextSize, on => Choose(on).ContextSize);
+        if (options.AutoBatch && !(options.AutoContext && options.AutoTarget is null))
         {
-            o = o with { MaxBatch = PlacementSolver.ChooseBatch(inventory, at(o.ContextSize), o) };
+            chosen = chosen with { MaxBatch = PlacementSolver.ChooseBatch(inventory, at(chosen.ContextSize), chosen) };
         }
-        return new PlanReport(inventory, at(o.ContextSize), o);
+        return new PlanReport(inventory, at(chosen.ContextSize), chosen);
+    }
+
+    /// <summary>Tells a load (<see cref="Options.OnContextChosen"/>) whether little free memory made its automatic context
+    /// <paramref name="context"/> short. <paramref name="choose"/>: the context chosen on other hardware.</summary>
+    private static void ReportContext(Options options, Func<int, HardwareInfo> at, int context, Func<Func<int, HardwareInfo>, int> choose)
+    {
+        if (options is { AutoContext: true, OnContextChosen: { } told })
+        {
+            told(ShortContext.Warning(at(context), context, Math.Min(options.AutoTarget ?? options.ContextSize, options.ContextSize),
+                on => choose(ctx => on(at(ctx)))));
+        }
     }
 
     /// <summary>The plan on <paramref name="hw"/> as given (no probe, no device; DirectML attention unprobed): the GPU
@@ -129,8 +145,9 @@ internal static partial class ModelBuilder
         {
             Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: false),
         };
-        o = ChooseContext(inventory, options, _ => hw, o);
-        return new PlanReport(inventory, hw, o);
+        PlanOptions chosen = ChooseContext(inventory, options, _ => hw, o);
+        ReportContext(options, _ => hw, chosen.ContextSize, on => ChooseContext(inventory, options, on, o).ContextSize);
+        return new PlanReport(inventory, hw, chosen);
     }
 
     /// <summary><paramref name="o"/> with the context the plan chooses when the options leave it to the plan: plain

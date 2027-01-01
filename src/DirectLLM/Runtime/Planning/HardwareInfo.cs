@@ -132,6 +132,25 @@ internal sealed record HardwareInfo
         ? DedicatedVram - Math.Min(used, DedicatedVram)
         : null;
 
+    /// <summary>VRAM free now: physically, or by DXGI's budget where that is not known.</summary>
+    public ulong FreeVram => PhysicalFree ?? (VramBudget > VramUsage ? VramBudget - VramUsage : 0);
+
+    /// <summary>This machine with the memory free that it has when idle, at least: three quarters of the RAM
+    /// (<paramref name="ram"/>), and the VRAM but for 1 GiB and what this process holds (<paramref name="vram"/>).</summary>
+    public HardwareInfo Idle(bool ram, bool vram)
+    {
+        HardwareInfo hw = ram && RamAvailable > 0 ? this with { RamAvailable = Math.Max(RamAvailable, RamTotal / 4 * 3) } : this;
+        if (!vram || !GpuAvailable || Uma || DedicatedVram <= 1UL << 30)
+        {
+            return hw;
+        }
+        return hw with
+        {
+            VramBudget = VramBudget > 0 ? Math.Max(VramBudget, DedicatedVram - (1UL << 30)) : 0,
+            AdapterDedicatedUsed = AdapterDedicatedUsed is { } used ? Math.Min(used, (1UL << 30) + VramUsage) : null,
+        };
+    }
+
     /// <summary>The margin kept below the physically free VRAM: max(512 MiB, 5% of the card). It covers what other
     /// programs allocate between two governor checks (a browser tab, DWM resizing its surfaces: hundreds of MiB), not
     /// a steady state: the governor corrects mistakes at run time (docs/design-memory.md, "Initial sizing"), so a large

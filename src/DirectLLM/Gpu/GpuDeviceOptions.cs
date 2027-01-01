@@ -56,4 +56,5 @@ internal sealed record GpuDeviceOptions
     public string? ShaderSourceDirectory { get; init; }
 }
 
-internal readonly record struct GpuAdapterInfo(int Index, string Name, ulong DedicatedVideoMemory, bool Software);
+internal readonly record struct GpuAdapterInfo(int Index, string Name, ulong DedicatedVideoMemory, bool Software,
+    (uint Low, int High) Luid = default);

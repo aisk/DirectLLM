@@ -82,6 +82,10 @@ internal static partial class ModelBuilder
         /// <see cref="ContextSize"/>.</summary>
         public bool AutoContext { get; init; }
 
+        /// <summary>With <see cref="AutoContext"/>: told, once the context is chosen, the warning that little free memory made
+        /// it short (<see cref="ShortContext"/>), or null. Loading sets it.</summary>
+        public Action<string?>? OnContextChosen { get; init; }
+
         /// <summary>With <see cref="AutoContext"/>: the agent target of <c>auto:N</c>
         /// (<see cref="PlacementSolver.ChooseAgentContext"/>); null for plain auto.</summary>
         public int? AutoTarget { get; init; }
