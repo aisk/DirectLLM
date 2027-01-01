@@ -72,16 +72,17 @@ internal static partial class PlacementSolver
 
     /// <summary>Seconds a decoded token spends on a further key of q8 rows, over fp16 rows' (RX 6800, GpuBench attnq8 from 8K
     /// to 64K keys; docs/decisions.md). Groups of 4 are bound by the bytes, larger ones by the arithmetic, which q8 adds to;
-    /// the per-head kernel reads each row once per query head.</summary>
-    internal static double Q8KeyCost(ModelConfig c) =>
-        !GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim) ? 0.5 : (c.HeadCount / c.HeadCountKv, c.HeadDim) switch
-        {
-            (4, 128) => 0.6,
-            (4, _) => 0.54,
-            (8, 128) => 1.2,
-            (8, _) => 0.94,
-            _ => 1.5,
-        };
+    /// the per-head kernel, which runs every shape but these five (<see cref="GpuKernels.GroupedShape"/>; head dim 64 and
+    /// groups of 3 or 6 among them), reads each row once per query head.</summary>
+    internal static double Q8KeyCost(ModelConfig c) => (c.HeadCount / c.HeadCountKv, c.HeadDim) switch
+    {
+        _ when !GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim) => 0.5,
+        (4, 128) => 0.6,
+        (4, 256) => 0.54,
+        (8, 128) => 1.2,
+        (8, 256) => 0.94,
+        _ => 1.5, // (16, 128), Muse Glimmer
+    };
 
     private static double DecodeAttentionBytes(ModelConfig c, int layer, int keys, bool onGpu, double row)
     {

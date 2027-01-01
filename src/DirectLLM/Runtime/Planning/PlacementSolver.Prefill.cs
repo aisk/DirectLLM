@@ -499,8 +499,9 @@ internal sealed record PrefillConstants
     };
 
     /// <summary>The own <paramref name="kernel"/>'s rate over q8 KV rows against its rate over fp16 ones, the rotations
-    /// included (RX 6800, GpuBench attntile and attntileq8, 512 rows at 8K and 32K keys; docs/decisions.md). Not measured:
-    /// the sparse attention in batches, which takes the grouped kernel's.</summary>
+    /// included (RX 6800, GpuBench attntile and attntileq8, 512 rows at 8K and 32K keys; docs/decisions.md). Estimates, not
+    /// measured: the sparse attention in batches, which takes the grouped kernel's, and the grouped kernel with groups of 16,
+    /// which takes that of 8.</summary>
     public static double Q8AttentionRate(PrefillAttentionKernel kernel, int headDim, int group) => kernel switch
     {
         PrefillAttentionKernel.Tiled => headDim > 128 ? 0.95 : 0.88,

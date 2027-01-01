@@ -48,7 +48,8 @@ public class KvQuantPathTests
             }
         }
         // A token reads the stored bytes, and the GPU takes a measured share of fp16's time for them.
-        foreach ((ModelConfig config, double share) in new[] { (q8, 0.6), (q8 with { HeadCountKv = q8.HeadCount / 8 }, 1.2), (pairs, 0.5) })
+        foreach ((ModelConfig config, double share) in new[] { (q8, 0.6), (q8 with { HeadCountKv = q8.HeadCount / 8 }, 1.2), (pairs, 0.5), (q8 with { HeadDim = 64 }, 0.5),
+                     (q8 with { HeadCount = 48, HeadCountKv = 8 }, 0.5) })
         {
             ModelConfig halves = config with { Kv = KvFormats.F16 };
             double bytes = PlacementSolver.DecodeAttentionBytes(halves, 0, 1000, onGpu: true);

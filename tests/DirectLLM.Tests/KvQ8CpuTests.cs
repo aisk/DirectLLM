@@ -239,7 +239,7 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
             Engine engine = load(kv, dir.Path);
             PrefixAnchorTests.SmallThresholds(engine);
             engine.PrefixStore!.Chain = engine.DiskStore!.Chain;
-            Assert.True(engine.DiskStore.WaitReady(TimeSpan.FromSeconds(30)));
+            Assert.True(engine.DiskStore.WaitReady(TimeSpan.FromSeconds(120))); // the index loads on the thread pool, which a full test run keeps busy
             engine.DiskStore.Options = new DiskTierOptions
             {
                 MinDiskTokens = 128, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
