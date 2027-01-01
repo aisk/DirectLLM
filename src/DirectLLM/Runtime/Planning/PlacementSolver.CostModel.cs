@@ -62,7 +62,7 @@ internal static partial class PlacementSolver
     /// <see cref="ModelConfig.Kv"/> stores smaller ones, whose decode time is not measured): which rows the layer reads
     /// is the family's (<see cref="IModelArchitecture.DecodeAttentionBytes"/>: all of them, none in a recurrent layer,
     /// or what a sparse layer selects). <paramref name="onGpu"/>: the own decode kernels read each row once per query
-    /// head where attn_group.hlsl does not cover the shape (<see cref="GpuKernels.GroupedShape"/>) or the row format.</summary>
+    /// head where attn_group.hlsl does not cover the shape (<see cref="GpuKernels.GroupedShape"/>).</summary>
     public static double DecodeAttentionBytes(ModelConfig c, int layer, int keys, bool onGpu)
     {
         if (keys <= 0)
@@ -70,7 +70,7 @@ internal static partial class PlacementSolver
             return 0;
         }
         double row = c.KvDim * 4.0;
-        if (onGpu && (c.Kv != KvFormats.F16 || !GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim)))
+        if (onGpu && !GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim))
         {
             row *= c.HeadCount / Math.Max(1, c.HeadCountKv);
         }

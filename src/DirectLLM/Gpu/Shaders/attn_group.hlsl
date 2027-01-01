@@ -24,11 +24,14 @@
 // head and cell), against 0.8 for attn.hlsl SPARSE.
 // The cell splits (CS = 256 / HD) are added at the end; o and l rescale alike, so the order does not matter.
 // Keys past the chunk end repeat the last key and get p = 0.
+// KFMT, VFMT (KvFormat): 0 = rows of fp16, 1 = q8 as in attn.hlsl: a KV head of a row is its fp16 scale (4 bytes) and HD
+// int8, staged as int8. The K scale multiplies the key's score after the dot, the V scale its probability in P.V (the
+// running sums of p are without it). Rotated rows need the query rotated before and the output after (fwht.hlsl).
 // Define HD (128 or 256), G (query heads per KV head: 4 or 8, or 16 at HD 128), SPARSE (0 or 1), WINDOW (0 or 1), WAVE (0 or 32),
 // PIN (0, or with WAVE = 0 a [WaveSize(PIN)] of 8, 16, 32 or 64 under cs_6_6, for speed only: the groupshared path runs).
 // Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of 32), n_chunks, scale (float bits), sel_stride (SPARSE),
-// pos0 (dense), window (WINDOW). Grid: (n_kv, n_chunks, n_tokens). Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16
-// [slots][kv_dim], t2 = V cache fp16, t3 = SEL uint [n][sel_stride], t4 = CNT uint [n] (SPARSE),
+// pos0 (dense), window (WINDOW). Grid: (n_kv, n_chunks, n_tokens). Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache
+// [slots][kv_dim values], t2 = V cache, t3 = SEL uint [n][sel_stride], t4 = CNT uint [n] (SPARSE),
 // u0 = partials fp32 [n][n_head][n_chunks][HD + 2] (o[HD], m, l).
 #include "common.hlsl"
 
@@ -40,11 +43,44 @@
 #endif
 #define TC 32
 #define THREADS (32 * G)
-#define U4 (HD / 8)
-#define ROW4 (U4 + 1)
-#define LOADS ((TC * U4) / THREADS)
-#define NB (U4 / 8)
+#ifndef KFMT
+#define KFMT 0
+#endif
+#ifndef VFMT
+#define VFMT 0
+#endif
+// A staged K or V row: uint4 of values, the row's stride with its padding, and the uint4 a thread copies per tile (at
+// most: q8 rows of 128 under G 16 leave half the threads without one).
+#if KFMT
+#define KU4 (HD / 16)
+#define K_HEAD (HD + 4u)
+#else
+#define KU4 (HD / 8)
+#endif
+#if VFMT
+#define VU4 (HD / 16)
+#define V_HEAD (HD + 4u)
+#else
+#define VU4 (HD / 8)
+#endif
+#define KROW4 (KU4 + 1)
+#define VROW4 (VU4 + 1)
+#define KLOADS ((TC * KU4 + THREADS - 1) / THREADS)
+#define VLOADS ((TC * VU4 + THREADS - 1) / THREADS)
+#define NB (HD / 64)
 #define CS (256 / HD)
+// kv[] holds a tile's K rows, then its V rows, then the cell splits' sums.
+#define SPLIT4 ((CS - 1) * (G / 4) * (HD + 1))
+#if KFMT && VFMT
+#define TILE4 (TC * KROW4)
+#else
+#define TILE4 (TC * (HD / 8 + 1))
+#endif
+#if SPLIT4 > TILE4
+#define KV4 SPLIT4
+#else
+#define KV4 TILE4
+#endif
 #define NEG_BIG (-1e30)
 #ifndef SPARSE
 #define SPARSE 0
@@ -92,8 +128,8 @@ ByteAddressBuffer CNT : register(t4);
 #endif
 RWByteAddressBuffer Part : register(u0);
 
-// fp16 K or V rows as dwords (rows of ROW4 uint4), read as uint4 by the scores and as dwords by P.V.
-groupshared uint kv[TC * ROW4 * 4];
+// K or V rows as dwords (rows of KROW4 or VROW4 uint4), fp16 K read as uint4 by the scores, the rest as dwords.
+groupshared uint kv[KV4 * 4];
 
 uint4 kv4(uint i)
 {
@@ -111,34 +147,100 @@ groupshared float ssp[G][TC][9]; // [8] pads the rows against bank conflicts
 groupshared float ss[G][TC];
 groupshared float4 pp[TC][G / 4];
 groupshared float4 fac[G / 4];
+#if KFMT
+groupshared float ksc[TC];
+#endif
+#if VFMT
+groupshared float vsc[TC];
+#endif
 
-// The K and V rows of tile [j0, j0 + TC) this thread copies (elements gi + k * THREADS of the tile's TC x U4
-// uint4), rows past `end` clamped to the last key.
-void load_tile(uint t, uint g, uint gi, uint j0, uint end, out uint4 kr[LOADS], out uint4 vr[LOADS])
+// The slot of key j of token t, past `end` the last key's.
+uint slot_of(uint t, uint j, uint end)
 {
+#if SPARSE
+    return SEL.Load((t * sel_stride + min(j, end - 1u)) * 4u);
+#else
+    return min(j, end - 1u);
+#endif
+}
+
+// The K and V rows of tile [j0, j0 + TC) this thread copies (elements gi + k * THREADS of the tile's TC x KU4 and
+// TC x VU4 uint4), and the scales of key j0 + gi. Rows past `end` are the last key's.
+void load_tile(uint t, uint g, uint gi, uint j0, uint end, out uint4 kr[KLOADS], out uint4 vr[VLOADS], out float2 sc)
+{
+    sc = 0;
+#if KFMT || VFMT
+    if (gi < TC)
+    {
+        uint row = slot_of(t, j0 + gi, end) * (kv_dim / HD) + g;
+#if KFMT
+        sc.x = half_lo(KC.Load(row * K_HEAD));
+#endif
+#if VFMT
+        sc.y = half_lo(VC.Load(row * V_HEAD));
+#endif
+    }
+#endif
     [unroll]
-    for (uint k = 0; k < LOADS; k++)
+    for (uint k = 0; k < max(KLOADS, VLOADS); k++)
     {
         uint e = gi + k * THREADS;
-        uint row = e / U4;
-#if SPARSE
-        uint slot = SEL.Load((t * sel_stride + min(j0 + row, end - 1u)) * 4u);
+#if KFMT
+        if (k < KLOADS)
+        {
+            kr[k] = 0;
+            if (e < TC * KU4)
+            {
+                uint row = slot_of(t, j0 + e / KU4, end) * (kv_dim / HD) + g;
+                kr[k] = KC.Load4(row * K_HEAD + 4u + (e % KU4) * 16u);
+            }
+        }
 #else
-        uint slot = min(j0 + row, end - 1u);
+        kr[k] = KC.Load4((slot_of(t, j0 + e / KU4, end) * kv_dim + g * HD) * 2u + (e % KU4) * 16u);
 #endif
-        uint addr = (slot * kv_dim + g * HD) * 2u + (e % U4) * 16u;
-        kr[k] = KC.Load4(addr);
-        vr[k] = VC.Load4(addr);
+#if VFMT
+        if (k < VLOADS)
+        {
+            vr[k] = 0;
+            if (e < TC * VU4)
+            {
+                uint row = slot_of(t, j0 + e / VU4, end) * (kv_dim / HD) + g;
+                vr[k] = VC.Load4(row * V_HEAD + 4u + (e % VU4) * 16u);
+            }
+        }
+#else
+        vr[k] = VC.Load4((slot_of(t, j0 + e / VU4, end) * kv_dim + g * HD) * 2u + (e % VU4) * 16u);
+#endif
     }
 }
 
-void store_tile(uint gi, uint4 r[LOADS])
+void store_k(uint gi, uint4 r[KLOADS])
 {
     [unroll]
-    for (uint k = 0; k < LOADS; k++)
+    for (uint k = 0; k < KLOADS; k++)
     {
         uint e = gi + k * THREADS;
-        kv4_store((e / U4) * ROW4 + e % U4, r[k]);
+#if KFMT
+        if (e < TC * KU4)
+#endif
+        {
+            kv4_store((e / KU4) * KROW4 + e % KU4, r[k]);
+        }
+    }
+}
+
+void store_v(uint gi, uint4 r[VLOADS])
+{
+    [unroll]
+    for (uint k = 0; k < VLOADS; k++)
+    {
+        uint e = gi + k * THREADS;
+#if VFMT
+        if (e < TC * VU4)
+#endif
+        {
+            kv4_store((e / VU4) * VROW4 + e % VU4, r[k]);
+        }
     }
 }
 
@@ -197,14 +299,27 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     float4 l = 0;
     [unroll] for (uint h0 = 0; h0 < 4; h0++) o[h0] = 0;
 
-    uint4 kr[LOADS], vr[LOADS];
+    uint4 kr[KLOADS], vr[VLOADS];
+    float2 sc = 0; // the scales of this thread's key: K, V
     if (start < end)
     {
-        load_tile(t, g, gi, start, end, kr, vr);
+        load_tile(t, g, gi, start, end, kr, vr, sc);
     }
     for (uint j0 = start; j0 < end; j0 += TC)
     {
-        store_tile(gi, kr);
+        store_k(gi, kr);
+#if KFMT
+        if (gi < TC)
+        {
+            ksc[gi] = sc.x;
+        }
+#endif
+#if VFMT
+        if (gi < TC)
+        {
+            vsc[gi] = sc.y;
+        }
+#endif
         GroupMemoryBarrierWithGroupSync();
 
         [unroll]
@@ -215,8 +330,13 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             [unroll]
             for (uint j1 = 0; j1 < NB; j1++)
             {
-                uint4 hk = kv4(i * ROW4 + part + 8u * j1);
+#if KFMT
+                uint w = i * KROW4 * 4u + (part + 8u * j1) * 2u;
+                float4 a = s8x4(kv[w]), b = s8x4(kv[w + 1u]);
+#else
+                uint4 hk = kv4(i * KROW4 + part + 8u * j1);
                 float4 a = lo4(hk.xy), b = lo4(hk.zw);
+#endif
                 s0 += dot(a, q0[2 * j1]) + dot(b, q0[2 * j1 + 1]);
                 s1 += dot(a, q1[2 * j1]) + dot(b, q1[2 * j1 + 1]);
             }
@@ -227,6 +347,9 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 
         float s = 0;
         [unroll] for (uint p0 = 0; p0 < 8; p0++) s += ssp[sh][si][p0];
+#if KFMT
+        s *= ksc[si];
+#endif
         bool valid = j0 + si < end;
         s = valid ? s * scale : NEG_BIG;
         float tmax = NEG_BIG;
@@ -260,12 +383,12 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             default: fac[sh / 4u].w = f; break;
             }
         }
-        store_tile(gi, vr);
+        store_v(gi, vr);
         GroupMemoryBarrierWithGroupSync();
 
         if (j0 + TC < end)
         {
-            load_tile(t, g, gi, j0 + TC, end, kr, vr);
+            load_tile(t, g, gi, j0 + TC, end, kr, vr, sc);
         }
         float4 fq = fac[vq];
         float2 acc[4];
@@ -277,8 +400,14 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             uint i2 = i3 * CS + vs;
             float4 pq = pp[i2][vq];
             psum += pq;
-            uint dw = kv[i2 * ROW4 * 4u + dp];
+#if VFMT
+            // Dims 2 dp and 2 dp + 1: the low or the high half of a dword of int8.
+            float2 v = s8x4(kv[i2 * VROW4 * 4u + dp / 2u] >> ((dp & 1u) * 16u)).xy;
+            pq *= vsc[i2];
+#else
+            uint dw = kv[i2 * VROW4 * 4u + dp];
             float2 v = float2(half_lo(dw), half_hi(dw));
+#endif
             acc[0] += pq.x * v;
             acc[1] += pq.y * v;
             acc[2] += pq.z * v;

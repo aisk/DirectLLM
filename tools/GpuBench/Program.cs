@@ -1,5 +1,7 @@
+using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
+using DirectLLM.Model;
 
 // Kernel benchmark on real Qwen3-8B weight shapes: matvec GB/s per weight type
 // ("cold": rotates over weight copies larger than the 128 MiB Infinity Cache)
@@ -12,9 +14,9 @@ using DirectLLM.Gpu;
 //   (--quick: only the built-in choice and the old fixed tiles; BENCH_GEMM_PARAMS=groupsPerCu,minSplit)
 // Decode attention, per query head (attn.hlsl) vs per GQA group (attn_group.hlsl), over cold KV:
 //   [attndecode --keys 1024,8192,32768 --models 8B,30B-A3B]
-// Decode attention with an int8 KV cache (one fp16 scale per slot and KV head, Shaders/attn_group_q8.hlsl) against the
-// fp16 grouped kernel, dense and sparse (docs/decisions.md, "KV cache as int8: measured, not built yet"):
-//   [attnq8 --keys 1024,16384,65536 --models 8B,30B-A3B,35B-A3B]
+// Decode attention over q8 KV rows, grouped and per head, against the fp16 grouped kernel, dense and sparse; and what q8's
+// dispatches around the attention cost a token and layer (kvpack):
+//   [attnq8 --keys 1024,16384,65536 --models 8B,30B-A3B,35B-A3B] [kvpack --models 8B,30B-A3B,35B-A3B]
 // Causal prefill attention, the grouped or per-head kernel against every candidate tile shape of attn_tile.hlsl, at
 // pos0 = keys - rows (the last batch of a prompt of `keys` tokens):
 //   [attntile --rows 512 --keys 2048,8192,32768 --models 0.6B,8B,30B-A3B,9B,35B-A3B,1B]
@@ -256,62 +258,122 @@ if (sections.Contains("attnq8"))
         args.Contains("--models") ? dmlModels : ["8B", "30B-A3B", "35B-A3B"]);
 }
 
-// Decode attention of one token over an fp16 and an int8 cache holding the same values (the int8 rows dequantized to
-// fp16 for the fp16 kernel): time per layer over several layers' KV (cold, over 512 MiB per type), keys per second,
-// the KV bytes read per second, and the largest output difference. Dense: every key; sparse (35B-A3B, Qwen4 QSA):
-// `keys` cells selected at random from a 128K cache.
-void AttentionQ8(int[] keyCounts, string[] models)
+if (sections.Contains("kvpack"))
+{
+    KvPackCost(args.Contains("--models") ? dmlModels : ["8B", "30B-A3B", "35B-A3B"]);
+}
+
+// What q8 rows add to a decoded token per layer outside the attention kernel: the prologue with its two packs against the
+// fp16 one, and the two rotations, as the attention over one 32-key tile with and without them (q8 rows, rotated or not).
+void KvPackCost(string[] models)
+{
+    var shapes = new Dictionary<string, (int Heads, int Kv, int Hd)>
+    {
+        ["0.6B"] = (16, 8, 128), ["8B"] = (32, 8, 128), ["30B-A3B"] = (32, 4, 128), ["Muse"] = (32, 2, 128), ["35B-A3B"] = (16, 2, 256),
+    };
+    const int layers = 64, slots = 32;
+    KvFormats q8 = KvFormats.Q8Head, plain = new(KvFormat.Q8Head(0), KvFormat.Q8Head(0));
+    KernelPaths grouped = kernels.Paths with { TiledAttention = TiledAttentionMode.Off };
+    Console.WriteLine("model     prologue f16 us   q8 us   rotations us   added us/layer");
+    foreach (string model in models)
+    {
+        (int nHead, int nKv, int hd) = shapes[model];
+        int qDim = nHead * hd, kvDim = nKv * hd;
+        using GpuBuffer q = RandomBuffer((ulong)qDim * 4, "q"), o = RandomBuffer((ulong)qDim * 4, "o");
+        using GpuBuffer k = gpu.CreateBuffer((ulong)kvDim * 4, GpuBufferKind.Device, "k"), v = gpu.CreateBuffer((ulong)kvDim * 4, GpuBufferKind.Device, "v");
+        using GpuBuffer norms = gpu.CreateBuffer((ulong)hd * 8, GpuBufferKind.Device, "norms"), rope = gpu.CreateBuffer((ulong)(slots * hd * 4), GpuBufferKind.Device, "rope");
+        using GpuBuffer kc = gpu.CreateBuffer((ulong)(slots * kvDim * 2), GpuBufferKind.Device, "kc"), vc = gpu.CreateBuffer((ulong)(slots * kvDim * 2), GpuBufferKind.Device, "vc");
+        using GpuBuffer pack = gpu.CreateBuffer((ulong)kvDim * 4, GpuBufferKind.Device, "pack");
+        using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(1024, hd), GpuBufferKind.Device, "part");
+        gpu.Upload(q, RandomFloats(qDim).AsSpan());
+        gpu.Upload(k, RandomFloats(kvDim).AsSpan());
+        gpu.Upload(v, RandomFloats(kvDim).AsSpan());
+        gpu.Upload(norms, Enumerable.Repeat(1f, 2 * hd).ToArray().AsSpan());
+        gpu.Upload(rope, RandomFloats(slots * hd).AsSpan());
+        gpu.Upload(kc, new byte[slots * kvDim * 2]);
+        gpu.Upload(vc, new byte[slots * kvDim * 2]);
+        double Time(KvFormats kv, bool prologue)
+        {
+            GpuKernels g = kernels.With(grouped.WithKv(kv));
+            g.KvPackScratch = pack;
+            void Run()
+            {
+                for (int l = 0; l < layers; l++)
+                {
+                    if (prologue)
+                    {
+                        g.QkNormRope(q, k, v, norms, rope, kc, vc, 1, slots - 1, nHead, nKv, hd, 1e-6f);
+                    }
+                    else
+                    {
+                        g.Attention(q, kc, vc, o, part, 1024, 1, slots - 1, nHead, nKv, hd);
+                    }
+                }
+            }
+            TimeRegion(Run, 1);
+            return TimeRegion(Run, 21) / layers * 1e3;
+        }
+        double a = double.MaxValue, b = a, with = a, without = a;
+        for (int rep = 0; rep < 3; rep++)
+        {
+            (a, b) = (Math.Min(a, Time(KvFormats.F16, true)), Math.Min(b, Time(q8, true)));
+            (with, without) = (Math.Min(with, Time(q8, false)), Math.Min(without, Time(plain, false)));
+        }
+        Console.WriteLine($"{model,-9} {a,15:F2} {b,7:F2} {with - without,14:F2} {b - a + with - without,16:F2}");
+    }
+}
+
+// Decode attention of one token over an fp16 and a q8 cache (KvFormats.Q8Head) holding the same values (the fp16 rows
+// are what the q8 rows give back): time per layer over several layers' KV (cold, over 512 MiB per type), the rotations of
+// the query and the output included, the KV bytes read per second, and the largest output difference. The q8 cache also
+// through the per-head kernel. Dense: every key; sparse (35B-A3B, Qwen4 QSA): `keys` cells selected at random from a
+// 128K cache.
+unsafe void AttentionQ8(int[] keyCounts, string[] models)
 {
     var shapes = new Dictionary<string, (int Heads, int Kv, int Hd, bool Sparse)>
     {
         ["8B"] = (32, 8, 128, false), ["30B-A3B"] = (32, 4, 128, false), ["Muse"] = (32, 2, 128, false), ["9B"] = (16, 4, 256, false),
         ["35B-A3B"] = (16, 2, 256, false), ["Qwen4-QSA"] = (16, 2, 256, true),
     };
-    Console.WriteLine("model      keys  f16 ms   q8 ms  speedup  f16 Mkeys/s  q8 Mkeys/s  f16 GB/s  q8 GB/s  max |diff|");
+    KvFormats q8 = KvFormats.Q8Head;
+    KernelPaths grouped = kernels.Paths with { TiledAttention = TiledAttentionMode.Off };
+    GpuKernels f16Kernels = kernels.With(grouped), q8Kernels = kernels.With(grouped.WithKv(q8));
+    GpuKernels perHead = kernels.With((grouped with { TiledAttention = TiledAttentionMode.PerHead }).WithKv(q8));
+    perHead.SparseGroupAttention = false;
+    Console.WriteLine("model      keys  f16 ms   q8 ms  speedup  q8 per-head ms  f16 GB/s  q8 GB/s  max |diff|");
     foreach (string model in models.Concat(models.Contains("35B-A3B") ? ["Qwen4-QSA"] : []))
     {
         (int nHead, int nKv, int hd, bool sparse) = shapes[model];
-        int g = nHead / nKv, qDim = nHead * hd, kvDim = nKv * hd;
+        int qDim = nHead * hd, kvDim = nKv * hd, q8Row = nKv * q8.K.HeadBytes(hd);
         foreach (int keys in keyCounts.Where(k => !sparse || k <= 4096))
         {
             int slots = sparse ? 131072 : keys;
-            ulong f16Bytes = (ulong)slots * (ulong)kvDim * 2, i8Bytes = (ulong)slots * (ulong)kvDim;
-            ulong scaleBytes = ((ulong)slots * (ulong)nKv * 2 + 3) / 4 * 4;
+            ulong f16Bytes = (ulong)slots * (ulong)kvDim * 2;
             int layers = (int)Math.Clamp((512UL << 20) / (2 * (sparse ? (ulong)keys * (ulong)kvDim * 2 : f16Bytes)), 1, 16);
             layers = Math.Min(layers, (int)Math.Max(1, (3UL << 30) / (2 * f16Bytes)));
-            // One layer's values, quantized per (slot, KV head): int8 rows, fp16 scales, and the dequantized fp16 rows.
-            byte[] MakeLayer(out byte[] i8, out byte[] scales)
+            (byte[] F16, byte[] Q8) MakeRows(KvFormat format)
             {
                 var f16 = new byte[f16Bytes];
-                i8 = new byte[i8Bytes];
-                scales = new byte[scaleBytes];
-                var row = new float[hd];
-                Span<Half> h16 = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(f16.AsSpan());
-                Span<Half> hs = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, Half>(scales.AsSpan());
-                for (int sl = 0; sl < slots; sl++)
+                var packed = new byte[(long)slots * q8Row];
+                float* x = stackalloc float[hd];
+                fixed (byte* pf = f16, pq = packed)
                 {
-                    for (int kh = 0; kh < nKv; kh++)
+                    for (long head = 0; head < (long)slots * nKv; head++)
                     {
-                        float max = 0;
                         for (int d = 0; d < hd; d++)
                         {
-                            // Roughly normal values with an occasional outlier.
-                            row[d] = (float)((rng.NextDouble() + rng.NextDouble() + rng.NextDouble() - 1.5) * 2);
-                            max = Math.Max(max, Math.Abs(row[d]));
+                            x[d] = (float)((rng.NextDouble() + rng.NextDouble() + rng.NextDouble() - 1.5) * 2); // roughly normal
                         }
-                        var sc = (Half)(max / 127);
-                        float scale = (float)sc;
-                        hs[sl * nKv + kh] = sc;
+                        byte* at = pq + head * format.HeadBytes(hd);
+                        KvRows.PackScalar(x, at, hd, format);
+                        KvRows.UnpackScalar(at, x, hd, format);
                         for (int d = 0; d < hd; d++)
                         {
-                            int v = Math.Clamp((int)MathF.Round(row[d] / scale), -127, 127);
-                            int at = sl * kvDim + kh * hd + d;
-                            i8[at] = (byte)(sbyte)v;
-                            h16[at] = (Half)(v * scale);
+                            ((Half*)pf)[head * hd + d] = (Half)x[d];
                         }
                     }
                 }
-                return f16;
+                return (f16, packed);
             }
             GpuBuffer Upload(byte[] data, string name)
             {
@@ -319,92 +381,65 @@ void AttentionQ8(int[] keyCounts, string[] models)
                 gpu.Upload(b, data);
                 return b;
             }
-            byte[] kf = MakeLayer(out byte[] k8, out byte[] ks), vf = MakeLayer(out byte[] v8, out byte[] vs);
-            var kc = new List<GpuBuffer>();
-            var vc = new List<GpuBuffer>();
-            var kq = new List<GpuBuffer>();
-            var vq = new List<GpuBuffer>();
-            var ksb = new List<GpuBuffer>();
-            var vsb = new List<GpuBuffer>();
+            (byte[] kf, byte[] kq) = MakeRows(q8.K);
+            (byte[] vf, byte[] vq) = MakeRows(q8.V);
+            var f16Cache = new List<(GpuBuffer K, GpuBuffer V)>();
+            var q8Cache = new List<(GpuBuffer K, GpuBuffer V)>();
             for (int l = 0; l < layers; l++)
             {
-                kc.Add(Upload(kf, "kc"));
-                vc.Add(Upload(vf, "vc"));
-                kq.Add(Upload(k8, "kq"));
-                vq.Add(Upload(v8, "vq"));
-                ksb.Add(Upload(ks, "ks"));
-                vsb.Add(Upload(vs, "vs"));
+                f16Cache.Add((Upload(kf, "kc"), Upload(vf, "vc")));
+                q8Cache.Add((Upload(kq, "kq"), Upload(vq, "vq")));
             }
+            float[] query = [.. RandomFloats(qDim).Select(x => x * 0.3f)];
             using GpuBuffer q = gpu.CreateBuffer((ulong)qDim * 4, GpuBufferKind.Device, "q");
-            using GpuBuffer outA = gpu.CreateBuffer((ulong)qDim * 4, GpuBufferKind.Device, "a");
-            using GpuBuffer outB = gpu.CreateBuffer((ulong)qDim * 4, GpuBufferKind.Device, "b");
-            using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(65536, hd), GpuBufferKind.Device,
-                "part");
+            using GpuBuffer o = gpu.CreateBuffer((ulong)qDim * 4, GpuBufferKind.Device, "o");
+            using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(65536, hd), GpuBufferKind.Device, "part");
             int selStride = sparse ? keys : 1;
-            var sel = new uint[selStride];
-            if (sparse)
-            {
-                var picked = Enumerable.Range(0, slots).OrderBy(_ => rng.Next()).Take(keys).Order().ToArray();
-                for (int i = 0; i < keys; i++)
-                {
-                    sel[i] = (uint)picked[i];
-                }
-            }
+            uint[] sel = sparse ? [.. Enumerable.Range(0, slots).OrderBy(_ => rng.Next()).Take(keys).Order().Select(x => (uint)x)] : [0];
             using GpuBuffer selBuf = gpu.CreateBuffer((ulong)selStride * 4, GpuBufferKind.Device, "sel");
             using GpuBuffer cntBuf = gpu.CreateBuffer(4, GpuBufferKind.Device, "cnt");
             gpu.Upload(selBuf, sel.AsSpan());
             gpu.Upload(cntBuf, new uint[] { (uint)keys }.AsSpan());
-            gpu.Upload(q, RandomFloats(qDim).Select(x => x * 0.3f).ToArray().AsSpan());
-            (int chunkLen, int chunks) = GpuKernels.GroupedAttentionChunks(keys, 1, nHead, nKv, 65536);
-            float scale = 1.0f / MathF.Sqrt(hd);
-            ComputeKernel combine = gpu.GetKernel("attn_combine.hlsl", new Dictionary<string, string> { ["HD"] = hd.ToString() });
-            double Time(bool i8, GpuBuffer o)
+            void Attend(GpuKernels k, (GpuBuffer K, GpuBuffer V) kv)
             {
-                ComputeKernel k = gpu.GetKernel("attn_group_q8.hlsl", new Dictionary<string, string>
+                if (sparse)
                 {
-                    ["HD"] = hd.ToString(), ["G"] = g.ToString(), ["SPARSE"] = sparse ? "1" : "0", ["KV_I8"] = i8 ? "1" : "0",
-                });
-                void Run()
-                {
-                    for (int l = 0; l < layers; l++)
-                    {
-                        GpuBufferRange[] srvs = (i8, sparse) switch
-                        {
-                            (false, false) => [q, kc[l], vc[l]],
-                            (true, false) => [q, kq[l], vq[l], ksb[l], vsb[l]],
-                            (false, true) => [q, kc[l], vc[l], selBuf, cntBuf],
-                            (true, true) => [q, kq[l], vq[l], selBuf, cntBuf, ksb[l], vsb[l]],
-                        };
-                        gpu.Dispatch(k, (uint)nKv, (uint)chunks, 1,
-                            [(uint)nHead, (uint)kvDim, (uint)qDim, (uint)chunkLen, (uint)chunks,
-                                BitConverter.SingleToUInt32Bits(scale), (uint)selStride, (uint)(keys - 1)],
-                            srvs, [part]);
-                        gpu.Dispatch(combine, (uint)nHead, 1, 1, [(uint)nHead, (uint)chunks, (uint)qDim], [part], [o]);
-                    }
+                    k.SparseAttention(q, kv.K, kv.V, selBuf, cntBuf, selStride, o, part, 65536, 1, nHead, nKv, hd, slots);
                 }
+                else
+                {
+                    k.Attention(q, kv.K, kv.V, o, part, 65536, 1, keys - 1, nHead, nKv, hd);
+                }
+            }
+            double Time(GpuKernels k, List<(GpuBuffer K, GpuBuffer V)> cache)
+            {
+                void Run() => cache.ForEach(kv => Attend(k, kv)); // the query is rotated back and forth in place
                 TimeRegion(Run, 1);
                 return TimeRegion(Run, 9) / layers;
             }
-            // Alternate the two kernels three times and keep each one's best median.
-            double a = double.MaxValue, b = double.MaxValue;
+            float[] Output(GpuKernels k, (GpuBuffer K, GpuBuffer V) kv)
+            {
+                gpu.Upload(q, query.AsSpan());
+                Attend(k, kv);
+                gpu.ExecuteAndWait("output");
+                return gpu.Readback<float>(o, qDim);
+            }
+            double diff = Output(f16Kernels, f16Cache[0]).Zip(Output(q8Kernels, q8Cache[0]), (x, y) => Math.Abs((double)x - y)).Max();
+            // Alternate the kernels three times and keep each one's best median.
+            double a = double.MaxValue, b = double.MaxValue, h = double.MaxValue;
             for (int rep = 0; rep < 3; rep++)
             {
-                a = Math.Min(a, Time(false, outA));
-                b = Math.Min(b, Time(true, outB));
+                a = Math.Min(a, Time(f16Kernels, f16Cache));
+                b = Math.Min(b, Time(q8Kernels, q8Cache));
+                h = Math.Min(h, Time(perHead, q8Cache));
             }
-            var ra = new byte[qDim * 4];
-            var rb = new byte[qDim * 4];
-            gpu.Readback(outA, ra);
-            gpu.Readback(outB, rb);
-            float[] fa = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(ra).ToArray();
-            float[] fb = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(rb).ToArray();
-            double diff = fa.Zip(fb, (x, y) => Math.Abs((double)x - y)).Max();
-            double readF16 = (double)keys * kvDim * 2 * 2, readI8 = (double)keys * (kvDim * 2 + nKv * 4);
-            Console.WriteLine($"{model,-9} {keys,6} {a,7:F3} {b,7:F3} {a / b,7:F2}x {keys / (a * 1e3),12:F0} {keys / (b * 1e3),11:F0} " +
-                              $"{readF16 / (a * 1e-3) / 1e9,9:F0} {readI8 / (b * 1e-3) / 1e9,8:F0} {diff,11:E1}");
-            foreach (GpuBuffer x in kc.Concat(vc).Concat(kq).Concat(vq).Concat(ksb).Concat(vsb))
+            double readF16 = (double)keys * kvDim * 2 * 2, readQ8 = (double)keys * 2 * q8Row;
+            Console.WriteLine($"{model,-9} {keys,6} {a,7:F3} {b,7:F3} {a / b,7:F2}x {h,15:F3} " +
+                              $"{readF16 / (a * 1e-3) / 1e9,9:F0} {readQ8 / (b * 1e-3) / 1e9,8:F0} {diff,11:E1}");
+            foreach ((GpuBuffer k, GpuBuffer v) in f16Cache.Concat(q8Cache))
             {
-                x.Dispose();
+                k.Dispose();
+                v.Dispose();
             }
         }
     }

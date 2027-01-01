@@ -1,4 +1,5 @@
 using DirectLLM.Gpu;
+using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Selection;
 using Xunit.Abstractions;
@@ -15,7 +16,8 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
 
     /// <summary>Options of a load on <paramref name="device"/>; <paramref name="wave"/> forces the wave reduction
     /// (0 tree, 32, 64; -1 the device's choice), <paramref name="attention"/> the kernel.</summary>
-    private EngineOptions Options(ComputeDevice device, int wave = -1, TiledAttentionMode attention = TiledAttentionMode.Auto) => new()
+    private EngineOptions Options(ComputeDevice device, int wave = -1, TiledAttentionMode attention = TiledAttentionMode.Auto,
+        bool q8 = false) => new EngineOptions
     {
         Context = 512,
         Device = device,
@@ -36,7 +38,7 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
                     new KernelForce(WaveReductionSelector.SelectorId, WaveReductionSelector.ToCandidate((WaveReduction)wave)),
                 ],
         },
-    };
+    }.WithKv(q8 ? KvFormats.Q8Head : KvFormats.F16);
 
     /// <summary>The logits of the prompt's positions from 256 keys on (prefill batches of 64), then of
     /// <see cref="Decode"/> decode steps.</summary>
@@ -58,7 +60,8 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
     [InlineData(0)]
     [InlineData(32)]
     [InlineData(64)]
-    public void GroupedKernelMatchesPerHeadAndCpuPast256Keys(int wave)
+    [InlineData(-1, true)]
+    public void GroupedKernelMatchesPerHeadAndCpuPast256Keys(int wave, bool q8 = false)
     {
         GpuDevice device = gpu.Require();
         if (wave >= 0)
@@ -72,7 +75,7 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
 
         float[] OnGpu(TiledAttentionMode attention)
         {
-            using Engine engine = Engine.Load(path, Options(ComputeDevice.Gpu, wave, attention));
+            using Engine engine = Engine.Load(path, Options(ComputeDevice.Gpu, wave, attention, q8));
             Assert.Equal(ComputeDevice.Gpu, engine.Backend);
             Assert.Equal(engine.Config.LayerCount, engine.Placement!.GpuLayers);
             Assert.Equal((8, 2, 128), (engine.Config.HeadCount, engine.Config.HeadCountKv, engine.Config.HeadDim));
@@ -87,7 +90,7 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         float[] grouped = OnGpu(TiledAttentionMode.Auto), perHead = OnGpu(TiledAttentionMode.PerHead);
 
         float[] cpu;
-        using (Engine c = Engine.Load(path, Options(ComputeDevice.Cpu)))
+        using (Engine c = Engine.Load(path, Options(ComputeDevice.Cpu, q8: q8)))
         {
             cpu = Run(c, tokens);
         }
@@ -96,8 +99,8 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         double groupedErr = ErrorMetrics.L2Rel(grouped, cpu), perHeadErr = ErrorMetrics.L2Rel(perHead, cpu);
         output.WriteLine($"rms rel err: grouped vs per-head {kernelsErr:E2}, grouped vs CPU {groupedErr:E2}, " +
             $"per-head vs CPU {perHeadErr:E2}");
-        // The two kernels differ only in their order of summation.
-        Assert.True(kernelsErr < 1e-4, $"grouped vs per-head: {kernelsErr}");
+        // The two kernels differ only in their order of summation, which may turn a stored value of q8 rows a step.
+        Assert.True(kernelsErr < (q8 ? 1e-3 : 1e-4), $"grouped vs per-head: {kernelsErr}");
         // The CPU quantizes activations to Q8_K, the GPU does not (SyntheticModelGpuTests: 2e-2 to 4e-2).
         Assert.True(groupedErr < 8e-2, $"grouped vs CPU: {groupedErr}");
     }

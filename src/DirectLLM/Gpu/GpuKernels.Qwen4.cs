@@ -360,7 +360,7 @@ internal sealed partial class GpuKernels
 
     /// <summary>Whether <see cref="SparseAttention"/> runs through attn_group.hlsl SPARSE (one group per KV head:
     /// each selected K/V row read once for its query heads; 4 or 8 query heads per KV head, head_dim 128 or 256)
-    /// rather than attn.hlsl SPARSE (one group per query head, and always over quantized rows). Off: for tests.</summary>
+    /// rather than attn.hlsl SPARSE (one group per query head). Off: for tests.</summary>
     public bool SparseGroupAttention { get; set; } = true;
 
     /// <summary>GQA attention of <paramref name="n"/> rotated queries over the cells each one selected
@@ -385,7 +385,7 @@ internal sealed partial class GpuKernels
         float scale = 1.0f / MathF.Sqrt(hd);
         // Per GQA group (attn_group.hlsl); decode cuts the selection into finer chunks for parallelism
         // (GroupedAttentionChunks).
-        bool grouped = SparseGroupAttention && !Paths.QuantizedKv && GroupedShape(nHead, nKv, hd);
+        bool grouped = SparseGroupAttention && GroupedShape(nHead, nKv, hd);
         int perSlice = (int)Math.Clamp(AttentionWorkBudget / Math.Max(1L, (long)selStride * nHead), 1, n);
         int passes = 0;
         RotateHeads(Paths.Kv.K, q, n, nHead, hd);

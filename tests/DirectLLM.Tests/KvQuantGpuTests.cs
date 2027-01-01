@@ -14,9 +14,9 @@ namespace DirectLLM.Tests;
 /// <summary>What a load with quantized KV rows runs on the GPU, without a device.</summary>
 public class KvQuantPathTests
 {
-    /// <summary>Every batch takes attn.hlsl, whatever was chosen for fp16 rows, and the planner prices it so.</summary>
+    /// <summary>No batch runs tiled or through DirectML, whatever was chosen for fp16 rows, and the planner prices it so.</summary>
     [Fact]
-    public void QuantizedRowsTakeThePerHeadKernel()
+    public void QuantizedRowsTakeTheGroupedAndThePerHeadKernel()
     {
         ModelConfig f16 = Dense8B().Config, q8 = f16 with { Kv = KvFormats.Q8Head };
         KernelPaths chosen = KernelPaths.Defaults(new DeviceCaps()) with
@@ -24,19 +24,24 @@ public class KvQuantPathTests
             TiledAttention = TiledAttentionMode.On, PrefillAttention = PrefillAttentionPath.Dml, DmlAttentionMinKeys = 1,
         };
         Assert.Equal(chosen, chosen.WithKv(KvFormats.F16));
-        KernelPaths paths = chosen.WithKv(q8.Kv);
+        KernelPaths paths = chosen.WithKv(q8.Kv), perHead = (chosen with { TiledAttention = TiledAttentionMode.PerHead }).WithKv(q8.Kv);
         Assert.True(paths.QuantizedKv);
+        ModelConfig pairs = q8 with { HeadCountKv = q8.HeadCount / 2 }; // groups attn_group.hlsl does not cover
         foreach ((int n, int keys) in new[] { (1, 1), (1, 32768), (64, 4096), (512, 65536) })
         {
-            Assert.NotEqual(PrefillAttentionKernel.PerHead, PlacementSolver.AttentionKernelOf(f16, chosen, n, keys, sparse: false));
-            Assert.Equal(PrefillAttentionKernel.PerHead, PlacementSolver.AttentionKernelOf(q8, paths, n, keys, sparse: false));
-            Assert.Equal(PrefillAttentionKernel.PerHead, PlacementSolver.AttentionKernelOf(q8, paths, n, keys, sparse: true));
+            Assert.Contains(PlacementSolver.AttentionKernelOf(f16, chosen, n, keys, sparse: false),
+                new[] { PrefillAttentionKernel.Tiled, PrefillAttentionKernel.DirectML });
+            Assert.Equal(PrefillAttentionKernel.Grouped, PlacementSolver.AttentionKernelOf(q8, paths, n, keys, sparse: false));
+            Assert.Equal(PrefillAttentionKernel.PerHead, PlacementSolver.AttentionKernelOf(pairs, paths, n, keys, sparse: false));
+            Assert.Equal(PrefillAttentionKernel.PerHead, PlacementSolver.AttentionKernelOf(q8, perHead, n, keys, sparse: false));
+            Assert.Equal(PrefillAttentionKernel.Sparse, PlacementSolver.AttentionKernelOf(q8, paths, n, keys, sparse: true));
         }
-        // The 8B has 4 query heads per KV head: the per-head kernel reads each row 4 times.
-        Assert.Equal(4 * PlacementSolver.DecodeAttentionBytes(f16, 0, 1000, onGpu: true),
-            PlacementSolver.DecodeAttentionBytes(q8, 0, 1000, onGpu: true));
-        Assert.Equal(PlacementSolver.DecodeAttentionBytes(f16, 0, 1000, onGpu: false),
-            PlacementSolver.DecodeAttentionBytes(q8, 0, 1000, onGpu: false));
+        // Priced as fp16 rows, read once per GQA group where the grouped kernel covers the shape.
+        foreach (ModelConfig config in new[] { q8, pairs })
+        {
+            Assert.Equal(PlacementSolver.DecodeAttentionBytes(config with { Kv = KvFormats.F16 }, 0, 1000, onGpu: true),
+                PlacementSolver.DecodeAttentionBytes(config, 0, 1000, onGpu: true));
+        }
         // The batch's fp16 rows before their pack.
         Assert.Equal(64UL * (ulong)q8.KvDim * 4,
             PlacementSolver.ScratchBytes(q8, 64, 1024) - PlacementSolver.ScratchBytes(f16, 64, 1024));
@@ -60,7 +65,8 @@ public class KvQuantPathTests
         GpuGatedAttention.CheckShapes(c with { Kv = KvFormats.Q8Head });
     }
 
-    /// <summary>The variants of stage 3 compile (and the fp16 ones of the same files).</summary>
+    /// <summary>The variants for quantized rows compile (and the fp16 ones of the same files), attn_group's with each form
+    /// of its reduction.</summary>
     [Fact]
     public void TheKernelsCompile()
     {
@@ -78,6 +84,25 @@ public class KvQuantPathTests
                         d[keys] = "1";
                     }
                     Assert.NotEmpty(compiler.Compile("attn.hlsl", defines: d));
+                }
+            }
+            foreach (int g in hd == 64 ? [] : hd == 128 ? new[] { 4, 8, 16 } : [4, 8])
+            {
+                foreach ((int k, int v, string keys, string wave) in from f in new[] { (1, 1), (1, 0), (0, 1) }
+                         from keys in new[] { "", "SPARSE", "WINDOW" }
+                         from wave in new[] { "", "WAVE=32", "PIN=64" }
+                         select (f.Item1, f.Item2, keys, wave))
+                {
+                    Dictionary<string, string> d = new() { ["HD"] = $"{hd}", ["G"] = $"{g}", ["KFMT"] = $"{k}", ["VFMT"] = $"{v}" };
+                    if (keys != "")
+                    {
+                        d[keys] = "1";
+                    }
+                    if (wave != "")
+                    {
+                        d[wave.Split('=')[0]] = wave.Split('=')[1];
+                    }
+                    Assert.NotEmpty(compiler.Compile("attn_group.hlsl", profile: wave == "" ? "cs_6_0" : WaveReductions.Profile, defines: d));
                 }
             }
             foreach (int rot in new[] { 1, 64, hd })
@@ -230,8 +255,9 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
         }
     }
 
-    /// <summary>Dense and sliding-window attention over quantized rows, one token and batches, in one pass and in slices.
-    /// Rows no query reads are NaN.</summary>
+    /// <summary>Dense and sliding-window attention over quantized rows, one token and batches, in one pass and in slices,
+    /// per head (attn.hlsl) and, where it covers the shape, per GQA group (attn_group.hlsl), which agree. Rows no query
+    /// reads are NaN.</summary>
     [SkippableTheory]
     [InlineData("q8h", 8, 4, 64, 1, 0, 0)]
     [InlineData("q8h", 8, 4, 64, 20, 200, 0)]
@@ -239,12 +265,20 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
     [InlineData("q8h", 8, 2, 128, 70, 300, 0)]
     [InlineData("q8h", 16, 2, 256, 1, 2049, 0)]
     [InlineData("q8h", 16, 4, 256, 9, 130, 0)]
+    [InlineData("q8h", 32, 2, 128, 1, 700, 0)]
+    [InlineData("q8h", 32, 2, 128, 20, 300, 0)]
+    [InlineData("q8h", 32, 2, 128, 20, 300, 150)]
+    [InlineData("q8h", 8, 1, 128, 1, 300, 0)]
     [InlineData("q8h", 8, 2, 128, 1, 700, 150)]
     [InlineData("q8h", 8, 1, 128, 40, 300, 150)]
     [InlineData("q8h", 8, 4, 64, 40, 300, 33)]
     [InlineData("q8h", 8, 4, 256, 20, 100, 64)]
     [InlineData("q8h+f16", 8, 2, 128, 20, 300, 150)]
     [InlineData("f16+q8h", 8, 2, 128, 20, 300, 150)]
+    [InlineData("q8h+f16", 32, 2, 128, 9, 300, 0)]
+    [InlineData("f16+q8h", 32, 2, 128, 9, 300, 0)]
+    [InlineData("q8h+f16", 16, 2, 256, 9, 300, 0)]
+    [InlineData("f16+q8h", 16, 2, 256, 9, 300, 0)]
     public void AttentionMatchesTheReference(string format, int nHead, int nKv, int hd, int n, int pos0, int window)
     {
         GpuDevice gpu = fixture.Require();
@@ -262,27 +296,77 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
         using GpuBuffer kb = Buffer<byte>(gpu, kRows, "k", extra: 0), vb = Buffer<byte>(gpu, vRows, "v", extra: 0);
         using GpuBuffer ob = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o");
         using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "partials");
-        foreach (long budget in new[] { GpuKernels.DefaultAttentionWorkBudget, 3L * nHead * (window > 0 ? window : len) })
+        var outputs = new List<float[]>();
+        foreach ((long budget, TiledAttentionMode mode) in
+                 from b in new[] { GpuKernels.DefaultAttentionWorkBudget, 3L * nHead * (window > 0 ? window : len) }
+                 from m in GpuKernels.GroupedShape(nHead, nKv, hd)
+                     ? new[] { TiledAttentionMode.PerHead, TiledAttentionMode.On } : [TiledAttentionMode.On]
+                 select (b, m))
         {
-            // Paths that would tile every batch of fp16 rows.
+            // "On" would tile every batch of fp16 rows.
             var kernels = new GpuKernels(gpu, (KernelPaths.Defaults(gpu.Caps) with
             {
-                TiledAttention = TiledAttentionMode.On, AttentionWorkBudget = budget,
+                TiledAttention = mode, AttentionWorkBudget = budget,
             }).WithKv(kv));
+            Assert.Equal(mode == TiledAttentionMode.On && GpuKernels.GroupedShape(nHead, nKv, hd), kernels.UsesGroupedAttention(nHead, nKv, hd));
             using GpuBuffer qb = Buffer<float>(gpu, q, "q"); // rotated in place
             kernels.Attention(qb, kb, vb, ob, part, slots, n, pos0, nHead, nKv, hd, window);
-            double err = CheckData.RelError(Read(gpu, ob, n * qDim), want);
-            output.WriteLine($"{kernels.LastAttentionPasses} passes: rel err {err:E2}");
+            outputs.Add(Read(gpu, ob, n * qDim));
+            double err = CheckData.RelError(outputs[^1], want);
+            output.WriteLine($"{mode}, {kernels.LastAttentionPasses} passes: rel err {err:E2}");
             Assert.Equal(budget != GpuKernels.DefaultAttentionWorkBudget && n > 3, kernels.LastAttentionPasses > 1);
-            Assert.True(err < 1e-5, $"rel err {err}");
+            Assert.True(err < 1e-5, $"{mode}: rel err {err}");
         }
+        double[] first = [.. outputs[0].Select(x => (double)x)];
+        Assert.All(outputs, o => Assert.InRange(CheckData.RelError(o, first), 0, 1e-5));
     }
 
-    /// <summary>Attention over each token's own cells. Rows outside every selection are NaN.</summary>
+    /// <summary>attn_group.hlsl over q8 rows with every form of its tile maximum the device runs: groupshared, wave
+    /// intrinsics, and groupshared pinned to another wave size.</summary>
+    [SkippableTheory]
+    [InlineData(0, 0)]
+    [InlineData(32, 0)]
+    [InlineData(64, 0)]
+    [InlineData(32, 64)]
+    public void EveryWaveFormOfTheGroupedKernelMatchesTheReference(int wave, int pin)
+    {
+        GpuDevice gpu = fixture.Require();
+        string? reason = WaveReductions.Unsupported(gpu.Caps, (WaveReduction)wave) ??
+            (pin != 0 ? WavePins.Unsupported(gpu.Caps, pin) : null);
+        Skip.If(reason is not null, reason);
+        const int n = 17, pos0 = 300, slots = 8192;
+        KvFormats kv = KvFormats.Q8Head;
+        var kernels = new GpuKernels(gpu, (KernelPaths.Defaults(gpu.Caps) with
+        {
+            WaveReduction = (WaveReduction)wave, AttentionWave = pin == 0 ? null : pin,
+        }).WithKv(kv));
+        foreach ((int nHead, int nKv, int hd) in new[] { (32, 2, 128), (8, 1, 128), (8, 2, 128), (16, 2, 256), (16, 4, 256) })
+        {
+            int qDim = nHead * hd, kvDim = nKv * hd, len = pos0 + n;
+            var rng = new Random(nHead + hd + wave);
+            float[] q = QuantRandom.Floats(n * qDim, rng, 3f);
+            (byte[] kRows, float[] k) = Rows(QuantRandom.Floats(len * kvDim, rng), kv.K, hd);
+            (byte[] vRows, float[] v) = Rows(QuantRandom.Floats(len * kvDim, rng), kv.V, hd);
+            using GpuBuffer qb = Buffer<float>(gpu, q, "q"), kb = Buffer<byte>(gpu, kRows, "k", extra: 0), vb = Buffer<byte>(gpu, vRows, "v", extra: 0);
+            using GpuBuffer ob = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o");
+            using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "partials");
+            Assert.True(kernels.UsesGroupedAttention(nHead, nKv, hd));
+            kernels.Attention(qb, kb, vb, ob, part, slots, n, pos0, nHead, nKv, hd);
+            double err = CheckData.RelError(Read(gpu, ob, n * qDim), Reference.Attention(q, k, v, n, pos0, nHead, nKv, hd));
+            output.WriteLine($"{nHead}/{nKv} x {hd}: rel err {err:E2}");
+            Assert.True(err < 1e-5, $"{nHead}/{nKv} x {hd}: rel err {err}");
+        }
+        Assert.False(kernels.PinRejected);
+    }
+
+    /// <summary>Attention over each token's own cells, per head and per GQA group. Rows outside every selection are NaN.</summary>
     [SkippableTheory]
     [InlineData("q8h", 8, 4, 64, 5, 300)]
     [InlineData("q8h", 8, 2, 128, 1, 700)]
     [InlineData("q8h", 16, 2, 256, 12, 600)]
+    [InlineData("q8h", 16, 2, 256, 1, 600)]
+    [InlineData("q8h", 16, 4, 256, 17, 600)]
+    [InlineData("q8h", 8, 1, 128, 17, 600)]
     [InlineData("q8h+f16", 8, 2, 128, 5, 300)]
     [InlineData("f16+q8h", 8, 2, 128, 5, 300)]
     public void SparseAttentionMatchesTheReference(string format, int nHead, int nKv, int hd, int n, int capacity)
@@ -318,15 +402,19 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
                 vRows.AsSpan(row * nKv * kv.V.HeadBytes(hd), nKv * kv.V.HeadBytes(hd)).Fill(Poison);
             }
         }
-        var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps).WithKv(kv));
-        using GpuBuffer qb = Buffer<float>(gpu, q, "q"), sb = Buffer<uint>(gpu, sel, "sel"), cb = Buffer<uint>(gpu, count, "cnt");
+        using GpuBuffer sb = Buffer<uint>(gpu, sel, "sel"), cb = Buffer<uint>(gpu, count, "cnt");
         using GpuBuffer kb = Buffer<byte>(gpu, kRows, "k", extra: 0), vb = Buffer<byte>(gpu, vRows, "v", extra: 0);
         using GpuBuffer ob = gpu.CreateBuffer((ulong)(n * qDim * 4), GpuBufferKind.Device, "o");
         using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "partials");
-        kernels.SparseAttention(qb, kb, vb, sb, cb, stride, ob, part, slots, n, nHead, nKv, hd, capacity);
-        double err = CheckData.RelError(Read(gpu, ob, n * qDim), want);
-        output.WriteLine($"rel err {err:E2}");
-        Assert.True(err < 1e-5, $"rel err {err}");
+        foreach (bool grouped in GpuKernels.GroupedShape(nHead, nKv, hd) ? new[] { false, true } : [false])
+        {
+            var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps).WithKv(kv)) { SparseGroupAttention = grouped };
+            using GpuBuffer qb = Buffer<float>(gpu, q, "q"); // rotated in place
+            kernels.SparseAttention(qb, kb, vb, sb, cb, stride, ob, part, slots, n, nHead, nKv, hd, capacity);
+            double err = CheckData.RelError(Read(gpu, ob, n * qDim), want);
+            output.WriteLine($"{(grouped ? "per group" : "per head")}: rel err {err:E2}");
+            Assert.True(err < 1e-5, $"{(grouped ? "per group" : "per head")}: rel err {err}");
+        }
     }
 
     /// <summary>A cache of fp16 size is not too small for its q8 rows, one a row short is, and a kernel that reads fp16 only

@@ -134,12 +134,12 @@ internal sealed partial class GpuKernels
     {
         int wave = WaveReductions.AttentionWave(WaveReduction);
         int pin = Paths.AttentionWave is int size && size != wave ? size : 0;
-        return Kernel(KernelId.AttnGroup, hd, g, (int)keys, pin != 0 ? 0 : wave, pin);
+        return Kernel(KernelId.AttnGroup, hd, g, (int)keys | RowFormats << 2, pin != 0 ? 0 : wave, pin);
     }
 
     /// <summary>attn.hlsl for the head dim and the cache's row formats.</summary>
     private ComputeKernel PerHeadKernel(int hd, AttentionKeys keys) =>
-        Kernel(KernelId.Attn, hd, (int)keys, (int)Paths.Kv.K.Coding, (int)Paths.Kv.V.Coding);
+        Kernel(KernelId.Attn, hd, (int)keys, RowFormats);
 
     /// <summary>Thread groups (KV heads x chunks) a grouped decode aims for: fewer leave the GPU's compute units
     /// idle while the key range is short.</summary>
@@ -230,7 +230,7 @@ internal sealed partial class GpuKernels
         LastAttentionUsedDml = false;
         int keys = pos0 + n - KvWindow.FirstKey(pos0, window);
         PrefillAttentionKernel kernel = PrefillAttention.KernelFor(nHead, nKv, hd, n, keys, Paths);
-        if (Paths.QuantizedKv && kernel != PrefillAttentionKernel.PerHead)
+        if (Paths.QuantizedKv && kernel is not (PrefillAttentionKernel.PerHead or PrefillAttentionKernel.Grouped))
         {
             throw new InvalidOperationException($"attention: the {kernel} kernel reads fp16 KV rows, not {Paths.Kv.Id}");
         }

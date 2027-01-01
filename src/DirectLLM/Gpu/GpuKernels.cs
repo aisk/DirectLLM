@@ -213,14 +213,12 @@ internal sealed partial class GpuKernels
         KernelId.RmsNorm => k.A > 1 ? _gpu.GetKernel("rmsnorm.hlsl", Defines(("GROUPS", k.A)))
             : k.B != 0 ? _gpu.GetKernel("rmsnorm.hlsl", Defines(("ADD", 1))) : _gpu.GetKernel("rmsnorm.hlsl"),
         KernelId.QkNormRope => _gpu.GetKernel("qk_norm_rope.hlsl", QkNormRopeDefines(k.A, k.B)),
-        // Attn, AttnGroup: B, C = AttentionKeys
-        // Attn: C, D = KvCoding of the K and V rows
-        KernelId.Attn => _gpu.GetKernel("attn.hlsl", WithKeys(k.C == 0 && k.D == 0 ? Defines(("HD", k.A))
-            : Defines(("HD", k.A), ("KFMT", k.C), ("VFMT", k.D)), (AttentionKeys)k.B)),
+        // B = AttentionKeys, C = RowFormats
+        KernelId.Attn => _gpu.GetKernel("attn.hlsl", WithRows(WithKeys(Defines(("HD", k.A)), (AttentionKeys)k.B), k.C)),
         KernelId.KvPack => _gpu.GetKernel("kv_pack.hlsl", Defines(("HD", k.A), ("ROT", k.B))),
         KernelId.Fwht => _gpu.GetKernel("fwht.hlsl", Defines(("HD", k.A), ("ROT", k.B))),
         KernelId.AttnCombine => _gpu.GetKernel("attn_combine.hlsl", Defines(("HD", k.A))),
-        // D = WAVE (0 or 32), E = PIN (0 or a wave size, with WAVE 0)
+        // C = AttentionKeys | RowFormats << 2, D = WAVE (0 or 32), E = PIN (0 or a wave size, with WAVE 0)
         KernelId.AttnGroup => k.E != 0
             ? PinnedKernel("attn_group.hlsl", GroupDefines(k), k.E, pin: "PIN")
             : WaveKernel("attn_group.hlsl", GroupDefines(k), k.D),
@@ -302,12 +300,26 @@ internal sealed partial class GpuKernels
         return defines;
     }
 
-    /// <summary>attn_group's defines for head dim A, group B and the keys C.</summary>
+    /// <summary>The codings of the cache's K (bit 0) and V (bit 1) rows, in the keys of the attention kernels.</summary>
+    private int RowFormats => (int)Paths.Kv.K.Coding | (int)Paths.Kv.V.Coding << 1;
+
+    /// <summary>Adds KFMT and VFMT for <see cref="RowFormats"/>; nothing for fp16 rows, the shaders' default.</summary>
+    private static Dictionary<string, string> WithRows(Dictionary<string, string> defines, int formats)
+    {
+        if (formats != 0)
+        {
+            defines["KFMT"] = (formats & 1) != 0 ? "1" : "0";
+            defines["VFMT"] = (formats & 2) != 0 ? "1" : "0";
+        }
+        return defines;
+    }
+
+    /// <summary>attn_group's defines for head dim A, group B, and the keys and row formats C.</summary>
     private static Dictionary<string, string> GroupDefines(KernelKey k)
     {
-        var keys = (AttentionKeys)k.C;
+        var keys = (AttentionKeys)(k.C & 3);
         Dictionary<string, string> d = Defines(("HD", k.A), ("G", k.B), ("SPARSE", keys == AttentionKeys.Sparse ? 1 : 0));
-        return keys == AttentionKeys.Window ? WithKeys(d, keys) : d;
+        return WithRows(keys == AttentionKeys.Window ? WithKeys(d, keys) : d, k.C >> 2);
     }
 
     /// <summary>Y[r] = rms_norm(X[row0 + r]) * w for r in [0, rows).</summary>
