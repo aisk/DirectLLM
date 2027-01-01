@@ -681,6 +681,15 @@ Also decided: `--device gpu:N` replaces `--backend` and `--adapter`; the token l
 
 At these contexts ctxbench decoded within 0-13% of the estimate: Qwen4-35B-A3B 36-41 tok/s from 8K to 127K, Qwen3.5-35B-A3B 51-55 tok/s to 32K and 44.9 at 63K. 131072 is the ceiling because it is the longest context the estimate was checked against. Superseded: the 2026-12-10 rule (10% at half full, ceiling 32768).
 
+**Evidence at 262144** (2027-01-02, RX 6800, 14.15 GiB usable, 20-23 GiB of RAM free, `ctxbench --text docs -c 262144 --decode 128 --speculative off`; decode is the median of 6 samples 160 tokens apart, one sample for Qwen4-35B-A3B at 32K; tok/s, estimates in parentheses):
+
+| Model | Decode 32K | 64K | 128K | 192K | 250K | Prefill 0 to 250K |
+|---|---|---|---|---|---|---|
+| Qwen4-35B-A3B | 47.5 (46.0) | - | 42.0 (40.2) | - | 41.4 (35.8) | 947 (1089) |
+| Qwen3.5-35B-A3B | 61.9 (54.4) | 54.6 (49.9) | 45.7 (40.7) | 34.5 (34.9) | 33.6 (30.7) | 204 (222) |
+
+Windows demoted nothing. Both find the needle in a 262K-token prompt (`HybridMoeFindsTheNeedleAtAGivenContext`): Qwen4-35B-A3B at depths 10% and 50%, Qwen3.5-35B-A3B at 50%; 90% was not run. Qwen3.5-35B-A3B takes 21 minutes to read such a prompt cold, Qwen4-35B-A3B 4.5. The first 32K after a load prefill at 490-509 tok/s against estimates of 936-1229. Decode needs the CPU for the expert misses: beside test suites that took every core it fell to 5-28 tok/s, at 32K as at 250K. With 12.1 GiB of VRAM and 21.7 GiB of RAM free, the slots Qwen4-35B-A3B keeps at a full 256K leave more experts on the host than 75% of the free RAM, so the plan takes the RAM arena and the prefix cache turns off; at 393216 and 12.5 GiB or less no slots are left and prefill falls to about 100 tok/s on the CPU.
+
 **What would change it.** Quantized KV (contexts double), the estimate drifting from ctxbench by more than about 15%, or the estimate checked past 128K.
 
 ## Context for code agents: `auto:N`
