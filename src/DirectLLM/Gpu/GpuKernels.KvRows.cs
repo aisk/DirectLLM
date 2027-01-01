@@ -13,9 +13,10 @@ internal sealed partial class GpuKernels
     /// <summary>fp32-sized values of <see cref="KvPackScratch"/> per token: none for fp16 rows.</summary>
     public static int KvPackFloats(ModelConfig c) => c.Kv == KvFormats.F16 ? 0 : c.KvDim;
 
-    /// <summary>Dependent dispatches quantized rows add to a decoded token's attention: the pack, the queries' rotation
-    /// and the outputs'.</summary>
-    public static int KvDecodeKernels(ModelConfig c) => c.Kv == KvFormats.F16 ? 0 : 3;
+    /// <summary>Dispatches quantized rows add to a decoded token's attention: per quantized side of the cache its pack and a
+    /// rotation (the queries' for K, the outputs' for V).</summary>
+    public static int KvDecodeKernels(ModelConfig c) =>
+        (c.Kv.K.Coding == KvCoding.F16 ? 0 : 2) + (c.Kv.V.Coding == KvCoding.F16 ? 0 : 2);
 
     /// <summary>Bytes of a K row and of a V row of the cache.</summary>
     private (ulong K, ulong V) KvRowBytes(int nKv, int hd) =>

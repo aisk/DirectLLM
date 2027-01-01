@@ -46,9 +46,11 @@ public class KvQuantPathTests
     [Fact]
     public void AFormatWithoutAKernelIsRefused()
     {
-        var blocks = new KvFormat("q8b32", KvCoding.Q8, 32, 64);
+        KvFormat blocks = new("q8b32", KvCoding.Q8, 32, 64), rotation48 = new("q8b32", KvCoding.Q8, 0, 48),
+            tooWide = new("q8b32", KvCoding.Q8, 0, 256), narrow = new("q8b32", KvCoding.Q8, 0, 32);
         ModelConfig c = Dense8B().Config;
-        foreach (KvFormats kv in new[] { new KvFormats(blocks, KvFormat.F16), new KvFormats(KvFormat.F16, blocks) })
+        foreach (KvFormats kv in new[] { new KvFormats(blocks, KvFormat.F16), new KvFormats(KvFormat.F16, blocks), new(rotation48, KvFormat.F16),
+                     new(tooWide, KvFormat.F16), new(KvFormat.F16, narrow) })
         {
             Assert.Contains("q8b32", Assert.Throws<NotSupportedException>(() => GpuDenseAttention.CheckShapes(c with { Kv = kv })).Message);
             Assert.Throws<NotSupportedException>(() => GpuGatedAttention.CheckShapes(c with { Kv = kv }));
@@ -128,6 +130,10 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
         float[] v = QuantRandom.Floats(n * kvDim, rng);
         k[3] = v[hd + 5] = 60; // outliers
         v.AsSpan((n - 1) * kvDim, hd).Clear();
+        if (n > 4)
+        {
+            (k[2 * kvDim + 9], v[3 * kvDim + hd - 1]) = (float.NaN, float.NaN);
+        }
         float[] norms = QuantRandom.Floats(2 * hd, rng);
 
         var f16 = new GpuKernels(gpu);
@@ -174,7 +180,7 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
 
         void CheckRows(string what, KvFormat f, byte[] halves, byte[] got)
         {
-            int headBytes = f.HeadBytes(hd), off = 0;
+            int headBytes = f.HeadBytes(hd), off = 0, notFinite = 0;
             var x = new float[hd];
             var want = new byte[headBytes];
             for (int head = 0; head < slots * nKv; head++)
@@ -200,6 +206,13 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
                 {
                     KvRows.PackScalar(px, pw, hd, f);
                 }
+                if (!Half.IsFinite(BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(want))))
+                {
+                    Assert.False(Half.IsFinite(BitConverter.UInt16BitsToHalf(BitConverter.ToUInt16(stored))), $"{what}: slot {slot}");
+                    Assert.True(stored[2..].IndexOfAnyExcept((byte)0) < 0);
+                    notFinite++;
+                    continue;
+                }
                 // HLSL's division is not correctly rounded (1 ulp): a scale may take the fp16 value beside the CPU's, and
                 // a value at a tie the step beside.
                 Assert.InRange(BitConverter.ToUInt16(stored) - BitConverter.ToUInt16(want), -1, 1);
@@ -212,6 +225,7 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
                 }
             }
             output.WriteLine($"{what}: {off} of {n * kvDim} values a step off");
+            Assert.Equal(f.Coding == KvCoding.Q8 && n > 4 ? 1 : 0, notFinite);
             Assert.True(off <= n * kvDim / 100, $"{what}: {off} of {n * kvDim} values a step off");
         }
     }
@@ -404,8 +418,8 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
             [.. Enumerable.Range(0, rows * rowBytes).Select(i => (byte)((pos + i / rowBytes) ^ flip))];
     }
 
-    /// <summary>Layers whose prefill is streamed leave in the host cache, byte for byte, the rows GPU layers keep, also where
-    /// the second batch reads the first one's rows back; with <paramref name="oneLayer"/> the readback buffer holds one
+    /// <summary>Layers whose prefill is streamed leave in the host cache, byte for byte, the rows GPU layers keep, and near
+    /// those of the CPU (which quantizes the projections' inputs, the GPU does not), also where the second batch reads the first one's rows back; with <paramref name="oneLayer"/> the readback buffer holds one
     /// layer's.</summary>
     [SkippableTheory]
     [InlineData("q8h", false)]
@@ -424,15 +438,18 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
         Assert.Equal(oneLayer ? 1 : layers, stream.KvOutLayers);
         var resident = new IAttentionBlock[layers];
         var streamed = new IAttentionBlock[layers];
+        var host = new IAttentionBlock[layers];
         for (int i = 0; i < layers; i++)
         {
             resident[i] = GpuPreNormAttention.Dense(gpu, f, i);
+            host[i] = CpuPreNormAttention.Dense(cpu, f, i);
             streamed[i] = new StreamedAttnBlock(CpuPreNormAttention.Dense(cpu, f, i), stream);
         }
         try
         {
             using var refKv = new KvCache(resident, capacity);
             using var kv = new KvCache(streamed, capacity);
+            using var hostKv = new KvCache(host, capacity);
             int pos0 = 0;
             foreach (int n in new[] { 48, 40 })
             {
@@ -446,12 +463,13 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
                     {
                         b.Run(h, new BlockContext(pos0, cache, default));
                     }
-                    Assert.Same(gpu, h.DeviceOwner);
+                    Assert.Equal(cache != hostKv, ReferenceEquals(h.DeviceOwner, gpu));
                     stream.CompleteBatch();
                     cache.Advance(n);
                     return h.Span.ToArray();
                 }
                 Assert.Equal(Run(resident, refKv), Run(streamed, kv));
+                Run(host, hostKv);
                 pos0 += n;
             }
             for (int i = 0; i < layers; i++)
@@ -460,11 +478,16 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
                 Assert.Equal((pos0 * c.KRowBytes, pos0 * c.VRowBytes), (got.K!.Length, got.V!.Length));
                 Assert.Equal(want.K, got.K);
                 Assert.Equal(want.V, got.V);
+                KvLayerState reference = hostKv[i].Save(pos0);
+                double k = ErrorMetrics.L2Rel(Values(got.K, c.Kv.K, c.HeadDim), Values(reference.K!, c.Kv.K, c.HeadDim));
+                double v = ErrorMetrics.L2Rel(Values(got.V, c.Kv.V, c.HeadDim), Values(reference.V!, c.Kv.V, c.HeadDim));
+                output.WriteLine($"layer {i} against the CPU: K {k:E2}, V {v:E2}");
+                Assert.True(k < 5e-2 && v < 5e-2, $"layer {i}: K {k}, V {v}");
             }
         }
         finally
         {
-            foreach (IAttentionBlock b in resident.Concat(streamed))
+            foreach (IAttentionBlock b in resident.Concat(streamed).Concat(host))
             {
                 b.Dispose();
             }
@@ -483,8 +506,7 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
     {
         int headBytes = format.HeadBytes(hd);
         var rows = new byte[x.Length / hd * headBytes];
-        var values = new float[x.Length];
-        fixed (float* px = x, pv = values)
+        fixed (float* px = x)
         fixed (byte* pr = rows)
         {
             for (int head = 0; head < x.Length / hd; head++)
@@ -493,18 +515,39 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
                 if (format.Coding == KvCoding.Q8)
                 {
                     KvRows.PackScalar(px + head * hd, at, hd, format);
-                    KvRows.UnpackScalar(at, pv + head * hd, hd, format);
                     continue;
                 }
                 for (int i = 0; i < hd; i++)
                 {
-                    ushort h = Fp16.FromFloat(px[head * hd + i]);
-                    ((ushort*)at)[i] = h;
-                    pv[head * hd + i] = Fp16.ToFloat(h);
+                    ((ushort*)at)[i] = Fp16.FromFloat(px[head * hd + i]);
                 }
             }
         }
-        return (rows, values);
+        return (rows, Values(rows, format, hd));
+    }
+
+    /// <summary>The values stored rows give back.</summary>
+    private static float[] Values(byte[] rows, KvFormat format, int hd)
+    {
+        int headBytes = format.HeadBytes(hd);
+        var values = new float[rows.Length / headBytes * hd];
+        fixed (float* p = values)
+        fixed (byte* r = rows)
+        {
+            for (int head = 0; head < rows.Length / headBytes; head++)
+            {
+                if (format.Coding == KvCoding.Q8)
+                {
+                    KvRows.UnpackScalar(r + head * headBytes, p + head * hd, hd, format);
+                    continue;
+                }
+                for (int i = 0; i < hd; i++)
+                {
+                    p[head * hd + i] = Fp16.ToFloat(((ushort*)(r + head * headBytes))[i]);
+                }
+            }
+        }
+        return values;
     }
 }
 

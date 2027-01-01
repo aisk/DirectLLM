@@ -37,9 +37,11 @@ internal sealed record KvFormat(string Id, KvCoding Coding, int ScaleBlock, int 
     public int ValueOffset(int headDim) => (Scales(headDim) * 2 + 3) / 4 * 4;
 
     /// <summary>Whether attention kernels read heads of <paramref name="headDim"/> values in this format, the CPU's and the
-    /// GPU's (attn.hlsl, for the head sizes the GPU takes at all): fp16, or int8 with a scale per head.</summary>
-    public bool HasKernels(int headDim) =>
-        Coding == KvCoding.F16 || (Coding == KvCoding.Q8 && ScaleBlock == 0 && headDim % 64 == 0);
+    /// GPU's (attn.hlsl, for the head sizes the GPU takes at all): fp16, or int8 with a scale per head and a rotation over
+    /// blocks of a power of two, at least 64, that divide the head.</summary>
+    public bool HasKernels(int headDim) => Coding == KvCoding.F16 ||
+        (Coding == KvCoding.Q8 && ScaleBlock == 0 && headDim % 64 == 0 &&
+         (Rotation is 0 or -1 || (Rotation >= 64 && (Rotation & (Rotation - 1)) == 0 && headDim % Rotation == 0)));
 
     /// <summary>Bytes of one head in a row.</summary>
     public int HeadBytes(int headDim) => ValueOffset(headDim) + (Coding == KvCoding.F16 ? headDim * 2 : headDim);
