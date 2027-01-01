@@ -14,7 +14,11 @@ internal sealed record PrefixDiskModel(string Key, string? ModelFile, string? Qu
 
 /// <summary>The cache folder: its path, its size, the volume's free space and kind, and per model what it holds.</summary>
 internal sealed record PrefixDiskFolder(string Path, bool Exists, long Bytes, long FreeBytes, bool? HardDisk,
-    IReadOnlyList<PrefixDiskModel> Models);
+    IReadOnlyList<PrefixDiskModel> Models)
+{
+    /// <summary>Bytes written to it today (UTC), by every process.</summary>
+    public long WrittenToday { get; init; }
+}
 
 /// <summary>The disk tier's folder for the CLI and the app (docs/design-prefix-cache.md, "Cache folder and drive"):
 /// where it is, what it holds, clearing it, and how fast its volume reads.</summary>
@@ -66,7 +70,10 @@ internal static class PrefixDiskCache
                 PrefixScore.Decayed(n.Uses, now, PrefixScore.DiskHalfLife), n.Saved)).ToList();
             models.Add(new PrefixDiskModel(Path.GetFileName(dir), file, quant, DiskPrefixStore.FolderBytes(dir), entries));
         }
-        return new PrefixDiskFolder(root, true, DiskPrefixStore.FolderBytes(root), free, hdd, models);
+        return new PrefixDiskFolder(root, true, DiskPrefixStore.FolderBytes(root), free, hdd, models)
+        {
+            WrittenToday = new DiskWriteLedger(root, _ => { }).WrittenOn(DateOnly.FromDateTime(now.UtcDateTime)),
+        };
     }
 
     private static (string? File, string? Quant) ReadIdentity(string path)
@@ -129,9 +136,13 @@ internal static class PrefixDiskCache
 
     /// <summary>The sequential read rate of the folder's volume in bytes per second (<paramref name="useCache"/>: the
     /// volume's cached calibration when there is one). Measures on the largest file of the cache, else on a 256 MiB
-    /// scratch file written there and deleted.</summary>
-    public static double MeasureReadSpeed(string? directory, bool useCache = true) =>
-        DiskPrefixStore.Measure(Resolve(directory), useCache);
+    /// scratch file written there and deleted, which counts as written today but is not held to the cap.</summary>
+    public static double MeasureReadSpeed(string? directory, bool useCache = true)
+    {
+        string root = Resolve(directory);
+        return DiskPrefixStore.Measure(root, useCache, mayWrite: bytes => new DiskWriteLedger(root, _ => { })
+            .TryReserve(bytes, long.MaxValue, DateOnly.FromDateTime(DateTime.UtcNow), exempt: true, out _));
+    }
 
     /// <summary>Whether the folder's volume is a hard disk (null: unknown); may write and delete an 8 MiB probe file
     /// there when Windows does not say (<see cref="VolumeProbe.IsHardDisk"/>).</summary>

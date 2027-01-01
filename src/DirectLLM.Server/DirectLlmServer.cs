@@ -476,6 +476,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ["hits"] = disk.Hits,
             ["misses"] = disk.Misses,
             ["written_today"] = disk.WrittenToday,
+            ["write_cap"] = disk.WriteCapBytes,
             ["ready"] = disk.Ready,
         },
     };

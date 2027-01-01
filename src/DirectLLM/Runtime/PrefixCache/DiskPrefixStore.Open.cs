@@ -226,7 +226,7 @@ internal sealed partial class DiskPrefixStore
             : [];
 
     /// <summary>Makes <paramref name="index"/> agree with the files: a file it lacks has its header read and is added
-    /// (one use, now); an entry without a file, or whose file has another length, is dropped or re-read; a file whose
+    /// (one use, when it was written, at most a day ago: neither deleted for its age nor taken for recently used); an entry without a file, or whose file has another length, is dropped or re-read; a file whose
     /// header is invalid is deleted.</summary>
     internal static void Reconcile(DiskIndex index, string folder, DateTimeOffset now, Action<string>? log, bool repair = true)
     {
@@ -296,6 +296,8 @@ internal sealed partial class DiskPrefixStore
             using var buffer = new DiskFiles.Buffer();
             long length = RandomAccess.GetLength(h);
             byte[] header = ReadHeader(h, buffer, kind, length);
+            DateTimeOffset written = File.GetLastWriteTimeUtc(h), dayAgo = now - TimeSpan.FromDays(1);
+            UseCount use = UseCount.First(written > now ? now : written < dayAgo ? dayAgo : written);
             if (kind == DiskNodeKind.Extent)
             {
                 ExtentHeader x = ExtentHeader.Decode(header, length);
@@ -313,7 +315,7 @@ internal sealed partial class DiskPrefixStore
                     Bytes = length,
                     BlockBytes = x.PaddedBlockBytes,
                     Saved = (x.End - x.First) / (double)PrefixRates.Default.PrefillTokensPerSecond,
-                    Uses = UseCount.First(now),
+                    Uses = use,
                     Created = now,
                     Blocks = x.BlockHashes,
                 };
@@ -331,7 +333,7 @@ internal sealed partial class DiskPrefixStore
                 End = a.Position,
                 Bytes = length,
                 Saved = a.Position / (double)PrefixRates.Default.PrefillTokensPerSecond,
-                Uses = UseCount.First(now),
+                Uses = use,
                 Created = now,
             };
         }

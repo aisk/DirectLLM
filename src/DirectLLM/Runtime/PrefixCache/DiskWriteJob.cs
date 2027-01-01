@@ -32,8 +32,15 @@ internal sealed record DiskTierOptions
     /// <summary>T5: at most this long of writes at unload.</summary>
     public double UnloadWriteSeconds { get; init; } = 5;
 
-    /// <summary>The day's write cap; null: twice the budget. Past it only stable heads are written.</summary>
+    /// <summary>The cap on a UTC day's writes, counted for the whole folder (<see cref="DiskWriteLedger"/>); null: twice
+    /// the budget. Past it only stable heads are written.</summary>
     public long? MaxWriteBytesPerDay { get; init; }
+
+    /// <summary>The day's cap holds for stable heads too (the debug key <c>prefix-disk-cap</c>).</summary>
+    public bool HardWriteCap { get; init; }
+
+    /// <summary>A file written or read within this many minutes is not evicted to make room for a write.</summary>
+    public double ProtectRecentMinutes { get; init; } = 60;
 
     /// <summary>Journals larger than this are compacted into the index.</summary>
     public long CompactJournalBytes { get; init; } = 1 << 20;

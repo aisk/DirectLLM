@@ -135,6 +135,8 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { PrefixDisk = Bool(v) }, IsFlag = true },
         new("prefix-disk-write", "T1+T2+T3+T4+T5+T6", "all", "the disk tier's write triggers, joined by +: T1 a system prompt, T2 a prefix seen twice, T3 a parked conversation that was restored, T4 one evicted from RAM, T5 the conversations at unload, T6 one a request replaces that fits neither VRAM nor the RAM budget (not built yet: no effect)")
             { Apply = (t, v) => t with { PrefixDiskWrite = PrefixCache.DiskTriggersParser.Parse(v) } },
+        new("prefix-disk-cap", "auto / size", "auto", "the most the disk tier writes in a day (UTC), for tests and development: wins over --prefix-cache-disk-writes and holds for system prompts too (0 writes nothing); auto leaves it to the option")
+            { Apply = (t, v) => t with { PrefixDiskCap = Auto(v) ? null : Size(v) } },
         new("ram-reserve", "size", $"{Gib(Policy.RamReserve)}G", $"RAM the memory governor leaves to other programs: the RAM expert arena gives slots back while less is available (for two samples, or that little commit headroom) and grows again with {Gib(Policy.RamGrowMargin)} GiB more free")
             { Apply = (t, v) => t with { RamReserve = Size(v) } },
         new("vram-budget-share", "auto / share", "auto", "the share of the free DXGI budget the plan may fill, from 0.5 to 1 (auto = 0.95 where the physically free VRAM and demoted memory can be read, else 0.92); the other bounds stay. A smaller share leaves more to programs that start after the load. A load above 0.92 whose weights Windows puts in system memory is planned once more with 0.92")

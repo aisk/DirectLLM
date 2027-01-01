@@ -151,6 +151,14 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string PrefixCacheDisk { get; set; } = "auto";
 
+    /// <summary>The most the disk tier writes in a day: auto or a size (<see cref="LoadSettings.PrefixCacheDiskWrites"/>).</summary>
+    [ObservableProperty]
+    public partial string PrefixCacheDiskWrites { get; set; } = "auto";
+
+    /// <summary>"1.2 GiB written today": what the folder's processes wrote since midnight UTC.</summary>
+    [ObservableProperty]
+    public partial string DiskWritesText { get; private set; } = "";
+
     /// <summary>The hot-expert preload after a load (<see cref="LoadSettings.HotExperts"/>).</summary>
     [ObservableProperty]
     public partial bool HotExperts { get; set; } = true;
@@ -356,6 +364,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         DiskUseText = budget > 0
             ? Loc.Format("Settings_DiskUseOf", Models.Format.Bytes(bytes), Models.Format.Bytes(budget))
             : Loc.Format("Settings_DiskUse", Models.Format.Bytes(bytes));
+        DiskWritesText = Loc.Format("Settings_DiskWritten", Models.Format.Bytes(folder?.WrittenToday ?? same?.WrittenToday ?? 0));
         _diskHard = folder?.HardDisk;
         DiskWarning = _diskHard == true
             ? Loc.Get("Settings_DiskHardDisk") + (dir is null ? " " + Loc.Get("Settings_DiskHardDiskDefault") : "")
@@ -720,6 +729,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         DiskModeIndex = diskOff ? DiskModeOff
             : load.PrefixCacheDiskScope?.Trim().ToLowerInvariant() == "heads" ? DiskModeHeads : DiskModeConversations;
         PrefixCacheDisk = diskOff ? "auto" : load.PrefixCacheDisk ?? "auto";
+        PrefixCacheDiskWrites = load.PrefixCacheDiskWrites ?? "auto";
         PrefixCacheDir = load.PrefixCacheDir ?? "";
         HotExperts = load.HotExperts ?? true;
         Speculative = load.Speculative ?? "auto";
@@ -760,6 +770,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             PrefixCache = Text(PrefixCache),
             PrefixCacheDisk = DiskModeIndex == DiskModeOff ? "off" : Text(PrefixCacheDisk),
             PrefixCacheDiskScope = DiskModeIndex == DiskModeHeads ? "heads" : null,
+            PrefixCacheDiskWrites = Text(PrefixCacheDiskWrites),
             PrefixCacheDir = Text(PrefixCacheDir),
             HotExperts = HotExperts ? null : false, // on is the default: stored as no value
             Speculative = (Text(Speculative) ?? "auto").ToLowerInvariant(),
@@ -778,6 +789,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 nameof(LoadSettings.RamLimit) => Loc.Get("Settings_ErrorRamLimit"),
                 nameof(LoadSettings.PrefixCache) => Loc.Get("Settings_ErrorPrefixCache"),
                 nameof(LoadSettings.PrefixCacheDisk) => Loc.Get("Settings_ErrorPrefixCacheDisk"),
+                nameof(LoadSettings.PrefixCacheDiskWrites) => Loc.Get("Settings_ErrorDiskWrites"),
                 nameof(LoadSettings.Speculative) => Loc.Get("Settings_ErrorSpeculative"),
                 nameof(LoadSettings.Debug) => Loc.Format("Settings_ErrorDebugKeys", e.Message),
                 nameof(LoadSettings.Lora) => Loc.Format("Settings_ErrorLora", e.Message),
@@ -793,6 +805,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             // auto is the default: stored as no value, so an untouched field does not count as a change.
             PrefixCache = LoadSettings.NormalizePrefixCache(load.PrefixCache) is var pc && pc == "auto" ? null : pc,
             PrefixCacheDisk = LoadSettings.NormalizePrefixCache(load.PrefixCacheDisk) is var pd && pd == "auto" ? null : pd,
+            PrefixCacheDiskWrites = LoadSettings.ParseDiskWrites(load.PrefixCacheDiskWrites) is null
+                ? null : load.PrefixCacheDiskWrites!.Trim().ToUpperInvariant(),
         };
     }
 

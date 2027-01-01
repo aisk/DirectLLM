@@ -46,6 +46,10 @@ public sealed record LoadSettings
     /// (<see cref="EngineOptions.PrefixCacheDiskBytes"/>).</summary>
     [JsonPropertyName("prefixCacheDisk")] public string? PrefixCacheDisk { get; init; }
 
+    /// <summary>The most the disk tier writes in a day (UTC): "auto" or a size ("32G"); null: auto, twice its budget
+    /// (<see cref="EngineOptions.PrefixCacheDiskWriteBytes"/>).</summary>
+    [JsonPropertyName("prefixCacheDiskWrites")] public string? PrefixCacheDiskWrites { get; init; }
+
     /// <summary>The disk tier's folder; null: <c>%LOCALAPPDATA%\DirectLLM\prefix-cache</c> (<see cref="Runtime.PrefixCache.PrefixDiskCache.Choose"/>; the
     /// engine itself opens no disk tier without a folder).</summary>
     [JsonPropertyName("prefixCacheDir")] public string? PrefixCacheDir { get; init; }
@@ -110,6 +114,7 @@ public sealed record LoadSettings
         Check(nameof(RamLimit), () => ParseSize(RamLimit));
         Check(nameof(PrefixCache), () => ParsePrefixCache(PrefixCache));
         Check(nameof(PrefixCacheDisk), () => ParsePrefixCache(PrefixCacheDisk));
+        Check(nameof(PrefixCacheDiskWrites), () => ParseDiskWrites(PrefixCacheDiskWrites));
         Check(nameof(PrefixCacheDiskScope), () => ParseDiskScope(PrefixCacheDiskScope));
         Check(nameof(Speculative), () => ParseSpeculative(Speculative));
         Check(nameof(SpeculativeDepth), () => ParseDepth(SpeculativeDepth));
@@ -137,6 +142,7 @@ public sealed record LoadSettings
             RamLimit = ParseSize(RamLimit),
             PrefixCacheBytes = ParsePrefixCache(PrefixCache),
             PrefixCacheDiskBytes = ParsePrefixCache(PrefixCacheDisk),
+            PrefixCacheDiskWriteBytes = ParseDiskWrites(PrefixCacheDiskWrites),
             PrefixCacheDirectory = prefixFolder,
             PrefixCacheDefaultFolder = defaultFolder,
             PrefixCacheDiskScope = ParseDiskScope(PrefixCacheDiskScope),
@@ -263,6 +269,23 @@ public sealed record LoadSettings
         catch (ArgumentException)
         {
             throw new ArgumentException($"expected auto, off or a size such as 4G, got '{s}'");
+        }
+    }
+
+    /// <summary>The disk tier's daily write cap: null for auto (or blank), else a size above 0 ("32G").</summary>
+    public static long? ParseDiskWrites(string? s)
+    {
+        if (string.IsNullOrWhiteSpace(s) || s.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+        try
+        {
+            return ParseSize(s);
+        }
+        catch (ArgumentException)
+        {
+            throw new ArgumentException($"expected auto or a size above 0 such as 32G, got '{s}'");
         }
     }
 

@@ -25,7 +25,6 @@ internal sealed partial class DiskPrefixStore : IDisposable
     private bool _stopping, _abort, _disposed;
     private bool _writing;
     private bool _drainNow;
-    private DateOnly _writeDay;
     private Task? _measure;
     private double _readRate = double.NaN; // NaN: unknown; one atomic word, see ReadBytesPerSecond
 
@@ -37,6 +36,7 @@ internal sealed partial class DiskPrefixStore : IDisposable
         IdentityBits = DiskFormat.IdentityBits(identityKey);
         Folder = Path.Combine(root, identityKey);
         Chain = new PrefixChain(salt);
+        Ledger = new DiskWriteLedger(root, warn);
         BudgetBytes = budget;
         Explicit = explicitDir;
         Options = options;
@@ -90,8 +90,16 @@ internal sealed partial class DiskPrefixStore : IDisposable
 
     public long Misses { get; private set; }
 
-    /// <summary>Bytes written on <c>_writeDay</c>; the two change together under the lock.</summary>
-    public long WrittenToday { get; private set; }
+    /// <summary>The folder's count of the bytes written today, shared with the other processes on it.</summary>
+    internal DiskWriteLedger Ledger { get; }
+
+    /// <summary>The cap on a day's writes.</summary>
+    public long WriteCapBytes => Options.MaxWriteBytesPerDay ?? 2 * BudgetBytes;
+
+    /// <summary>Bytes of data and scratch files this store wrote since it was opened.</summary>
+    internal long BytesWritten => Volatile.Read(ref _bytesWritten);
+
+    private long _bytesWritten;
 
     private DateOnly Today => DateOnly.FromDateTime(Time.GetUtcNow().UtcDateTime);
 
@@ -103,12 +111,11 @@ internal sealed partial class DiskPrefixStore : IDisposable
     {
         get
         {
+            long writtenToday = Ledger.WrittenOn(Today);
             lock (_sync)
             {
-                // The count is reset by the first write of a day, which may come much later.
-                long writtenToday = _writeDay == Today ? WrittenToday : 0;
                 return new PrefixDiskStatus(Root, _index.Nodes.Count, _index.Nodes.Values.Sum(n => n.Bytes), BudgetBytes,
-                    ReadBytesPerSecond, Hits, Misses, writtenToday, Ready);
+                    ReadBytesPerSecond, Hits, Misses, writtenToday, Ready) { WriteCapBytes = WriteCapBytes };
             }
         }
     }
@@ -300,6 +307,7 @@ internal sealed partial class DiskPrefixStore : IDisposable
             _writer.Join(TimeSpan.FromSeconds(30));
         }
         _disposed = true;
+        Ledger.Flush();
         try
         {
             using GcLock? gc = GcLock.TryTake(Root);

@@ -10,15 +10,14 @@ public sealed class WindowedKvPrefixTests : IDisposable
 {
     private const int Reserve = 24, Gap = 8;
 
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "dllm-tests", "prefix-window-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly PrefixDiskDir _dir = new(nameof(WindowedKvPrefixTests), WriteCap);
+
+    private const long WriteCap = 16L << 20;
 
     public void Dispose()
     {
         KvWindow.ForTest.Value = null;
-        if (Directory.Exists(_dir))
-        {
-            Directory.Delete(_dir, recursive: true);
-        }
+        _dir.Dispose();
     }
 
     private Engine Load(DiskTriggers triggers, bool trimmed)
@@ -30,16 +29,18 @@ public sealed class WindowedKvPrefixTests : IDisposable
             Device = ComputeDevice.Cpu,
             Log = _ => { },
             PrefixCacheBytes = 1L << 30,
-            PrefixCacheDiskBytes = 1L << 30,
-            PrefixCacheDirectory = _dir,
-            Debug = new DebugOptions { PrefillBatch = 28, PrefixDiskWrite = triggers },
+            PrefixCacheDiskBytes = 64L << 20,
+            PrefixCacheDirectory = _dir.Path,
+            Debug = new DebugOptions { PrefillBatch = 28, PrefixDiskWrite = triggers, PrefixDiskCap = WriteCap },
         });
         PrefixAnchorTests.SmallThresholds(engine);
         engine.PrefixStore!.Chain = engine.DiskStore!.Chain;
+        _dir.Watch(engine.DiskStore);
         Assert.True(engine.DiskStore.WaitReady(TimeSpan.FromSeconds(120)));
         engine.DiskStore.Options = new DiskTierOptions
         {
             MinDiskTokens = 256, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
+            MaxWriteBytesPerDay = WriteCap, HardWriteCap = true,
         };
         engine.DiskStore.ReadBytesPerSecond = 2e9;
         return engine;

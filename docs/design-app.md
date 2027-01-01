@@ -137,7 +137,7 @@ Edits apply on **Save** (Cancel reverts); folder and language changes are saved 
 
 | Group | Settings |
 |---|---|
-| Model | Context size, VRAM and RAM limits, the conversation cache and its disk part (folder, size, Measure, Clear), warm expert cache, device, CPU threads, speculative decoding, LoRA adapter and scale, debug keys |
+| Model | Context size, VRAM and RAM limits, the conversation cache and its disk part (size, writes per day, folder, Measure, Clear), warm expert cache, device, CPU threads, speculative decoding, LoRA adapter and scale, debug keys |
 | Models | Download folder, model folders, Hugging Face endpoint (a mirror), access token, Calibrate this PC |
 | Chat | Allow tools, web fetch |
 | Startup | Start at sign-in (installed app only), keep running in the tray when the window is closed, load the model when the server starts, unload the model after N idle minutes (off by default) |

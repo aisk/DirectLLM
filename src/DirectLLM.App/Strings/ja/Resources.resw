@@ -1531,6 +1531,21 @@
   <data name="Settings_DiskUseOf" xml:space="preserve">
     <value>{1} 中 {0} 使用中</value>
   </data>
+  <data name="Settings_DiskWritesBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_DiskWritesBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>会話キャッシュの 1 日あたりのディスク書き込み量</value>
+  </data>
+  <data name="Settings_DiskWritesHint.Text" xml:space="preserve">
+    <value>SSD の消耗を抑えるための 1 日の書き込み上限（auto はディスク容量の 2 倍、または 32G のようなサイズ）</value>
+  </data>
+  <data name="Settings_DiskWritesLabel.Text" xml:space="preserve">
+    <value>1 日の書き込み上限</value>
+  </data>
+  <data name="Settings_DiskWritten" xml:space="preserve">
+    <value>今日の書き込み {0}</value>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>変更…</value>
   </data>
@@ -1557,6 +1572,9 @@
   </data>
   <data name="Settings_ErrorDevice" xml:space="preserve">
     <value>デバイス：auto、cpu、gpu、またはアダプター N を指す gpu:N を入力してください。</value>
+  </data>
+  <data name="Settings_ErrorDiskWrites" xml:space="preserve">
+    <value>1 日の書き込み上限: auto、または 32G のようなサイズ。</value>
   </data>
   <data name="Settings_ErrorEndpoint" xml:space="preserve">
     <value>Hugging Face エンドポイント：既定値を使う場合は空欄、または https://huggingface.co のような URL を入力してください。</value>

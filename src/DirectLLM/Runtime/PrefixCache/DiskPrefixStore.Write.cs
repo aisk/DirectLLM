@@ -153,61 +153,71 @@ internal sealed partial class DiskPrefixStore
         {
             return 0;
         }
-        DateOnly today = Today;
-        if (today != _writeDay)
-        {
-            lock (_sync)
-            {
-                (_writeDay, WrittenToday) = (today, 0);
-            }
-        }
-        long cap = Options.MaxWriteBytesPerDay ?? 2 * BudgetBytes;
-        if (WrittenToday + estimate > cap && job.Trigger != DiskTriggers.StableHead)
-        {
-            _log($"prefix-cache: not written to disk ({job.Length} tokens): the day's write cap of {Gib(cap)} is reached");
-            return 0;
-        }
         // Where this chain's whole blocks already on disk end; the tail block is rewritten as part of the new extents.
-        int covered = Covered(job);
+        (int covered, HashSet<DiskNode> extended) = Covered(job);
         int alignedEnd = job.Length / DiskFormat.BlockTokens * DiskFormat.BlockTokens;
         bool tailOnDisk = job.Length == alignedEnd ? covered >= job.Length : Has(DiskNodeKind.Extent, job.EndHash);
         var anchors = job.Anchors.Where(a => a.Position <= job.Length && a.Position > 0 && !Has(DiskNodeKind.Anchor, a.Hash)).ToList();
+        if (tailOnDisk)
+        {
+            lock (_sync)
+            {
+                // The new anchors stand on it.
+                if (_byBlock.TryGetValue(job.EndHash, out DiskNode? tail))
+                {
+                    extended.Add(tail);
+                }
+            }
+        }
         if ((covered >= alignedEnd && tailOnDisk) && anchors.Count == 0)
         {
             return 0;
         }
-        long need = (tailOnDisk ? 0 : (blocks - covered / DiskFormat.BlockTokens) * blockBytes + DiskFormat.Page) +
+        int perExtent = (int)Math.Clamp(DiskFormat.MaxExtentBytes / Math.Max(1, blockBytes), 1, DiskFormat.MaxExtentBlocks);
+        int newBlocks = tailOnDisk ? 0 : blocks - covered / DiskFormat.BlockTokens;
+        long need = newBlocks * blockBytes + (newBlocks + perExtent - 1) / perExtent * (long)DiskFormat.Page +
                     anchors.Sum(a => DiskFormat.Pad(a.States.Sum(s => 4L * (s?.Length ?? 0))) + DiskFormat.Page);
-        if (!MakeRoom(need))
+        DateOnly day = Today;
+        bool exempt = job.Trigger == DiskTriggers.StableHead && !Options.HardWriteCap;
+        if (!Ledger.TryReserve(need, WriteCapBytes, day, exempt, out refusal))
         {
+            _log($"prefix-cache: not written to disk ({job.Length} tokens): {refusal}");
             return 0;
         }
-        long written = 0;
+        long written = 0, spent = 0;
         int files = 0;
-        if (!tailOnDisk)
+        try
         {
-            int perExtent = (int)Math.Clamp(DiskFormat.MaxExtentBytes / Math.Max(1, blockBytes), 1, DiskFormat.MaxExtentBlocks);
-            for (int first = covered; first < job.Length && !_abort; first += perExtent * DiskFormat.BlockTokens)
+            if (!MakeRoom(need, extended, out refusal))
             {
-                int end = Math.Min(job.Length, first + perExtent * DiskFormat.BlockTokens);
-                written += WriteExtent(job, first, end, draftLayouts);
+                _log($"prefix-cache: not written to disk ({job.Length} tokens): {refusal}");
+                return 0;
+            }
+            if (!tailOnDisk)
+            {
+                for (int first = covered; first < job.Length && !_abort; first += perExtent * DiskFormat.BlockTokens)
+                {
+                    int end = Math.Min(job.Length, first + perExtent * DiskFormat.BlockTokens);
+                    written += WriteExtent(job, first, end, draftLayouts, ref spent);
+                    files++;
+                }
+            }
+            int previousPosition = 0;
+            foreach (var a in anchors.OrderBy(a => a.Position))
+            {
+                if (_abort)
+                {
+                    break;
+                }
+                written += WriteAnchor(job, a.Position, a.Hash, a.States,
+                    (a.Position - previousPosition) / Math.Max(1, job.PrefillTokensPerSecond), ref spent);
+                previousPosition = a.Position;
                 files++;
             }
         }
-        int previousPosition = 0;
-        foreach (var a in anchors.OrderBy(a => a.Position))
+        finally
         {
-            if (_abort)
-            {
-                break;
-            }
-            written += WriteAnchor(job, a.Position, a.Hash, a.States, (a.Position - previousPosition) / Math.Max(1, job.PrefillTokensPerSecond));
-            previousPosition = a.Position;
-            files++;
-        }
-        lock (_sync)
-        {
-            WrittenToday += written;
+            Ledger.Settle(spent - need, day);
         }
         if (written > 0)
         {
@@ -226,9 +236,10 @@ internal sealed partial class DiskPrefixStore
         return written;
     }
 
-    /// <summary>How far the job's chain has whole blocks on disk from position 0.</summary>
-    private int Covered(DiskWriteJob job)
+    /// <summary>How far the job's chain has whole blocks on disk from position 0, and the extents that hold them.</summary>
+    private (int End, HashSet<DiskNode> Extents) Covered(DiskWriteJob job)
     {
+        var extents = new HashSet<DiskNode>();
         lock (_sync)
         {
             int pos = 0;
@@ -236,23 +247,28 @@ internal sealed partial class DiskPrefixStore
             while (pos + DiskFormat.BlockTokens <= job.Length && _byParent.TryGetValue(h, out List<DiskNode>? list))
             {
                 int best = 0;
+                DiskNode? extent = null;
                 foreach (DiskNode e in list.Where(e => e.First == pos))
                 {
                     (int full, _) = Match(e, job.HashAt, job.Length);
-                    best = Math.Max(best, full);
+                    if (full > best)
+                    {
+                        (best, extent) = (full, e);
+                    }
                 }
-                if (best == 0)
+                if (extent is null)
                 {
                     break;
                 }
+                extents.Add(extent);
                 pos += best * DiskFormat.BlockTokens;
                 h = job.HashAt(pos);
             }
-            return pos;
+            return (pos, extents);
         }
     }
 
-    private long WriteExtent(DiskWriteJob job, int first, int end, KvRowLayout[]? draftLayouts)
+    private long WriteExtent(DiskWriteJob job, int first, int end, KvRowLayout[]? draftLayouts, ref long spent)
     {
         int count = (end - first + DiskFormat.BlockTokens - 1) / DiskFormat.BlockTokens;
         int lastTokens = end - (first + (count - 1) * DiskFormat.BlockTokens);
@@ -285,7 +301,7 @@ internal sealed partial class DiskPrefixStore
             Span<byte> hb = buffer.Get(encoded.Length);
             encoded.CopyTo(hb);
             RandomAccess.Write(h, hb, 0);
-        });
+        }, ref spent);
         if (fileBytes < 0)
         {
             return 0;
@@ -308,7 +324,8 @@ internal sealed partial class DiskPrefixStore
         return fileBytes;
     }
 
-    private long WriteAnchor(DiskWriteJob job, int position, UInt128 hash, float[]?[] states, double saved)
+    private long WriteAnchor(DiskWriteJob job, int position, UInt128 hash, float[]?[] states, double saved,
+        ref long spent)
     {
         int[] index = Enumerable.Range(0, states.Length).Where(i => states[i] is not null).ToArray();
         long[] floats = index.Select(i => (long)states[i]!.Length).ToArray();
@@ -332,7 +349,7 @@ internal sealed partial class DiskPrefixStore
             Span<byte> hb = buffer.Get(encoded.Length);
             encoded.CopyTo(hb);
             RandomAccess.Write(h, hb, 0);
-        });
+        }, ref spent);
         if (fileBytes < 0)
         {
             return 0;
@@ -353,8 +370,9 @@ internal sealed partial class DiskPrefixStore
     }
 
     /// <summary>Writes a file through <c>name.tmp</c> (unbuffered), flushes it and renames it; returns its length, or -1
-    /// when another process named it first (same name, same content: the temporary file is deleted).</summary>
-    private static long WriteFile(string final, long length, Action<SafeFileHandle, DiskFiles.Buffer> fill)
+    /// when another process named it first (same name, same content: the temporary file is deleted). Adds to
+    /// <paramref name="spent"/> what went to the drive, a file that was given up included.</summary>
+    private long WriteFile(string final, long length, Action<SafeFileHandle, DiskFiles.Buffer> fill, ref long spent)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(final)!);
         if (File.Exists(final))
@@ -367,6 +385,8 @@ internal sealed partial class DiskPrefixStore
             using (var buffer = new DiskFiles.Buffer())
             using (SafeFileHandle h = DiskFiles.CreateWrite(tmp, length))
             {
+                spent += length;
+                Interlocked.Add(ref _bytesWritten, length);
                 fill(h, buffer);
                 DiskFiles.Flush(h);
             }

@@ -817,7 +817,7 @@ From llama.cpp's server (`--cache-ram`, read at 196ccf48f) come saving before lo
 **Why.**
 
 - **Conversations too**: otherwise a restart reads the last conversation again. The alternative, heads only, writes less and exposes less; it is the setting.
-- **Not every turn**: a write is paid before any benefit, and a live conversation's tail changes each turn. The write cap (twice the budget a day, 32 GiB at the default) is under 12 TB a year, against 600 TBW for a 1 TB consumer SSD.
+- **Not every turn**: a write is paid before any benefit, and a live conversation's tail changes each turn. The write cap (twice the budget a day, 32 GiB at the default; configurable and kept across restarts since 2027-01-02) is under 12 TB a year, against 600 TBW for a 1 TB consumer SSD.
 - **No encryption at rest**: a per-user key would cost CPU on every restore and protect only against someone who reads the files without being the user, which the profile's access control and BitLocker cover. Settings says that the files can be turned back into the prompts.
 - **Hard disks**: a sequential read would still beat the prefill (4 to 20 s against 23 to 61 s for 20K tokens, computed), but a spin-up takes 5 to 10 s and fragmentation divides the rate. A chosen folder is a user's decision, and the cost model bounds each request: a restore may cost at most half the prefill it replaces, and the read stops at that deadline.
 - **Separate caches by default**: a packaged app's profile folder is redirected into its own storage, and a shared default would need a place outside it.

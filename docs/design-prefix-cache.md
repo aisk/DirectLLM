@@ -159,7 +159,7 @@ Token ids, M-RoPE positions and media keys are not stored: a restore takes them 
 - **The files are the truth**; the index (`DiskIndex`) caches their headers and holds the use statistics: per file its hashes, positions, size, `saved`, `F`, last use, hits and creation time, plus the sightings of divergence points (at most 4096).
 - Each process appends to its own journal: `add`, `remove`, `use` and `seen` records, each with a length and a checksum. Records hold absolute values, so applying one twice changes nothing; a torn last record ends the journal.
 - **Compaction** (under `gc.lock`, when it is free) writes `index.bin` through a temporary file and a rename, then deletes the journals; a live process holds its journal open without delete sharing, so that one stays. At open it follows the merge of every journal. At close, and when this process's journal passes 1 MiB, it writes this process's own index: files that another process added meanwhile are found again by the next reconciliation, without their statistics.
-- **Reconciliation** at open: a file the index lacks has its header read and is added with one use; a record without a file is dropped; a file with an invalid header is deleted. A missing or corrupt index is rebuilt this way and loses only the statistics.
+- **Reconciliation** at open: a file the index lacks has its header read and is added with one use, dated when the file was written but at most a day ago; a record without a file is dropped; a file with an invalid header is deleted. A missing or corrupt index is rebuilt this way and loses only the statistics.
 - The index loads on a background task after the model. A request that comes earlier sees an empty disk tier and does not wait.
 
 ## Crash safety
@@ -200,7 +200,7 @@ Every write must also pass:
 
 - the prefix has at least `MinDiskTokens` = 2048 tokens;
 - prefilling it takes at least `MinDiskGainSeconds` = 2 longer than reading it back;
-- the day's write cap, twice the budget, counted per process in memory; past it only stable heads are written;
+- the day's write cap ([Daily write cap](#daily-write-cap)); past it only stable heads are written;
 - the budget and the free-space floor, after eviction ([Disk budget](#disk-budget)).
 
 An ordinary turn of the live conversation is never written, nor the state of a request with `cache_prompt: false`.
@@ -215,7 +215,23 @@ What that writes, on the 9B: the first Claude Code session 819 MiB once; a later
 
 - files of the loaded model unused for `MaxAgeDays` = 30 go;
 - then the lowest scores over every model's files go, until the folder fits the budget and the volume keeps max(8 GiB, 5% of its size) free. The parent of an extent or anchor is the extent that holds the block before it;
+- files used in the last hour (`ProtectRecentMinutes` = 60: written, or read by a restore), in any model's folder, the files they extend, and what the write itself extends stay. When the rest cannot free the bytes, nothing is written and nothing is evicted for the write, and the log says why. Two conversations that do not both fit and alternate within the hour so write the first one once and the second never, instead of each other's files at every turn;
 - when the lock is held elsewhere and there is no room, nothing is written.
+
+## Daily write cap
+
+The cap spares the SSD. `--prefix-cache-disk-writes SIZE` sets it, in bytes a UTC day; `auto` is twice the budget. Stable heads pass it: they are small beside conversations and written once per prompt. The debug key `prefix-disk-cap=SIZE`, for tests and development, wins over the option and holds for stable heads too.
+
+The count is a 32-byte record (version, day, bytes, checksum) in `writes.bin` in the cache folder (`DiskWriteLedger`), so it survives a restart, and every process on the folder adds to the one count. Each compares it with its own cap. A write reserves the bytes of its new blocks before the first one and corrects the count afterwards to what went to the drive, files given up half-way included; the record is updated under an exclusive open and flushed. A process that dies in between leaves the count too high. Clearing the cache does not reset it. The scratch file of a read-speed measurement (256 MiB) counts as well, and the automatic measurement is left out when the cap has no room for it. Indexes, journals and the record itself (a few KiB a write) and the 64 MiB probe of a drive that does not say whether it is a hard disk are not counted.
+
+A count that is not known never lifts the cap, and never fails a request; the write is left out at worst:
+
+| `writes.bin` | Effect |
+|---|---|
+| Missing | Counted again from the files the folder holds that were created that day, with a warning when there are any. Files evicted since are not seen |
+| Damaged, or of another version | The day counts as full for every process until the next UTC day, with a warning |
+| Held by another program, or not writable | After 250 ms the capped write is refused, with one warning. Stable heads are written, and their bytes are added once the file can be updated (at the latest tried at close) |
+| Dated after today (the clock was set back) | The count stays and becomes today's |
 
 ## Restore from disk
 
@@ -286,11 +302,11 @@ The app and `dllm`, or two servers, may share a folder:
 
 - `GenerationStats.PrefixSource` is `None`, `Live`, `Restored` (from RAM) or `Disk`. `ReusedTokens` counts the tokens not evaluated, whatever the source, and is what the APIs report as cached. `SwapSeconds` (with the disk read) is not part of `PrefillSeconds`, so the prefill rate stays a rate.
 - The engine log has a `prefix-cache:` line per event, the request log says where cached tokens came from, and `/health` has `prefix_cache` with the RAM and disk figures ([reference.md](reference.md)). `dllm plan` prints both budgets and the folder; `dllm cache stat|clear|bench` work on the folder.
-- Debug keys: `prefix-cache`, `prefix-anchors`, `prefix-hold`, `prefix-disk`, `prefix-disk-write`.
+- Debug keys: `prefix-cache`, `prefix-anchors`, `prefix-hold`, `prefix-disk`, `prefix-disk-write`, `prefix-disk-cap`.
 
 ## Tests
 
-The tests assert token counts, sources, files and bits, never times; clocks and rates are injected. The policy, store, chain, score, file formats, index, eviction, cost model and fault cases (truncated files, flipped bytes, a missing middle extent, torn journals, corrupt indexes, foreign identities, a passed deadline, two store instances on one folder) run without a model. On real models, a conversation parked and restored, resumed at an anchor or restored from disk by a new engine gives the logits and tokens of an uninterrupted one bit for bit on the same placement. `PrefixCacheAgentTests` replays recorded agent requests through the server.
+The tests assert token counts, sources, files and bits, never times; clocks and rates are injected. The policy, store, chain, score, file formats, index, eviction, cost model and fault cases (truncated files, flipped bytes, a missing middle extent, torn journals, corrupt indexes, a missing, damaged or held write count, foreign identities, a passed deadline, two store instances on one folder) run without a model. On real models, a conversation parked and restored, resumed at an anchor or restored from disk by a new engine gives the logits and tokens of an uninterrupted one bit for bit on the same placement. `PrefixCacheAgentTests` replays recorded agent requests through the server.
 
 ## Measured swaps
 

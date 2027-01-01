@@ -8,10 +8,13 @@ internal sealed partial class DiskPrefixStore
 {
     /// <summary>Makes room for <paramref name="bytes"/> more (docs/design-prefix-cache.md, "Disk budget"): under
     /// <c>gc.lock</c>, files unused for <see cref="DiskTierOptions.MaxAgeDays"/> go, then by the score over every model's
-    /// files until the folder fits its budget and the volume keeps its free-space floor. False when it cannot (the
-    /// lock is held elsewhere and there is no room, or nothing is left to evict).</summary>
-    public bool MakeRoom(long bytes)
+    /// files until the folder fits its budget and the volume keeps its free-space floor. Files used within
+    /// <see cref="DiskTierOptions.ProtectRecentMinutes"/>, those of <paramref name="extending"/> (what the write
+    /// continues) and the files either extends stay. False with the reason when that leaves too little room (then only
+    /// what the folder is already over its limits goes) or the lock is held elsewhere and there is no room.</summary>
+    public bool MakeRoom(long bytes, IReadOnlySet<DiskNode> extending, out string? refusal)
     {
+        refusal = null;
         using GcLock? gc = GcLock.TryTake(Root);
         long total = FolderBytes(Root);
         (long free, long size) = VolumeProbe.Space(Root);
@@ -20,12 +23,14 @@ internal sealed partial class DiskPrefixStore
         DateTimeOffset now = Time.GetUtcNow();
         if (gc is null)
         {
+            refusal = need > 0 ? "no room, and another process is evicting" : null;
             return need <= 0;
         }
         var evicted = new List<(DiskNode Node, string Folder, bool Own)>();
         lock (_sync)
         {
-            foreach (DiskNode n in _index.Nodes.Values.Where(n => now - n.Uses.Last > TimeSpan.FromDays(Options.MaxAgeDays)).ToList())
+            foreach (DiskNode n in _index.Nodes.Values.Where(n => now - n.Uses.Last > TimeSpan.FromDays(Options.MaxAgeDays) &&
+                                                                !extending.Contains(n)).ToList())
             {
                 evicted.Add((n, Folder, true));
                 RemoveNode(n);
@@ -62,14 +67,27 @@ internal sealed partial class DiskPrefixStore
                 byBlock.TryAdd((all[i].Folder, b), i);
             }
         }
+        var protect = TimeSpan.FromMinutes(Options.ProtectRecentMinutes);
         for (int i = 0; i < all.Count; i++)
         {
             DiskNode n = all[i].Node;
             UInt128 parentHash = n.Kind == DiskNodeKind.Extent ? n.Parent : n.Name;
             int parent = byBlock.TryGetValue((all[i].Folder, parentHash), out int p) && p != i ? p : -1;
-            views[i] = new ScoreView(n.Uses, n.Saved, n.Bytes, parent);
+            // Either way from now: a use dated ahead (the clock was set back) does not protect a file for long.
+            bool recent = (now - n.Uses.Last).Duration() < protect;
+            views[i] = new ScoreView(n.Uses, n.Saved, n.Bytes, parent, Pinned: recent || extending.Contains(n));
         }
         List<int> order = PrefixScore.EvictionOrder(views, now, PrefixScore.DiskHalfLife, need);
+        bool enough = order.Sum(i => views[i].Bytes) >= need;
+        if (!enough)
+        {
+            // Nothing will be written: evict only what the folder holds beyond its limits without the write.
+            long over = need - bytes, freed = 0;
+            order = order.TakeWhile(i => freed < over && (freed += views[i].Bytes) > 0).ToList();
+            refusal = views.Sum(v => v.Bytes) >= need
+                ? $"it would evict files used in the last {Options.ProtectRecentMinutes.ToString(CultureInfo.InvariantCulture)} minutes"
+                : "there is no room for it";
+        }
         var gone = order.Select(i => all[i]).ToList();
         lock (_sync)
         {
@@ -81,9 +99,9 @@ internal sealed partial class DiskPrefixStore
                 }
             }
         }
-        string reason = total + bytes > BudgetBytes ? "over budget" : "low disk space";
+        string reason = total + (enough ? bytes : 0) > BudgetBytes ? "over budget" : "low disk space";
         Delete(gone, reason);
-        return gone.Sum(g => g.Node.Bytes) >= need;
+        return enough;
     }
 
     private void Delete(List<(DiskNode Node, string Folder, bool Own)> nodes, string reason)
@@ -151,7 +169,7 @@ internal sealed partial class DiskPrefixStore
         {
             try
             {
-                double rate = Measure(Root, calibrationDirectory: Options.CalibrationDirectory);
+                double rate = Measure(Root, calibrationDirectory: Options.CalibrationDirectory, mayWrite: ReserveScratch);
                 if (rate > 0)
                 {
                     // Only while it is unknown: a restore may have timed a read meanwhile.
@@ -164,10 +182,27 @@ internal sealed partial class DiskPrefixStore
         });
     }
 
+    /// <summary>Counts a measurement's scratch file in the day's writes; false when the cap has no room for it: the rate
+    /// then stays unknown until a restore times a read.</summary>
+    private bool ReserveScratch(long bytes)
+    {
+        if (!Ledger.TryReserve(bytes, WriteCapBytes, Today, exempt: false, out string? refusal))
+        {
+            _log($"prefix-cache: the drive's read speed is not measured: {refusal}");
+            return false;
+        }
+        Interlocked.Add(ref _bytesWritten, bytes);
+        return true;
+    }
+
+    private const long ScratchBytes = 256L << 20;
+
     /// <summary>The sequential read rate of the volume holding <paramref name="root"/>: the per-volume calibration when
     /// cached, else <see cref="CostCalibration.MeasureSsd"/> on the largest data file of 64 MiB or more, else on a 256 MiB
-    /// scratch file written there and deleted. Cached per volume.</summary>
-    public static double Measure(string root, bool useCache = true, string? calibrationDirectory = null)
+    /// scratch file written there and deleted. Cached per volume. <paramref name="mayWrite"/> is asked before the scratch
+    /// file is written; NaN when it refuses.</summary>
+    public static double Measure(string root, bool useCache = true, string? calibrationDirectory = null,
+        Func<long, bool>? mayWrite = null)
     {
         string volume = CostModel.VolumeOf(root);
         if (useCache && CostCalibration.TryLoadSsd(volume, calibrationDirectory) is { } cached)
@@ -182,8 +217,12 @@ internal sealed partial class DiskPrefixStore
         {
             if (largest is null)
             {
+                if (mayWrite?.Invoke(ScratchBytes) == false)
+                {
+                    return double.NaN;
+                }
                 scratch = Path.Combine(root, $"measure-{Environment.ProcessId}.tmp");
-                WriteScratch(scratch, 256L << 20);
+                WriteScratch(scratch, ScratchBytes);
             }
             (double seq, double rnd, bool unbuffered) = CostCalibration.MeasureSsd(largest ?? scratch!);
             if (double.IsFinite(seq) && seq > 1e6 && unbuffered)

@@ -114,6 +114,23 @@ public class LoadSettingsTests
     }
 
     [Fact]
+    public void TheDailyDiskWriteCapMapsFromTheFlagAndTheSettings()
+    {
+        EngineOptions cli = CliOptions.ToEngineOptions(Program.BuildRoot().Parse("serve -m model.gguf --prefix-cache-disk-writes 32G"));
+        Assert.Equal(32L << 30, cli.PrefixCacheDiskWriteBytes);
+        Assert.Null(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("serve -m model.gguf --prefix-cache-disk-writes auto")).PrefixCacheDiskWriteBytes);
+        Assert.Null(LoadSettings.Default.ToEngineOptions().PrefixCacheDiskWriteBytes);
+        foreach (string bad in new[] { "off", "0", "lots" })
+        {
+            Assert.NotEmpty(Program.BuildRoot().Parse($"serve -m model.gguf --prefix-cache-disk-writes {bad}").Errors);
+        }
+        var app = JsonSerializer.Deserialize<LoadSettings>("""{ "prefixCacheDiskWrites": "64m" }""")!;
+        Assert.Equal(64L << 20, app.ToEngineOptions().PrefixCacheDiskWriteBytes);
+        Assert.Equal(256L << 20, LoadSettings.ParseDebugOptions(["prefix-disk-cap=256M"]).PrefixDiskCap);
+        Assert.Equal(0, LoadSettings.ParseDebugOptions(["prefix-disk-cap=0"]).PrefixDiskCap);
+    }
+
+    [Fact]
     public void ValidateNamesEveryBadField()
     {
         var bad = new LoadSettings

@@ -68,6 +68,12 @@
                         <TextBox x:Uid="Settings_DiskSizeBox" Text="{x:Bind Settings.PrefixCacheDisk, Mode=TwoWay}" IsEnabled="{x:Bind Settings.IsDiskOn, Mode=OneWay}" Width="160" />
                         <TextBlock Text="{x:Bind Settings.DiskUseText, Mode=OneWay}" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                        <TextBlock x:Uid="Settings_DiskWritesLabel" Style="{StaticResource Label}" />
+                        <TextBox x:Uid="Settings_DiskWritesBox" Text="{x:Bind Settings.PrefixCacheDiskWrites, Mode=TwoWay}" IsEnabled="{x:Bind Settings.IsDiskOn, Mode=OneWay}" Width="160" />
+                        <TextBlock Text="{x:Bind Settings.DiskWritesText, Mode=OneWay}" Style="{StaticResource Hint}" />
+                        <TextBlock x:Uid="Settings_DiskWritesHint" Style="{StaticResource Hint}" />
+                    </controls:WrapPanel>
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="170" />

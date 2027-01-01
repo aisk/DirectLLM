@@ -1658,6 +1658,22 @@ Result:
     <value>{0} of {1} in use</value>
     <comment>{0}: the size of the cache folder, {1}: its budget (sizes such as 1.2 GiB).</comment>
   </data>
+  <data name="Settings_DiskWritesBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_DiskWritesBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Disk writes per day of the conversation cache</value>
+  </data>
+  <data name="Settings_DiskWritesHint.Text" xml:space="preserve">
+    <value>the most it writes in a day, to spare the SSD (auto: twice the disk size; or a size such as 32G)</value>
+  </data>
+  <data name="Settings_DiskWritesLabel.Text" xml:space="preserve">
+    <value>Disk writes per day</value>
+  </data>
+  <data name="Settings_DiskWritten" xml:space="preserve">
+    <value>{0} written today</value>
+    <comment>{0}: bytes the cache wrote since midnight UTC (such as 1.2 GiB).</comment>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>Change…</value>
   </data>
@@ -1685,6 +1701,9 @@ Result:
   </data>
   <data name="Settings_ErrorDevice" xml:space="preserve">
     <value>Device: auto, cpu, gpu, or gpu:N for adapter N.</value>
+  </data>
+  <data name="Settings_ErrorDiskWrites" xml:space="preserve">
+    <value>Disk writes per day: auto, or a size such as 32G.</value>
   </data>
   <data name="Settings_ErrorEndpoint" xml:space="preserve">
     <value>Hugging Face endpoint: empty for the default, or a URL such as https://huggingface.co.</value>

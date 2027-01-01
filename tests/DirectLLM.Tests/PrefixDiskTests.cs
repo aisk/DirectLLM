@@ -8,19 +8,11 @@ namespace DirectLLM.Tests;
 /// and their failures, the index and journals, eviction and the cost model, on synthetic states in a temporary folder.</summary>
 public sealed class PrefixDiskTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "dllm-tests", "prefix-disk-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskTests), allowance: 2L << 20);
+    private string _root => _dir.Path;
     private readonly List<string> _log = new();
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(_root, recursive: true);
-        }
-        catch (DirectoryNotFoundException)
-        {
-        }
-    }
+    public void Dispose() => _dir.Dispose();
 
     private static readonly SnapshotIdentity Id = new("model", "content", "", "", "Q8_0", "rope", SnapshotIdentity.CurrentLayout,
         SnapshotIdentity.CurrentNumerics);
@@ -39,7 +31,7 @@ public sealed class PrefixDiskTests : IDisposable
     {
         DiskPrefixStore s = DiskPrefixStore.Open(_root, budget, id ?? Id, Options, _log.Add, _log.Add, background: false)!;
         s.ReadBytesPerSecond = 2e9;
-        return s;
+        return _dir.Watch(s);
     }
 
     private static readonly DiskTierOptions Options = new()
@@ -49,6 +41,8 @@ public sealed class PrefixDiskTests : IDisposable
         MinDiskRestoreSeconds = 0,
         FreeSpaceFloor = 0,
         FreeSpaceShare = 0,
+        MaxWriteBytesPerDay = 16L << 20,
+        HardWriteCap = true,
     };
 
     private static readonly PrefixChain Chain0 = new(new byte[16]);
@@ -87,7 +81,11 @@ public sealed class PrefixDiskTests : IDisposable
     private static float[]?[] States(int position, KvRowLayout[] layouts) =>
         layouts.Select(l => l.Kind == KvLayerKind.Recurrent ? Enumerable.Range(0, (int)l.StateFloats).Select(i => position + i * 0.5f).ToArray() : null).ToArray();
 
-    private static DiskWriteJob Job(DiskPrefixStore s, int[] tokens, int length, KvRowLayout[] layouts, params int[] anchors)
+    private static DiskWriteJob Job(DiskPrefixStore s, int[] tokens, int length, KvRowLayout[] layouts, params int[] anchors) =>
+        Job(s, tokens, length, layouts, DiskTriggers.StableHead, anchors);
+
+    private static DiskWriteJob Job(DiskPrefixStore s, int[] tokens, int length, KvRowLayout[] layouts, DiskTriggers trigger,
+        params int[] anchors)
     {
         UInt128[] b = s.Chain.Boundaries(tokens, null);
         return new DiskWriteJob
@@ -99,7 +97,7 @@ public sealed class PrefixDiskTests : IDisposable
             Boundaries = b,
             EndHash = s.Chain.At(b, tokens, null, length),
             Anchors = anchors.Select(p => (p, s.Chain.At(b, tokens, null, p), States(p, layouts))).ToList(),
-            Trigger = DiskTriggers.StableHead,
+            Trigger = trigger,
             PrefillTokensPerSecond = 100,
         };
     }
@@ -405,12 +403,114 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Contains(_log, l => l.Contains("unused for 30 days", StringComparison.Ordinal));
     }
 
+    /// <summary>A write that only fits by evicting a file used in the last hour is not made, and evicts nothing; once the
+    /// hour is over it goes through. A read counts as a use.</summary>
+    [Fact]
+    public void AWriteDoesNotEvictWhatWasUsedInTheLastHour()
+    {
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+        using DiskPrefixStore s = Open(budget: 150_000); // two prefixes of 68 KiB
+        s.Time = clock;
+        int[] a = Tokens(70, 2048), b = Tokens(71, 2048), c = Tokens(72, 2048);
+        Assert.True(s.Write(Job(s, a, 2048, KvOnly)) > 0);
+        clock.Advance(TimeSpan.FromMinutes(50));
+        Assert.True(s.Write(Job(s, b, 2048, KvOnly)) > 0);
+        long counted = s.Status.WrittenToday;
+        ReadBest(s, [.. a, 1], KvOnly);
+        clock.Advance(TimeSpan.FromMinutes(50)); // a: written 100 minutes ago, read 50 minutes ago
+        Assert.Equal(0, s.Write(Job(s, c, 2048, KvOnly)));
+        Assert.Equal(2, s.Nodes.Count);
+        Assert.Equal(counted, s.Status.WrittenToday); // the reservation was given back
+        Assert.Contains(_log, l => l.Contains("used in the last 60 minutes", StringComparison.Ordinal));
+        clock.Advance(TimeSpan.FromMinutes(11));
+        Assert.True(s.Write(Job(s, c, 2048, KvOnly)) > 0);
+        Assert.Equal(2, s.Nodes.Count);
+    }
+
+    /// <summary>What a recently used file extends stays with it, and so does what the write itself extends, however long
+    /// ago it was used; an unrelated old file goes instead.</summary>
+    [Fact]
+    public void TheHeadOfARecentFileAndOfTheWriteStay()
+    {
+        var clock = new ManualClock(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero));
+        using DiskPrefixStore s = Open(budget: 170_000);
+        s.Time = clock;
+        int[] a = Tokens(73, 4096), other = Tokens(74, 2048);
+        s.Write(Job(s, a, 2048, KvOnly)); // 68 KiB
+        s.Write(Job(s, other, 2048, KvOnly)); // 68 KiB
+        DiskNode head = s.Nodes.Single(n => n.Name == s.Chain.At(a, null, [2048])[0]);
+        head.Saved = 1e-6; // the lowest score, so only the rule keeps it
+        clock.Advance(TimeSpan.FromHours(3));
+        Assert.True(s.Write(Job(s, a, 3072, KvOnly)) > 0); // 36 KiB more: over the budget with other
+        Assert.Equal([0, 2048], s.Nodes.Select(n => n.First).Order());
+        Assert.Contains(head, s.Nodes);
+        clock.Advance(TimeSpan.FromMinutes(10));
+        // The head was last used hours ago, but the part written just now needs it: another conversation does not fit.
+        Assert.Equal(0, s.Write(Job(s, Tokens(75, 3072), 3072, KvOnly)));
+        Assert.Equal([0, 2048], s.Nodes.Select(n => n.First).Order());
+    }
+
+    // ------------------------------------------------------------------ the day's write cap
+
+    /// <summary>Past the day's cap nothing is written but stable heads; a hard cap (the debug key) stops those too, and
+    /// only the new blocks of a grown conversation count.</summary>
+    [Fact]
+    public void PastTheDaysCapOnlyStableHeadsAreWritten()
+    {
+        using DiskPrefixStore s = Open();
+        s.Options = Options with { MaxWriteBytesPerDay = 120_000, HardWriteCap = false };
+        int[] a = Tokens(80, 3072), b = Tokens(81, 2048);
+        Assert.True(s.Write(Job(s, a, 2048, KvOnly, DiskTriggers.Evicted)) > 0); // 68 KiB
+        Assert.True(s.Write(Job(s, a, 3072, KvOnly, DiskTriggers.Evicted)) > 0); // 36 KiB more
+        Assert.Equal(0, s.Write(Job(s, b, 2048, KvOnly, DiskTriggers.Evicted)));
+        Assert.Contains(_log, l => l.Contains("write cap", StringComparison.Ordinal));
+        s.Options = s.Options with { HardWriteCap = true };
+        Assert.Equal(0, s.Write(Job(s, b, 2048, KvOnly)));
+        s.Options = s.Options with { HardWriteCap = false };
+        Assert.True(s.Write(Job(s, b, 2048, KvOnly)) > 0);
+        Assert.Equal(s.BytesWritten, s.Status.WrittenToday);
+    }
+
+    /// <summary>A restart does not give the day a new allowance, and two stores on one folder share it.</summary>
+    [Fact]
+    public void TheDaysCountSurvivesARestartAndIsShared()
+    {
+        long first;
+        using (DiskPrefixStore s = Open())
+        {
+            first = s.Write(Job(s, Tokens(82, 2048), 2048, KvOnly));
+        }
+        using DiskPrefixStore a = Open(), b = Open();
+        a.Options = b.Options = Options with { MaxWriteBytesPerDay = 2 * first };
+        Assert.Equal(first, a.Status.WrittenToday);
+        Assert.True(a.Write(Job(a, Tokens(83, 2048), 2048, KvOnly)) > 0);
+        Assert.Equal(0, b.Write(Job(b, Tokens(84, 2048), 2048, KvOnly)));
+        Assert.Equal(2 * first, b.Status.WrittenToday);
+        a.Clear(); // emptying the cache gives nothing back either
+        Assert.Equal(0, b.Write(Job(b, Tokens(84, 2048), 2048, KvOnly)));
+    }
+
+    /// <summary>A measurement's 256 MiB scratch file is not written past the cap; the rate stays unknown.</summary>
+    [Fact]
+    public void TheReadSpeedIsNotMeasuredPastTheCap()
+    {
+        using var calibration = new TempDir();
+        using DiskPrefixStore s = Open();
+        s.Options = Options with { CalibrationDirectory = calibration.Path };
+        s.ReadBytesPerSecond = null;
+        s.MeasureIfUnknown();
+        Assert.True(SpinWait.SpinUntil(() => _log.ToArray().Any(l => l.Contains("not measured", StringComparison.Ordinal)),
+            TimeSpan.FromSeconds(60)));
+        Assert.Null(s.ReadBytesPerSecond);
+        Assert.Equal(0, s.BytesWritten);
+    }
+
     [Fact]
     public async Task TwoWritersOnOneFolderNeitherCorruptNorLoseEachOthersFiles()
     {
         // Two stores on one folder stand for two processes (each with its own journal and handles; sharing modes act
         // per handle): the same prefix and different ones, written at once.
-        using DiskPrefixStore a = Open(budget: 256L << 20), b = Open(budget: 256L << 20);
+        using DiskPrefixStore a = Open(), b = Open();
         int[] shared = Tokens(40, 3000);
         var tasks = new List<Task>();
         for (int i = 0; i < 4; i++)
@@ -423,7 +523,7 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp", SearchOption.AllDirectories));
         a.Dispose();
         b.Dispose();
-        using DiskPrefixStore c = Open(budget: 256L << 20);
+        using DiskPrefixStore c = Open();
         foreach (int[] t in new[] { shared, Tokens(42, 3000), Tokens(52, 3000) })
         {
             DiskReadResult r = ReadBest(c, [.. t, 1], KvOnly);

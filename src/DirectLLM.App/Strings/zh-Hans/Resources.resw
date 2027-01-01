@@ -1531,6 +1531,21 @@
   <data name="Settings_DiskUseOf" xml:space="preserve">
     <value>已用 {0}，共 {1}</value>
   </data>
+  <data name="Settings_DiskWritesBox.PlaceholderText" xml:space="preserve">
+    <value>auto</value>
+  </data>
+  <data name="Settings_DiskWritesBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>会话缓存每日磁盘写入量</value>
+  </data>
+  <data name="Settings_DiskWritesHint.Text" xml:space="preserve">
+    <value>每天最多写入的数据量，以减少 SSD 磨损（auto 为磁盘大小的两倍，或 32G 这样的大小）</value>
+  </data>
+  <data name="Settings_DiskWritesLabel.Text" xml:space="preserve">
+    <value>每日写入上限</value>
+  </data>
+  <data name="Settings_DiskWritten" xml:space="preserve">
+    <value>今日已写入 {0}</value>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>更改…</value>
   </data>
@@ -1557,6 +1572,9 @@
   </data>
   <data name="Settings_ErrorDevice" xml:space="preserve">
     <value>设备：auto、cpu、gpu，或用 gpu:N 指定第 N 个适配器。</value>
+  </data>
+  <data name="Settings_ErrorDiskWrites" xml:space="preserve">
+    <value>每日写入上限：auto，或 32G 这样的大小。</value>
   </data>
   <data name="Settings_ErrorEndpoint" xml:space="preserve">
     <value>Hugging Face 端点：留空使用默认值，或输入 URL，例如 https://huggingface.co。</value>

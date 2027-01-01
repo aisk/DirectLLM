@@ -78,6 +78,11 @@ public sealed record EngineOptions
     /// (<see cref="PrefixCacheBytes"/> not 0) and <see cref="PrefixCacheDirectory"/>.</summary>
     public long? PrefixCacheDiskBytes { get; init; }
 
+    /// <summary>The most the disk tier writes in a day (UTC), to spare the SSD. Null = auto (twice
+    /// <see cref="PrefixCacheDiskBytes"/>). The count is kept in <see cref="PrefixCacheDirectory"/>, so it survives a
+    /// restart and covers every process on the folder. Past it only system prompts and tools are written.</summary>
+    public long? PrefixCacheDiskWriteBytes { get; init; }
+
     /// <summary>The disk tier's folder, on any drive (the cost model guards each restore); null leaves the disk tier
     /// off. Several engines and processes may share one folder.</summary>
     public string? PrefixCacheDirectory { get; init; }
@@ -507,14 +512,20 @@ public sealed partial class Engine : IDisposable
             return;
         }
         DiskStore = DiskPrefixStore.Open(dir, options.PrefixCacheDiskBytes, identity,
-            new DiskTierOptions { CalibrationDirectory = options.CalibrationDirectory }, Log, LogWarning,
+            new DiskTierOptions
+            {
+                CalibrationDirectory = options.CalibrationDirectory,
+                MaxWriteBytesPerDay = options.Debug.PrefixDiskCap ?? options.PrefixCacheDiskWriteBytes,
+                HardWriteCap = options.Debug.PrefixDiskCap is not null,
+            }, Log, LogWarning,
             modelFile: System.IO.Path.GetFileName(File.Path), defaultFolder: options.PrefixCacheDefaultFolder);
         if (DiskStore is not { } disk)
         {
             return;
         }
         store.Chain = disk.Chain;
-        Log($"prefix-cache: disk cache in {disk.Root} ({DiskPrefixStore.Gib(disk.BudgetBytes)} for every model" +
+        Log($"prefix-cache: disk cache in {disk.Root} ({DiskPrefixStore.Gib(disk.BudgetBytes)} for every model, " +
+            $"at most {DiskPrefixStore.MiB(disk.WriteCapBytes)} written a day" +
             (disk.ReadBytesPerSecond is { } r ? $", read {r / 1e9:F1} GB/s" : "") + ")");
         store.OnBudgetEviction = e =>
         {

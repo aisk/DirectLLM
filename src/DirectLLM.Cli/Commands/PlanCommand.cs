@@ -75,8 +75,10 @@ internal static class PlanCommand
             return $"Prefix cache on disk: off, {where} is the default folder on a hard disk (--prefix-cache-dir chooses another)";
         }
         long budget = options.PrefixCacheDiskBytes ?? Runtime.PrefixCache.PrefixDiskCache.AutoBudget(folder);
+        long writes = options.Debug.PrefixDiskCap ?? options.PrefixCacheDiskWriteBytes ?? 2 * budget;
         return budget == 0
             ? $"Prefix cache on disk: off, under 2 GiB free for it in {where}"
-            : $"Prefix cache on disk: up to {budget / (double)(1L << 30):F1} GiB for every model in {where}";
+            : $"Prefix cache on disk: up to {budget / (double)(1L << 30):F1} GiB for every model in {where}, " +
+              $"at most {Runtime.PrefixCache.DiskPrefixStore.MiB(writes)} written a day";
     }
 }

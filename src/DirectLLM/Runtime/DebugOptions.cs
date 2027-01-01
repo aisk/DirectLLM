@@ -213,6 +213,10 @@ internal sealed record DebugOptions
     /// says.</summary>
     public PrefixCache.DiskTriggers? PrefixDiskWrite { get; init; }
 
+    /// <summary>The disk tier's write cap for a UTC day, over <see cref="EngineOptions.PrefixCacheDiskWriteBytes"/> and
+    /// without its exception for stable heads; null: as the option says.</summary>
+    public long? PrefixDiskCap { get; init; }
+
     /// <summary>RAM the memory governor leaves to other programs: the RAM expert arena shrinks while less is
     /// available (<see cref="Memory.MemoryPolicy.RamReserve"/>).</summary>
     public long RamReserve { get; init; } = 2L << 30;

@@ -90,6 +90,35 @@ public class PrefixDiskSettingsTests
         Assert.Equal((null, null, null), (load.PrefixCacheDisk, load.PrefixCacheDir, load.PrefixCacheDiskScope));
     }
 
+    /// <summary>The daily write cap: auto is stored as no value, a size is given to the engine, anything else is an
+    /// error; what was written today shows beside it.</summary>
+    [Fact]
+    public async Task TheDailyWriteCapIsSavedAndReadBack()
+    {
+        using var dir = new TempDir();
+        var (settings, disk, _, store) = await MakeAsync(dir);
+        Assert.Equal("auto", settings.PrefixCacheDiskWrites);
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Null(store.Load().Load.PrefixCacheDiskWrites);
+
+        settings.PrefixCacheDiskWrites = " 8g ";
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Null(settings.Error);
+        Assert.Equal("8G", store.Load().Load.PrefixCacheDiskWrites);
+        Assert.Equal(8L << 30, store.Load().EngineOptionsFor("m.gguf").PrefixCacheDiskWriteBytes);
+        var (again, _, _, _) = await MakeAsync(dir);
+        Assert.Equal("8G", again.PrefixCacheDiskWrites);
+
+        settings.PrefixCacheDiskWrites = "off";
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Equal("Disk writes per day: auto, or a size such as 32G.", settings.Error);
+        Assert.Equal("8G", store.Load().Load.PrefixCacheDiskWrites);
+
+        disk.WrittenToday = 3L << 29;
+        await settings.RefreshDiskAsync();
+        Assert.Equal("1.5 GiB written today", settings.DiskWritesText);
+    }
+
     /// <summary>The hot-expert preload's switch sits beside the cache settings: on by default (stored as no value),
     /// off stored as false and given to the engine.</summary>
     [Fact]
@@ -284,6 +313,7 @@ internal sealed class FakePrefixDiskFolders : IPrefixDiskFolders
     public double Speed { get; set; } = 3.1e9;
     public long Auto { get; set; } = 16L << 30;
     public long? Restore { get; set; }
+    public long WrittenToday { get; set; }
     public bool ClearFails { get; set; }
     public PrefixDiskStatus? EngineStatus { get; set; }
     public List<(string? Dir, bool UseCache)> Measures { get; } = [];
@@ -295,7 +325,7 @@ internal sealed class FakePrefixDiskFolders : IPrefixDiskFolders
     {
         string path = Resolve(directory);
         long bytes = Bytes.GetValueOrDefault(path);
-        return new PrefixDiskFolder(path, bytes > 0, bytes, 100L << 30, HardDisk, []);
+        return new PrefixDiskFolder(path, bytes > 0, bytes, 100L << 30, HardDisk, []) { WrittenToday = WrittenToday };
     }
 
     public long AutoBudget(string? directory) => Auto;

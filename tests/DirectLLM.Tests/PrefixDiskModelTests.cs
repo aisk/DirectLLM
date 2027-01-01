@@ -12,18 +12,9 @@ namespace DirectLLM.Tests;
 [Trait("Category", "Model")]
 public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "dllm-tests", "prefix-disk-model-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskModelTests), allowance: 96L << 20);
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(_dir, recursive: true);
-        }
-        catch (DirectoryNotFoundException)
-        {
-        }
-    }
+    public void Dispose() => _dir.Dispose();
 
     /// <summary>The CPU rows; the GPU ones are in <see cref="PrefixDiskModelGpuTests"/>.</summary>
     public static TheoryData<string> Models =>
@@ -42,19 +33,26 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         MinDiskRestoreSeconds = 0,
         FreeSpaceFloor = 0,
         FreeSpaceShare = 0,
+        MaxWriteBytesPerDay = WriteCap,
+        HardWriteCap = true,
     };
+
+    /// <summary>512 tokens of Qwen3-0.6B's KV are 56 MiB, the most any of these tests writes.</summary>
+    private const long WriteCap = 96L << 20;
 
     private Engine Load(string model, ComputeDevice device, DiskTriggers triggers = DiskTriggers.StableHead) =>
         Load(_dir, model, device, triggers);
 
-    private static Engine Load(string dir, string model, ComputeDevice device,
+    private static Engine Load(PrefixDiskDir dir, string model, ComputeDevice device,
         DiskTriggers triggers = DiskTriggers.StableHead) =>
-        PrefixAnchorTests.Load(model, device, diskDir: dir, diskBytes: 1L << 30,
-            debug: new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), PrefixDiskWrite = triggers });
+        PrefixAnchorTests.Load(model, device, diskDir: dir.Path, diskBytes: 128L << 20,
+            debug: new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), PrefixDiskWrite = triggers, PrefixDiskCap = WriteCap });
 
-    private static DiskPrefixStore Disk(Engine engine)
+    private DiskPrefixStore Disk(Engine engine) => Disk(_dir, engine);
+
+    private static DiskPrefixStore Disk(PrefixDiskDir dir, Engine engine)
     {
-        DiskPrefixStore disk = engine.DiskStore!;
+        DiskPrefixStore disk = dir.Watch(engine.DiskStore!);
         Assert.True(disk.WaitReady(TimeSpan.FromSeconds(120))); // the index loads on the thread pool, which a full test run keeps busy
         disk.Options = Lowered;
         disk.ReadBytesPerSecond = 2e9;
@@ -66,36 +64,39 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     public void AStableHeadRestoresFromDiskBitForBit(string model) =>
         StableHeadRestoresFromDiskBitForBit(output, _dir, model, ComputeDevice.Cpu);
 
-    internal static void StableHeadRestoresFromDiskBitForBit(ITestOutputHelper output, string dir, string model,
+    internal static void StableHeadRestoresFromDiskBitForBit(ITestOutputHelper output, PrefixDiskDir dir, string model,
         ComputeDevice device)
     {
         float[] expected;
         int[] second;
+        int head;
         using (Engine first = Load(dir, model, device))
         {
             PrefixAnchorTests.SmallThresholds(first);
             first.PrefixStore!.Chain = first.DiskStore!.Chain;
-            DiskPrefixStore disk = Disk(first);
-            int[] sys = LongPrompts.SystemBlock(first, 1, 1500);
-            int[] prompt = [.. sys, .. LongPrompts.Random(first, 2, 600)];
-            second = [.. prompt[..1280], .. LongPrompts.Random(first, 3, 500)];
+            DiskPrefixStore disk = Disk(dir, first);
             using Session s = first.CreateSession();
+            // Short, to spare the SSD; a hybrid model takes no anchor below PrefixAnchor.MinPosition.
+            head = s.Kv.IsRecurrent ? PrefixAnchor.MinPosition : 512;
+            int[] sys = LongPrompts.SystemBlock(first, 1, head + 100);
+            int[] prompt = [.. sys, .. LongPrompts.Random(first, 2, 300)];
+            second = [.. prompt[..head], .. LongPrompts.Random(first, 3, 300)];
             _ = s.Generate(prompt, new SamplingOptions { Temperature = 0 }, new GenerationOptions { MaxTokens = 1 }).ToList();
             Assert.True(disk.Drain(TimeSpan.FromSeconds(60), now: true));
-            Assert.Contains(disk.Nodes, n => n.Kind == DiskNodeKind.Extent && n.End == 1280);
-            // The reference: the same session continues from 1280 (the anchor there on a hybrid model).
+            Assert.Contains(disk.Nodes, n => n.Kind == DiskNodeKind.Extent && n.End == head);
+            // The reference: the same session continues from the head's end (the anchor there on a hybrid model).
             expected = s.Sync(second, out int kept);
-            Assert.Equal(1280, kept);
+            Assert.Equal(head, kept);
         }
         using Engine again = Load(dir, model, device);
         PrefixAnchorTests.SmallThresholds(again);
         again.PrefixStore!.Chain = again.DiskStore!.Chain;
-        DiskPrefixStore disk2 = Disk(again);
+        DiskPrefixStore disk2 = Disk(dir, again);
         using Session x = again.CreateSession();
         float[] restored = x.Sync(second, out int reused);
         output.WriteLine($"{model} {device}: reused {reused} from {x.LastPrefixSource}; {disk2.Status.Files} files, {disk2.Status.Bytes >> 10} KiB");
         Assert.Equal(PrefixSource.Disk, x.LastPrefixSource);
-        Assert.Equal(1280, reused);
+        Assert.Equal(head, reused);
         Assert.Equal(expected, restored);
     }
 
@@ -176,18 +177,9 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
 [Trait("Category", "Gpu")]
 public sealed class PrefixDiskModelGpuTests(ITestOutputHelper output) : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "dllm-tests", "prefix-disk-model-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskModelGpuTests), allowance: 96L << 20);
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(_dir, recursive: true);
-        }
-        catch (DirectoryNotFoundException)
-        {
-        }
-    }
+    public void Dispose() => _dir.Dispose();
 
     public static TheoryData<string> Models =>
     [
