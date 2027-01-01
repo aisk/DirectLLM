@@ -323,6 +323,10 @@ public sealed partial class Session
         {
             _engine.Log("prefix-cache: interrupted, the conversation stays held for now");
         }
+        catch (DeviceRemovedException e)
+        {
+            _engine.OnForwardFailed(e);
+        }
         LogEvictions(evicted);
     }
 

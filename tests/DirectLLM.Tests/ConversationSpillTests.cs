@@ -686,6 +686,53 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal((a.Length - 4, PrefixSource.Disk), (reused, s.LastPrefixSource));
     }
 
+    /// <summary>A device loss met while a hold ends at the idle check is recorded there: the next request recovers.</summary>
+    [Fact]
+    public void ALossAtTheIdleCheckIsRecorded()
+    {
+        using Engine engine = Load(with: o => o with { KvFirst = true });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(50));
+        PrefixStore old = engine.PrefixStore!;
+        engine.PrefixStore = new PrefixStore(0, old.Options) { Chain = old.Chain, AnchorFloorBytes = old.AnchorFloorBytes, Time = clock };
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue;
+        int[] a = LongPrompts.Random(engine, 1, 260), b = LongPrompts.Random(engine, 2, 100);
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        Assert.Equal(a.Length, s.HeldTokens);
+        clock.Advance(TimeSpan.FromMinutes(31));
+        disk.FileWrittenForTest = _ => throw new Gpu.DeviceRemovedException("lost by a test");
+        using (engine.Gate.Enter())
+        {
+            s.ExpireHold(default);
+        }
+        disk.FileWrittenForTest = null;
+        Assert.True(engine.IsDeviceLost);
+        Assert.Equal(4, HeldScenarios.Generate(s, [.. b, 9], 4).Length);
+        Assert.Equal((1, 0, 0), (engine.Recoveries, s.LastStats.ReusedTokens, s.HeldTokens));
+    }
+
+    /// <summary>A device loss met by the writes after a reply is no failed write: the reply is whole, and the next request
+    /// recovers.</summary>
+    [Fact]
+    public void ALossInTheWritesAfterAReplyIsRecorded()
+    {
+        using Engine engine = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.StableHead } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = 0 }; // the rows are written at once
+        int[] prompt = [.. LongPrompts.SystemBlock(engine, 1, PrefixAnchor.MinPosition + 50), .. LongPrompts.Random(engine, 2, 20)];
+        using Session s = engine.CreateSession();
+        disk.FileWrittenForTest = _ => throw new Gpu.DeviceRemovedException("lost by a test");
+        int[] reply = HeldScenarios.Generate(s, prompt, 4);
+        disk.FileWrittenForTest = null;
+        Assert.Equal(4, reply.Length);
+        Assert.True(engine.IsDeviceLost);
+        Assert.DoesNotContain(_log, l => l.Contains("not written to disk"));
+        Assert.Equal(reply, HeldScenarios.Generate(s, prompt, 4));
+        Assert.Equal(1, engine.Recoveries);
+    }
+
     /// <summary>Without RAM for parked conversations the disk keeps a system prompt (T1) and the live conversation at unload
     /// (T5), from the cache itself when a host copy would take too much RAM.</summary>
     [Fact]

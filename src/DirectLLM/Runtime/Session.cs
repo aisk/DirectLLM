@@ -392,8 +392,12 @@ public sealed partial class Session : IDisposable
                     {
                         ReturnToHeld();
                     }
-                    catch
+                    catch (Exception e)
                     {
+                        if (e is Gpu.DeviceRemovedException)
+                        {
+                            _engine.OnForwardFailed(e);
+                        }
                         ClearLive();
                         throw;
                     }
@@ -774,6 +778,7 @@ public sealed partial class Session : IDisposable
                 EndTurn(e);
                 throw;
             }
+            Exception? failure = null;
             try
             {
                 // Under the gate: the next turn's layer rebuild check reads what RecordDecode writes.
@@ -786,13 +791,17 @@ public sealed partial class Session : IDisposable
                     }
                 }
             }
+            catch (Gpu.DeviceRemovedException e)
+            {
+                failure = e; // the reply is whole; the next request recovers the device
+            }
             catch (Exception e) when (e is IOException or OutOfMemoryException or InvalidOperationException)
             {
                 _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
             }
             finally
             {
-                EndTurn();
+                EndTurn(failure);
             }
         }
         if (reply.Flush() is { } tail)

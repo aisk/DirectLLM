@@ -63,7 +63,7 @@ public sealed partial class Engine
         try
         {
             ExpireHolds();
-            return governor.OnIdle();
+            return _deviceLost || governor.OnIdle();
         }
         catch (Exception e)
         {

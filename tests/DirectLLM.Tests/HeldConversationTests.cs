@@ -719,6 +719,42 @@ public abstract class HeldConversationDeviceChecks(DeviceFixture fixture, ITestO
         Assert.Equal((1, 0), (engine.Recoveries, s.LastStats.ReusedTokens));
         Assert.Equal(s.Kv.VramBytes, HeldScenarios.Backend(engine)!.KvHeldBytes);
     }
+
+    /// <summary>Nothing held, and the loss is met where the recurrent states go back to a checkpoint, or where
+    /// <see cref="Session.Clear"/> returns to a held conversation: one failure, then the next request recovers.</summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALossOutsideAForwardPassIsRecorded(bool clear)
+    {
+        using Engine engine = Load(SyntheticModels.Qwen35Moe, draftHead: false);
+        HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 300);
+        HeldScenarios.Generate(s, a, 4);
+        if (clear)
+        {
+            HeldScenarios.Generate(s, LongPrompts.Random(engine, 2, 100), 4);
+        }
+        Assert.Equal(clear, s.HeldTokens > 0);
+        Assert.True(engine.SimulateDeviceLoss());
+        // The next turn renders the reply again, so it starts with a cut.
+        Assert.Throws<DeviceRemovedException>(() =>
+        {
+            if (clear)
+            {
+                s.Clear();
+            }
+            else
+            {
+                HeldScenarios.Generate(s, [.. a, 7, 8], 4);
+            }
+        });
+        Assert.True(engine.IsDeviceLost);
+        Assert.Equal(0, s.HeldTokens);
+        Assert.Equal(4, HeldScenarios.Generate(s, [.. a, 7, 8], 4).Length);
+        Assert.Equal((1, 0), (engine.Recoveries, s.LastStats.ReusedTokens));
+    }
 }
 
 /// <summary><see cref="HeldConversationDeviceChecks"/> on WARP (<see cref="WarpGate"/>).</summary>
