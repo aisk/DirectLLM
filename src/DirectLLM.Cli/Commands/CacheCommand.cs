@@ -108,23 +108,29 @@ internal static class CacheCommand
             double rate = PrefixDiskCache.MeasureReadSpeed(root, useCache: false);
             Console.WriteLine($"folder: {root} ({(hdd switch { true => "hard disk", false => "SSD", _ => "unknown drive" })})");
             Console.WriteLine($"read speed: {Rate(rate)}");
-            KvType type = LoadSettings.ParseKvType(r.GetValue(kvType));
-            // Qwen3.5-9B: 36 KiB of fp16 KV rows a token, in heads of 256 values.
-            long perToken = (36L << 10) * KvFormats.For(type, 256).K.HeadBytes(256) / KvFormat.F16.HeadBytes(256);
-            string model = $"a model with {(perToken / 1024.0).ToString("0.#", CultureInfo.InvariantCulture)} KiB of KV a token (Qwen3.5-9B)";
-            if (r.GetValue(ModelFile) is { } path)
-            {
-                using Engine e = Engine.Load(path, new EngineOptions { Context = 1024, Device = ComputeDevice.Cpu, PrefixCacheBytes = 0, KvType = type, Log = _ => { } });
-                using (e.CreateSession())
-                {
-                }
-                Print($"{Path.GetFileName(path)} (KV {e.Config.Kv.Name})", e.PrefixRestoreBytes(20480) ?? 20480 * perToken, rate, r.GetValue(prefill));
-                return 0;
-            }
-            Print(model, 20480 * perToken, rate, r.GetValue(prefill));
+            (string model, long bytes) = RestoreOf(r.GetValue(ModelFile), LoadSettings.ParseKvType(r.GetValue(kvType)));
+            Print(model, bytes, rate, r.GetValue(prefill));
             return 0;
         });
         return cmd;
+    }
+
+    /// <summary>What a 20K-token restore reads for the model at <paramref name="path"/> (null: Qwen3.5-9B's figures) with
+    /// a KV cache of <paramref name="type"/>.</summary>
+    internal static (string Model, long Bytes) RestoreOf(string? path, KvType type)
+    {
+        // Qwen3.5-9B: 36 KiB of fp16 KV rows a token, in heads of 256 values.
+        long perToken = (36L << 10) * KvFormats.For(type, 256).K.HeadBytes(256) / KvFormat.F16.HeadBytes(256);
+        if (path is null)
+        {
+            string kib = (perToken / 1024.0).ToString("0.#", CultureInfo.InvariantCulture);
+            return ($"a model with {kib} KiB of KV a token (Qwen3.5-9B)", 20480 * perToken);
+        }
+        using Engine e = Engine.Load(path, new EngineOptions { Context = 1024, Device = ComputeDevice.Cpu, PrefixCacheBytes = 0, KvType = type, Log = _ => { } });
+        using (e.CreateSession())
+        {
+        }
+        return ($"{Path.GetFileName(path)} (KV {e.Config.Kv.Name})", e.PrefixRestoreBytes(20480) ?? 20480 * perToken);
     }
 
     private static void Print(string model, long bytes, double rate, double prefillRate)

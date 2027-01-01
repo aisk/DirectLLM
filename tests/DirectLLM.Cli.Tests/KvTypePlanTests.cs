@@ -1,3 +1,4 @@
+using DirectLLM.Cli.Commands;
 using DirectLLM.Hosting;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
@@ -7,6 +8,7 @@ using DirectLLM.Server.Tests.Fakes;
 namespace DirectLLM.Cli.Tests;
 
 /// <summary>What <c>dllm plan</c>, a load and the disk cache's commands make of <c>--kv-type</c>.</summary>
+[Collection(ProcessStaticsCollection.Name)] // swaps Console.Out
 public class KvTypePlanTests
 {
     private static string Model => TinyModel.Qwen3.File.Path; // one layer, head dim 32
@@ -86,5 +88,42 @@ public class KvTypePlanTests
         }
         PrefixDiskCache.Clear(dir.Path, Model);
         Assert.Equal([false, false, true], folders.Select(Directory.Exists));
+    }
+
+    /// <summary><c>dllm cache bench --kv-type</c>: what it estimates, without the measurement (it may write a 256 MiB
+    /// file).</summary>
+    [Fact]
+    public void TheRestoreEstimateFollowsTheKvType()
+    {
+        Assert.Empty(Program.BuildRoot().Parse("cache bench --kv-type q8").Errors);
+        Assert.NotEmpty(Program.BuildRoot().Parse("cache bench --kv-type q4").Errors);
+
+        Assert.Equal(("a model with 36 KiB of KV a token (Qwen3.5-9B)", 20480L * 36864), CacheCommand.RestoreOf(null, KvType.F16));
+        Assert.Equal(("a model with 18.3 KiB of KV a token (Qwen3.5-9B)", 20480L * 18720), CacheCommand.RestoreOf(null, KvType.Q8));
+
+        string path = TinyModel.Qwen3HeadDim64.File.Path;
+        (string f16Name, long f16) = CacheCommand.RestoreOf(path, KvType.F16);
+        (string q8Name, long q8) = CacheCommand.RestoreOf(path, KvType.Q8);
+        Assert.EndsWith("(KV f16)", f16Name);
+        Assert.EndsWith("(KV q8)", q8Name);
+        Assert.Equal(f16 * 68 / 128, q8); // heads of 64 values
+        Assert.EndsWith("(KV f16)", CacheCommand.RestoreOf(Model, KvType.Q8).Model); // head dim 32 keeps fp16
+    }
+
+    /// <summary><c>dllm cache stat</c> tells the folders of one model apart by their KV type.</summary>
+    [Fact]
+    public async Task CacheStatNamesTheKvType()
+    {
+        using var dir = new TempDir();
+        foreach ((string key, string kv) in new[] { ("a", KvFormats.F16.Id), ("b", KvFormats.Q8Head.Id) })
+        {
+            string folder = Path.Combine(dir.Path, key);
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "identity.json"), $$"""{ "file": "m.gguf", "quant": "Q8_0", "kv_format": "{{kv}}" }""");
+        }
+        CliRunner.Result r = await CliRunner.RunAsync("cache", "stat", "--prefix-cache-dir", dir.Path);
+        Assert.True(r.Exit == 0, r.ToString());
+        Assert.Contains("m.gguf Q8_0 KV f16 [a]: 0 MiB", r.OutLines);
+        Assert.Contains("m.gguf Q8_0 KV q8 [b]: 0 MiB", r.OutLines);
     }
 }
