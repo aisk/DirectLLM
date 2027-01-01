@@ -134,6 +134,19 @@ public class MemoryGovernorPlannerTests(ITestOutputHelper output)
         Assert.True(idle.ExpertSlots > plan.ExpertSlots);
     }
 
+    /// <summary><see cref="EngineOptions.KvFirst"/> reaches the solver's inputs, with GPU layers and without.</summary>
+    [Fact]
+    public void KvFirstReachesThePlanOptions()
+    {
+        ModelConfig c = PlannerInputs.Dense8B().Config;
+        Assert.True(new EngineOptions().KvFirst);
+        foreach (bool on in (bool[])[true, false])
+        {
+            var options = ModelBuilder.Options.From(new EngineOptions { KvFirst = on }, c, null);
+            Assert.Equal((on, on), (options.PlanOptions.KvFirst, options.CpuPlanOptions.KvFirst));
+        }
+    }
+
     [Fact]
     public void BackOffDropsAPageThenDirectMlThenLayers()
     {

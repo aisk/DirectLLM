@@ -44,4 +44,8 @@ internal sealed record PlanOptions
     /// <summary>The prefix cache's RAM budget (<see cref="EngineOptions.PrefixCacheBytes"/>): null = auto
     /// (<see cref="PlacementSolver.PrefixCacheAuto"/>), 0 = off, else the bytes.</summary>
     public long? PrefixCacheBytes { get; init; }
+
+    /// <summary>Conversations come before expert speed (<see cref="EngineOptions.KvFirst"/>). The solver does not read
+    /// it yet.</summary>
+    public bool KvFirst { get; init; } = true;
 }

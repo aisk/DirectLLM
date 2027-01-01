@@ -45,6 +45,9 @@ internal static partial class ModelBuilder
         /// and the debug key prefix-cache).</summary>
         public long? PrefixCacheBytes { get; init; }
 
+        /// <summary>Conversations come before expert speed (<see cref="EngineOptions.KvFirst"/>).</summary>
+        public bool KvFirst { get; init; } = true;
+
         /// <summary>VRAM the plan may use at most (0 = no limit).</summary>
         public ulong VramLimit { get; init; }
 
@@ -222,7 +225,7 @@ internal static partial class ModelBuilder
         public PlanOptions PlanOptions => new()
         {
             Debug = Debug, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
-            PrefixCacheBytes = PrefixCacheBytes, AgentTarget = AgentTarget, AgentFit = AgentFit, AgentCost = AgentCost,
+            PrefixCacheBytes = PrefixCacheBytes, KvFirst = KvFirst, AgentTarget = AgentTarget, AgentFit = AgentFit, AgentCost = AgentCost,
         };
 
         /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
@@ -239,6 +242,7 @@ internal static partial class ModelBuilder
             MaxBatch = MaxBatch,
             Sessions = Sessions,
             PrefixCacheBytes = PrefixCacheBytes,
+            KvFirst = KvFirst,
             AgentTarget = AgentTarget,
             AgentFit = AgentFit,
             AgentCost = AgentCost,
@@ -282,6 +286,7 @@ internal static partial class ModelBuilder
             AdapterIndex = options.AdapterIndex ?? -1,
             Sessions = options.Sessions,
             PrefixCacheBytes = options.Debug.PrefixCache ? options.PrefixCacheBytes is { } b ? Math.Max(0, b) : null : 0,
+            KvFirst = options.KvFirst,
             VramLimit = (ulong)Math.Max(0, options.VramLimit ?? 0),
             RamLimit = (ulong)Math.Max(0, options.RamLimit ?? 0),
             MaxBatch = options.Debug.PrefillBatch ?? DebugOptions.DefaultPrefillBatch,

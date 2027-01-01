@@ -1,6 +1,8 @@
 #nullable enable
 *REMOVED*DirectLLM.Runtime.ReasoningEffort.High = 3 -> DirectLLM.Runtime.ReasoningEffort
 *REMOVED*DirectLLM.Runtime.ReasoningEffort.XHigh = 4 -> DirectLLM.Runtime.ReasoningEffort
+DirectLLM.Runtime.EngineOptions.KvFirst.get -> bool
+DirectLLM.Runtime.EngineOptions.KvFirst.init -> void
 DirectLLM.Runtime.ReasoningEffort.High = 4 -> DirectLLM.Runtime.ReasoningEffort
 DirectLLM.Runtime.ReasoningEffort.Medium = 3 -> DirectLLM.Runtime.ReasoningEffort
 DirectLLM.Runtime.ReasoningEffort.XHigh = 5 -> DirectLLM.Runtime.ReasoningEffort

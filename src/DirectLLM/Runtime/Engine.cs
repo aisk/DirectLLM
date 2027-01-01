@@ -67,6 +67,10 @@ public sealed record EngineOptions
     /// else the most bytes it holds.</summary>
     public long? PrefixCacheBytes { get; init; }
 
+    /// <summary>Keep conversations before expert speed: where the KV cache and the expert caches compete for memory,
+    /// the KV cache wins. Recommended for agents; on by default. Nothing reads it yet.</summary>
+    public bool KvFirst { get; init; } = true;
+
     /// <summary>Disk for the prefix cache (docs/design-prefix-cache.md): long prefixes (an agent's system prompt
     /// and tools, conversations that were returned to) are kept in <see cref="PrefixCacheDirectory"/> across restarts
     /// and restored instead of read again. Null = auto (min(16 GiB, 10% of the volume's free space), off below
