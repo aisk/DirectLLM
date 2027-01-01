@@ -93,6 +93,25 @@ public class AgentContextTests
         Assert.Equal("auto:agents: auto's result, which the reading limit (0 min) does not go below", least.ContextNote);
     }
 
+    /// <summary>The agents' context counts the rows of the KV format: q8 goes further where memory is the limit, and both
+    /// stop at the same reading time.</summary>
+    [Fact]
+    public void Q8GoesFurtherUpToTheReadingTime()
+    {
+        ModelInventory dense = Dense8B();
+        PlanOptions Of(KvFormats kv, double vram)
+        {
+            ModelInventory inv = dense with { Config = dense.Config with { ContextLength = 262144, Kv = kv } };
+            ModelBuilder.Options o = ModelBuilder.Options.From(new EngineOptions { Context = ContextSize.Agents }, inv.Config, null);
+            return PlacementSolver.ChooseAgentContext(inv, _ => Machine(vram, 64, Measured), o.PlanOptions, o.ContextSize,
+                o.AutoTarget!.Value, o.AutoReadSeconds, o.AutoBatch);
+        }
+        Assert.Equal((32768, 65536), (Of(KvFormats.F16, 12).ContextSize, Of(KvFormats.Q8Head, 12).ContextSize));
+        PlanOptions f16 = Of(KvFormats.F16, 48), q8 = Of(KvFormats.Q8Head, 48);
+        Assert.Equal((f16.ContextSize, f16.ContextNote), (q8.ContextSize, q8.ContextNote));
+        Assert.StartsWith("auto:agents: the largest within the reading time; ", q8.ContextNote);
+    }
+
     /// <summary>The search between two doublings ends at a context within the limit whose next step is not, also when a
     /// larger context is read faster than a smaller one (another prefill batch), and when the upper bound is no whole
     /// step away.</summary>

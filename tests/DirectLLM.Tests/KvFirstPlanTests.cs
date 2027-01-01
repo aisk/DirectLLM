@@ -1,3 +1,4 @@
+using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.Memory;
 using DirectLLM.Runtime.PrefixCache;
@@ -77,6 +78,20 @@ public class KvFirstPlanTests
         PlacementPlan kept = Split(5 * G, 0.5, off with { PrefixCacheBytes = G });
         Assert.Equal(G, kept.PrefixCacheBytes);
         Assert.StartsWith("the RAM split is the same", kept.KvFirstNote);
+    }
+
+    /// <summary>The conversations ask for RAM in the rows of the KV format: q8 takes about half of it, and gets a budget
+    /// where fp16's would cost the experts too much.</summary>
+    [Fact]
+    public void Q8AsksForHalfTheRam()
+    {
+        ModelInventory f16 = Moe30B(), q8 = f16 with { Config = f16.Config with { Kv = KvFormats.Q8Head } };
+        Assert.Equal(f16.Config.KvRowBytes * 132 / 256, q8.Config.KvRowBytes);
+        PlacementPlan Plan(ModelInventory inv, double vram, double ram) => PlacementSolver.Solve(inv, Machine(vram, ram, Measured), On);
+        PlacementPlan full = Plan(f16, 14, 20), half = Plan(q8, 14, 20);
+        Assert.True(full.PrefixCacheBytes > 0);
+        Assert.Equal(full.PrefixCacheBytes * 132 / 256, half.PrefixCacheBytes);
+        Assert.Equal((0UL, PlacementSolver.PrefixCacheMin), (Plan(f16, 0, 24).PrefixCacheBytes, Plan(q8, 0, 24).PrefixCacheBytes));
     }
 
     /// <summary>Beside the mmap a larger budget pays only for what it adds to the one the plan has without the option.</summary>

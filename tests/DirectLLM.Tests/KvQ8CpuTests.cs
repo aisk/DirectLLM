@@ -203,8 +203,8 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
 
     internal static void CheckDiskTier(ITestOutputHelper output, Func<KvFormats, string, Engine> load)
     {
-        using var dir = new TempDir("dllm-kvq8-");
-        int[] prefix = Tokens(512, 1), second = [.. prefix, .. Tokens(50, 4)];
+        using var dir = new PrefixDiskDir(nameof(KvQ8CpuTests), 1L << 20);
+        int[] prefix = Tokens(256, 1), second = [.. prefix, .. Tokens(50, 4)];
         float[] expected;
         using (Engine first = Open(KvFormats.Q8Head))
         {
@@ -215,18 +215,18 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
                     new GenerationOptions { MaxTokens = 1 }).ToList();
             }
             Assert.True(first.DiskStore!.Drain(TimeSpan.FromSeconds(30), now: true));
-            Assert.Contains(first.DiskStore.Nodes, n => n.End == 512);
+            Assert.Contains(first.DiskStore.Nodes, n => n.End == 256);
             output.WriteLine($"{first.DiskStore.Status.Bytes >> 10} KiB on the disk");
             Assert.InRange(first.DiskStore.Status.Bytes, 1, 1 << 20);
             expected = s.Sync(second, out int kept);
-            Assert.Equal(512, kept);
+            Assert.Equal(256, kept);
         }
         foreach (KvFormats kv in new[] { KvFormats.F16, KvFormats.Q8Head })
         {
             using Engine again = Open(kv);
             using Session x = again.CreateSession();
             float[] logits = x.Sync(second, out int reused);
-            Assert.Equal(kv == KvFormats.Q8Head ? 512 : 0, reused);
+            Assert.Equal(kv == KvFormats.Q8Head ? 256 : 0, reused);
             if (reused > 0)
             {
                 Assert.Equal(PrefixSource.Disk, x.LastPrefixSource);
@@ -242,7 +242,7 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
             Assert.True(engine.DiskStore.WaitReady(TimeSpan.FromSeconds(30)));
             engine.DiskStore.Options = new DiskTierOptions
             {
-                MinDiskTokens = 256, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
+                MinDiskTokens = 128, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
             };
             engine.DiskStore.ReadBytesPerSecond = 2e9;
             return engine;

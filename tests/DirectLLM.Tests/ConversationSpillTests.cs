@@ -181,10 +181,11 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     }
 
     [Theory]
-    [InlineData("qwen3")]
-    [InlineData("qwen35moe")]
-    public void TwoConversationsAlternateBitForBit(string model) => SpillScenarios.TwoConversationsAlternate(output, _dir,
-        SyntheticModels.All[model](), SpillScenarios.Options(_dir, ComputeDevice.Cpu));
+    [InlineData("qwen3", KvType.F16)]
+    [InlineData("qwen3", KvType.Q8)]
+    [InlineData("qwen35moe", KvType.F16)]
+    public void TwoConversationsAlternateBitForBit(string model, KvType kv) => SpillScenarios.TwoConversationsAlternate(output, _dir,
+        SyntheticModels.All[model](), SpillScenarios.Options(_dir, ComputeDevice.Cpu) with { KvType = kv });
 
     /// <summary>The write did not work out: the request runs all the same, and one line says why each step refused.</summary>
     [Theory]

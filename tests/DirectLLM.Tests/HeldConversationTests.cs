@@ -201,6 +201,30 @@ public class HeldConversationTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>With q8 rows a hold continues the same, and the held conversation and the temporary KV count as what they
+    /// take.</summary>
+    [Fact]
+    public void Q8RowsAreHeldAndCounted()
+    {
+        EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu);
+        using Engine f16 = Engine.Load(SyntheticModels.Qwen3, o), q8 = Engine.Load(SyntheticModels.Qwen3, o with { KvType = KvType.Q8 });
+        HeldScenarios.ContinuesBitForBit(q8, output, keepReply: true);
+        (long Held, ulong Side, long Parked) Sizes(Engine engine)
+        {
+            HeldScenarios.SmallStore(engine);
+            using Session s = engine.CreateSession();
+            s.Sync(LongPrompts.Random(engine, 1, 300), out _);
+            long parked = s.Kv.SaveBytes(s.Kv.Length);
+            s.Sync(LongPrompts.Random(engine, 2, 30), out _);
+            Assert.Equal(300, s.HeldTokens);
+            return (s.Held.Bytes, s.Kv.SizeOfNew(100).Host, parked);
+        }
+        var (a, b) = (Sizes(f16), Sizes(q8));
+        int fullRow = f16.Config.KvRowBytes, row = q8.Config.KvRowBytes;
+        Assert.True(row < fullRow);
+        Assert.Equal((a.Held * row / fullRow, a.Side * (ulong)row / (ulong)fullRow, a.Parked * row / fullRow), b);
+    }
+
     [Fact]
     public void FailuresGiveEverythingBack()
     {
@@ -510,8 +534,10 @@ public class HeldConversationTests(ITestOutputHelper output)
 
     /// <summary>An unload during a hold writes the long conversation, and the other one from RAM: the next load restores it
     /// from disk.</summary>
-    [Fact]
-    public void AnUnloadDuringAHoldWritesTheLongConversation()
+    [Theory]
+    [InlineData(KvType.F16)]
+    [InlineData(KvType.Q8)]
+    public void AnUnloadDuringAHoldWritesTheLongConversation(KvType kv)
     {
         using var dir = new PrefixDiskDir(nameof(AnUnloadDuringAHoldWritesTheLongConversation), 1L << 20);
         Engine LoadDisk(DiskTriggers triggers)
@@ -519,7 +545,7 @@ public class HeldConversationTests(ITestOutputHelper output)
             EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu, log: output.WriteLine);
             Engine e = Engine.Load(SyntheticModels.Qwen3, o with
             {
-                PrefixCacheDiskBytes = 64L << 20, PrefixCacheDirectory = dir.Path,
+                PrefixCacheDiskBytes = 64L << 20, PrefixCacheDirectory = dir.Path, KvType = kv,
                 Debug = o.Debug with { PrefixDiskWrite = triggers },
             });
             PrefixStore store = HeldScenarios.SmallStore(e);

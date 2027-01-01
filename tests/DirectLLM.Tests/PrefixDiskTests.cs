@@ -1123,27 +1123,26 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Equal(0, s.BytesWritten);
     }
 
-    /// <summary>One model's fp16 and q8 files: the statistics tell them apart, and one budget covers both (about 200 KiB
-    /// written).</summary>
+    /// <summary>One model's fp16 and q8 files: the statistics tell them apart, and one budget covers both.</summary>
     [Fact]
     public void FilesOfBothKvTypesAreListedApartAndShareTheBudget()
     {
         var clock = new ManualClock(DateTimeOffset.UtcNow.AddDays(-3));
-        using DiskPrefixStore f16 = Open(budget: 150_000);
-        using DiskPrefixStore q8 = Open(budget: 150_000, id: Id with { KvFormat = KvFormats.Q8Head.Id });
+        using DiskPrefixStore f16 = Open(budget: 20_000); // two prefixes of 8 KiB
+        using DiskPrefixStore q8 = Open(budget: 20_000, id: Id with { KvFormat = KvFormats.Q8Head.Id });
         f16.Time = q8.Time = clock;
         Assert.NotEqual(f16.Folder, q8.Folder);
-        f16.Write(Job(f16, Tokens(70, 2048), 2048, KvOnly));
+        f16.Write(Job(f16, Tokens(70, 256), 256, KvOnly));
         clock.Advance(TimeSpan.FromDays(1));
-        q8.Write(Job(q8, Tokens(70, 2048), 2048, KvOnly));
+        q8.Write(Job(q8, Tokens(70, 256), 256, KvOnly));
         Assert.Equal([("f16", 1), ("q8", 1)], Listed());
 
         // A third prefix does not fit: the oldest leaves, the other type's.
         clock.Advance(TimeSpan.FromDays(1));
-        q8.Write(Job(q8, Tokens(71, 2048), 2048, KvOnly));
+        q8.Write(Job(q8, Tokens(71, 256), 256, KvOnly));
         Assert.Equal([("f16", 0), ("q8", 2)], Listed());
-        Assert.Equal(0, ReadBest(f16, [.. Tokens(70, 2048), 1], KvOnly).Position);
-        Assert.Equal(2048, ReadBest(q8, [.. Tokens(70, 2048), 1], KvOnly).Position);
+        Assert.Equal(0, ReadBest(f16, [.. Tokens(70, 256), 1], KvOnly).Position);
+        Assert.Equal(256, ReadBest(q8, [.. Tokens(70, 256), 1], KvOnly).Position);
 
         (string?, int)[] Listed() => [.. PrefixDiskCache.Stat(_root).Models.Select(m => (m.KvType, m.Entries.Count)).Order()];
     }
