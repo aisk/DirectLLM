@@ -1,6 +1,7 @@
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Memory;
 using static DirectLLM.TestSupport.PlannerInputs;
 
 namespace DirectLLM.Tests;
@@ -151,21 +152,36 @@ public class AgentContextTests
     [Fact]
     public void TheEngineLoadsTheDefaultGoalWithAndWithoutConversationsFirst()
     {
-        foreach ((bool kvFirst, int context) in new[] { (true, 262144), (false, 65536) })
+        // The RAM and the costs (the defaults: a cache folder that is not there) are the same on every PC.
+        const ulong G = 1UL << 30;
+        string uncalibrated = Path.Combine(Path.GetTempPath(), $"dllm-no-cache-{Guid.NewGuid():N}");
+        HardwareInfo.RamForTest.Value = () => new SystemMemory.Info(20 * G, 32 * G, 20 * G, 64 * G, G, G, G);
+        try
         {
-            var options = new EngineOptions
+            foreach ((bool kvFirst, int context) in new[] { (true, 262144), (false, 65536) })
             {
-                Context = ContextSize.Agents, KvFirst = kvFirst, Device = ComputeDevice.Cpu, Threads = 2, PrefixCacheDiskBytes = 0,
-                Log = _ => { },
-            };
-            PlacementPlan plan = Engine.Plan(SyntheticModels.Granite, options).Plan;
-            Assert.Equal((context, true), (plan.ContextSize, plan.AgentsGoal));
-            Assert.StartsWith("auto:agents: ", plan.ContextNote);
-            using Engine engine = Engine.Load(SyntheticModels.Granite, options);
-            Assert.Equal(context, engine.ContextSize);
-            using Session s = engine.CreateSession();
-            Assert.NotEmpty(s.EvalAll([1, 2, 3]));
+                var options = new EngineOptions
+                {
+                    Context = ContextSize.Agents, KvFirst = kvFirst, Device = ComputeDevice.Cpu, Threads = 2, PrefixCacheDiskBytes = 0,
+                    CacheDirectory = uncalibrated,
+                    Log = _ => { },
+                };
+                PlanReport report = Engine.Plan(SyntheticModels.Granite, options);
+                PlacementPlan plan = report.Plan;
+                Assert.Equal((20 * G, false), (report.Hardware.RamAvailable, report.Hardware.Cost.Calibrated));
+                Assert.Equal((context, true), (plan.ContextSize, plan.AgentsGoal));
+                Assert.StartsWith("auto:agents: ", plan.ContextNote);
+                using Engine engine = Engine.Load(SyntheticModels.Granite, options);
+                Assert.Equal(context, engine.ContextSize);
+                using Session s = engine.CreateSession();
+                Assert.NotEmpty(s.EvalAll([1, 2, 3]));
+            }
         }
+        finally
+        {
+            HardwareInfo.RamForTest.Value = null;
+        }
+        Assert.False(Directory.Exists(uncalibrated));
     }
 
     private static PlanOptions Agent(ModelInventory inv, HardwareInfo hw, int target = 65536, PlanOptions? o = null) =>
