@@ -1,5 +1,6 @@
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Memory;
 using DirectLLM.Runtime.PrefixCache;
 
 namespace DirectLLM.Tests;
@@ -175,6 +176,60 @@ public class PrefixStoreTests
         Assert.Equal([800, 2000], store.Entries.Select(e => e.Snapshot.Length));
         Assert.Equal(EvictionReason.Superseded, Assert.Single(evicted).Reason);
         Assert.Equal(30L * Mib + 4 * 2800, store.Bytes); // the KV bytes and the token logs
+    }
+
+    /// <summary>The copy a longer park replaced has no owner but keeps its commit: a park that does not fit has it collected
+    /// before a live conversation goes, or the park is refused.</summary>
+    [Theory]
+    [InlineData(1, 2, null)] // the collection is enough
+    [InlineData(2, 1, null)] // it is not: an entry goes too
+    [InlineData(9, 0, "commit headroom")]
+    public void AParkCollectsReplacedCopiesBeforeItEvicts(int collectionsNeeded, int left, string? refused)
+    {
+        int collected = 0;
+        PrefixStore store = Store(1024);
+        store.Collect = () => collected++;
+        store.Ram = () => new SystemMemory.Info(ulong.MaxValue / 4, 1, collected >= collectionsNeeded ? 1UL << 40 : 0, 0, 0, 0);
+        var evicted = new List<Eviction>();
+        store.Add(Snap(Tokens(0, 1000), 10), null, evicted);
+        store.Add(Snap(Tokens(5000, 800), 10), null, evicted);
+        Assert.Equal(0, store.DeadBytes);
+        store.Add(Snap(Tokens(0, 2000), 20), null, evicted);
+        Assert.Equal(10L * Mib + 4 * 1000, store.DeadBytes);
+
+        string? refusal = Session.MakeRoom(store, 10L * Mib, null, evicted, default);
+        Assert.Equal(left, store.Count);
+        Assert.Equal(2 - left + 1, collected);
+        if (refused is null)
+        {
+            Assert.Null(refusal);
+        }
+        else
+        {
+            Assert.Contains(refused, refusal);
+        }
+    }
+
+    [Fact]
+    public void WhatAnotherHolderStillReadsStaysCounted()
+    {
+        PrefixStore store = Store(1024);
+        SessionSnapshot held = Snap(Tokens(0, 1000), 1);
+        store.Add(held, null, []);
+        AddAndDrop(store);
+        Assert.Equal(3L * Mib + 4 * 2800, store.DeadBytes);
+        store.ReleaseDead();
+        Assert.Equal(held.Bytes, store.DeadBytes);
+        store.ReleaseDead(forget: true);
+        Assert.Equal(0, store.DeadBytes);
+        GC.KeepAlive(held);
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static void AddAndDrop(PrefixStore store)
+        {
+            store.Add(Snap(Tokens(5000, 1800), 2), null, []);
+            store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+        }
     }
 
     [Fact]

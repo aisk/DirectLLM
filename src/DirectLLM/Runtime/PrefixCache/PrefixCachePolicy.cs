@@ -38,6 +38,10 @@ internal sealed record PrefixCacheOptions
     /// <summary>Commit headroom (and available RAM) a park leaves: entries are evicted, oldest first, to keep it,
     /// and a state that would go below it is not parked.</summary>
     public ulong CommitReserve { get; init; } = 4UL << 30;
+
+    /// <summary>From how many bytes of entries that left the store an idle engine returns their memory to the OS
+    /// (<see cref="PrefixStore.DeadBytes"/>).</summary>
+    public long ReleaseDeadBytes { get; init; } = 64L << 20;
 }
 
 /// <summary>The live state as the policy sees it: numbers only.</summary>

@@ -1,3 +1,5 @@
+using DirectLLM.Runtime.Memory;
+
 namespace DirectLLM.Runtime.PrefixCache;
 
 /// <summary>A parked session state and its bookkeeping: hits, uses as a decayed count with wall-clock times from
@@ -60,6 +62,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     private readonly Queue<(UInt128 Hash, int Length)> _evicted = new();
     private readonly Queue<(UInt128 Hash, int Resume)> _gone = new();
     private readonly LinkedList<UInt128> _wanted = new();
+    private readonly List<(WeakReference<SessionSnapshot> Snapshot, long Bytes)> _dead = new();
     private long _nextId = 1;
     private long _clock;
     private long _bytes;
@@ -136,6 +139,27 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     private const int WantedKept = 64;
 
     private DateTimeOffset Now => Time.GetUtcNow();
+
+    // ------------------------------------------------------------------ memory of entries that left
+
+    /// <summary>Returns the memory of arrays nothing refers to any more to the OS, and the RAM there is (tests replace
+    /// both).</summary>
+    public Action Collect { get; set; } = Session.ReleaseHostMemory;
+
+    public Func<SystemMemory.Info> Ram { get; set; } = SystemMemory.Query;
+
+    /// <summary>Bytes of entries that left the store and were there at the last <see cref="ReleaseDead"/>, or left since.
+    /// Their arrays keep their commit until a full collection, and one that a longer park replaced is as large as the
+    /// conversation.</summary>
+    public long DeadBytes => _dead.Sum(d => d.Bytes);
+
+    /// <summary>Returns the memory of the entries that left the store to the OS. What the disk writer still holds stays
+    /// counted, without <paramref name="forget"/>. A blocking collection: every thread waits for it.</summary>
+    public void ReleaseDead(bool forget = false)
+    {
+        Collect();
+        _dead.RemoveAll(d => forget || !d.Snapshot.TryGetTarget(out _));
+    }
 
     /// <summary>Whether <paramref name="bytes"/> could be parked on its own (it fits the budget).</summary>
     public bool Fits(long bytes) => bytes <= BudgetBytes;
@@ -495,6 +519,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
             OnEviction?.Invoke(e, reason);
         }
         Remove(e);
+        _dead.Add((new WeakReference<SessionSnapshot>(e.Snapshot), e.Snapshot.Bytes));
         evicted.Add(new Eviction(1, e.Snapshot.Length, e.Snapshot.Bytes, reason));
         if (reason != EvictionReason.Superseded && e.Snapshot.Length >= EvictedPrefix)
         {

@@ -151,7 +151,7 @@ public sealed partial class Engine
         }
         if (freed > 0)
         {
-            Session.ReleaseHostMemory();
+            store.ReleaseDead();
             LogEvictions(evicted, freed, "RAM pressure");
         }
         return (ulong)freed;

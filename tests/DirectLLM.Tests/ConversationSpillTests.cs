@@ -613,6 +613,39 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Single(_log, l => l.Contains("dropped 200 tokens") && l.Contains("the request waited 1 s for other writes"));
     }
 
+    /// <summary>The copy that a longer park of the same conversation replaced is collected once the engine is idle, not while
+    /// a reply runs, also between its forward passes.</summary>
+    [Fact]
+    public void AReplacedCopyIsReleasedAfterTheTurn()
+    {
+        using Engine engine = Load("qwen3");
+        SpillScenarios.Disk(_dir, engine);
+        PrefixStore opened = engine.PrefixStore!;
+        int collected = 0;
+        PrefixStore store = engine.PrefixStore = new PrefixStore(1L << 30, opened.Options with { ReleaseDeadBytes = 1 })
+        {
+            Chain = opened.Chain, Identity = opened.Identity, Collect = () => Interlocked.Increment(ref collected),
+        };
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 200), b = LongPrompts.Random(engine, 2, 200);
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        s.Sync([.. a, .. LongPrompts.Random(engine, 3, 40)], out _);
+        Assert.Equal(0, store.DeadBytes);
+        using (IEnumerator<TokenPiece> reply = s.Generate(b, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 4 }).GetEnumerator())
+        {
+            Assert.True(reply.MoveNext()); // parked the longer A
+            Assert.True(store.DeadBytes > 0);
+            BackgroundJob job = Assert.Single(engine.Background.Jobs, j => j.Name == "prefix-cache memory");
+            Assert.True(SpinWait.SpinUntil(() => job.Steps > 0, TimeSpan.FromSeconds(60)));
+            Assert.Equal(0, Volatile.Read(ref collected));
+        }
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref collected) > 0, TimeSpan.FromSeconds(60)));
+        Assert.True(SpinWait.SpinUntil(() => _log.Any(l => l.Contains("of entries that left RAM")), TimeSpan.FromSeconds(60)));
+        Assert.Equal((1, 0L), (collected, store.DeadBytes));
+        Assert.Contains(_log, l => l.Contains("memory of that park") && l.Contains("ms paused"));
+    }
+
     /// <summary>The memory governor takes the parked conversations. A reply never waits for the disk: the writer gets them, and
     /// their memory counts as on its way until they are written; without room in the queue, or when RAM is critically short,
     /// they are dropped. Between turns they are written at once.</summary>

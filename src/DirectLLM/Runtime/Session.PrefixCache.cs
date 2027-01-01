@@ -345,11 +345,15 @@ public sealed partial class Session
     private string? ParkLive(PrefixStore store, long bytes, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev,
         CancellationToken ct)
     {
+        var sw = Stopwatch.StartNew();
         if (MakeRoom(store, bytes, target, evicted, ct) is { } refusal)
         {
             return refusal;
         }
-        var sw = Stopwatch.StartNew();
+        double room = sw.Elapsed.TotalSeconds;
+        (int gen0, int gen1, int gen2) = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
+        (TimeSpan paused, long allocated) = (GC.GetTotalPauseDuration(), GC.GetTotalAllocatedBytes());
+        sw.Restart();
         SessionSnapshot snapshot;
         try
         {
@@ -361,22 +365,29 @@ public sealed partial class Session
             _engine.LogWarning($"prefix-cache: out of memory while parking; the budget is now {Gib(store.BudgetBytes)}");
             return e.Message;
         }
+        double seconds = sw.Elapsed.TotalSeconds;
+        string memory = $"{(GC.GetTotalAllocatedBytes() - allocated) >> 20} MiB allocated, collections " +
+                        $"{GC.CollectionCount(0) - gen0}/{GC.CollectionCount(1) - gen1}/{GC.CollectionCount(2) - gen2} (gen 0/1/2), " +
+                        $"{(GC.GetTotalPauseDuration() - paused).TotalMilliseconds:F0} ms paused";
         store.Add(snapshot, null, evicted, target);
+        _engine.ReleaseDeadWhenIdle();
         _engine.Log($"prefix-cache: parked {snapshot.Length} tokens ({snapshot.Bytes >> 20} MiB, " +
-                    $"{sw.Elapsed.TotalSeconds:F2} s); {store.Count} {(store.Count == 1 ? "entry" : "entries")}, " +
+                    $"{seconds:F2} s); {store.Count} {(store.Count == 1 ? "entry" : "entries")}, " +
                     $"{store.Bytes / (double)(1L << 30):F1} of {Gib(store.BudgetBytes)}");
+        _engine.Log($"prefix-cache: memory of that park: {memory}; {room:F2} s to make room, " +
+                    $"{store.DeadBytes >> 20} MiB of entries that left still to release");
         ev = ev with { ParkedTokens = snapshot.Length, ParkedBytes = snapshot.Bytes };
         return null;
     }
 
-    /// <summary>Evicts entries (least recently used first, never <paramref name="keep"/>) until a park of
-    /// <paramref name="bytes"/> leaves the commit headroom and the available RAM above
+    /// <summary>Releases what entries that left still hold (<see cref="PrefixStore.DeadBytes"/>), then evicts entries (least
+    /// recently used first, never <paramref name="keep"/>), until a park of <paramref name="bytes"/> leaves the commit headroom and the available RAM above
     /// <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not. Throws when <paramref name="ct"/> ends
     /// the request: no more entries go for it.</summary>
-    private static string? MakeRoom(PrefixStore store, long bytes, PrefixEntry? keep, List<Eviction> evicted, CancellationToken ct)
+    internal static string? MakeRoom(PrefixStore store, long bytes, PrefixEntry? keep, List<Eviction> evicted, CancellationToken ct)
     {
         ulong need = (ulong)bytes + store.Options.CommitReserve;
-        SystemMemory.Info ram = SystemMemory.Query();
+        SystemMemory.Info ram = store.Ram();
         if (ram.Total == 0)
         {
             return null; // unknown (not Windows): the budget is the only bound
@@ -384,13 +395,19 @@ public sealed partial class Session
         // Commit headroom is the hard limit. Our mapped model pages count as available RAM: they are clean, and the OS
         // takes them back first (the cost is a few SSD reads of cold experts against a prefill).
         bool Fits(SystemMemory.Info m) => m.CommitAvailable >= need && m.Available + m.SharedWorkingSet >= need;
+        if (!Fits(ram) && store.DeadBytes > 0)
+        {
+            store.ReleaseDead();
+            ct.ThrowIfCancellationRequested();
+            ram = store.Ram();
+        }
         while (!Fits(ram) && store.Entries.Any(e => e != keep))
         {
             PrefixEntry victim = store.Entries.Where(e => e != keep).MinBy(e => e.LastUsed)!;
             store.ShrinkTo(store.Bytes - victim.Snapshot.Bytes, keep, EvictionReason.RamPressure, evicted);
-            ReleaseHostMemory();
+            store.ReleaseDead();
             ct.ThrowIfCancellationRequested();
-            ram = SystemMemory.Query();
+            ram = store.Ram();
         }
         return Fits(ram) ? null
             : $"{Gib((long)ram.CommitAvailable)} of commit headroom and {Gib((long)(ram.Available + ram.SharedWorkingSet))} of RAM available, " +

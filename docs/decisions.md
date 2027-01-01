@@ -892,6 +892,19 @@ On the 9B the hold costs 0.2 s, to allocate and release 530 MiB. On the 35B that
 
 **What would change it.** A run on an idle PC, a temporary KV that stays allocated, or a GPU that prefills much faster.
 
+## Replaced copies of parked conversations: collected on an idle engine
+
+**Decision (2027-01-02).** From 64 MiB of parked copies that left the RAM store, an engine that is idle for 0.5 s runs a blocking full collection. A park that does not fit runs one before it evicts a conversation or is refused.
+
+**Evidence** (a program without a model on the dev machine, .NET 10 workstation GC as in the app and `dllm`: a vocabulary of 300K strings with a table of pairs, 48 MiB, and byte arrays of 14 MiB as the copies, every page touched; 3 runs each):
+
+| Dead | Live copies | Collection | Private bytes |
+|---|---|---|---|
+| 1 GiB | 0 to 2 GiB | 85 to 133 ms | all of it returned |
+| 3 GiB | 0 to 2 GiB | 220 to 285 ms | all of it returned |
+
+The time follows the dead bytes, about 90 ms per GiB, not the live ones. One run that also had 1 GiB from the step before took 463 ms. The idle collection keeps the dead bytes near one copy, so a request that arrives during it waits about 0.1 s per GiB of the conversation. Not measured in a loaded engine; each release logs its seconds.
+
 ## Prefix cache: park at a divergence inside the previous prompt
 **Decision (2026-12-13).** The live conversation is parked when a request would drop 512 tokens or more of it, unless the prompt diverges only after the previous prompt (less 64 tokens), that is in the previous reply.
 

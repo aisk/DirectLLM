@@ -711,6 +711,37 @@ public sealed partial class Engine : IDisposable
         Background.Add(_idleWrites);
     }
 
+    private BackgroundJob? _idleRelease;
+
+    /// <summary>Under the gate: once the engine is idle after the turn, returns the memory of parked states that left the
+    /// store, mostly copies that a longer one replaced (<see cref="PrefixStore.DeadBytes"/>). The collection cannot be ended,
+    /// so a request that arrives during it waits for its end; it does not start while one waits. The disk queue
+    /// goes first: what it holds cannot be freed.</summary>
+    internal void ReleaseDeadWhenIdle()
+    {
+        if (_idleRelease is { HasEnded: false } || PrefixStore is not { } s || s.DeadBytes < s.Options.ReleaseDeadBytes)
+        {
+            return;
+        }
+        _idleRelease = new BackgroundJob("prefix-cache memory", EngineBackground.Priorities.Memory, IdleBeforeWrite, _ =>
+        {
+            if (!_disposed && PrefixStore is { } store && store.DeadBytes >= store.Options.ReleaseDeadBytes)
+            {
+                if (DiskStore is { Pending: > 0 } || LiveSessions().Any(l => l.InTurn) || Gate.Waiting > 0)
+                {
+                    return BackgroundStep.Again(IdleBeforeWrite);
+                }
+                long bytes = store.DeadBytes, start = System.Diagnostics.Stopwatch.GetTimestamp();
+                store.ReleaseDead(forget: true);
+                _log($"prefix-cache: released {bytes >> 20} MiB of entries that left RAM " +
+                     $"({System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds:F2} s)");
+            }
+            _idleRelease = null; // under the gate, so the next park makes a new job
+            return BackgroundStep.Done;
+        });
+        Background.Add(_idleRelease);
+    }
+
     private bool _savedAtUnload;
     private readonly CancellationTokenSource _saveCut = new();
 
@@ -1036,7 +1067,7 @@ public sealed partial class Engine : IDisposable
         long freed = store.Resize((long)plan.PrefixCacheBytes, evicted);
         if (freed > 0)
         {
-            Session.ReleaseHostMemory();
+            store.ReleaseDead();
             LogEvictions(evicted, freed, "over budget");
         }
     }
