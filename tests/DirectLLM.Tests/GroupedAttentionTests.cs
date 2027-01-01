@@ -61,7 +61,9 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
     [InlineData(32)]
     [InlineData(64)]
     [InlineData(-1, true)]
-    public void GroupedKernelMatchesPerHeadAndCpuPast256Keys(int wave, bool q8 = false)
+    [InlineData(-1, true, 8)]
+    [InlineData(-1, true, 16)]
+    public void GroupedKernelMatchesPerHeadAndCpuPast256Keys(int wave, bool q8 = false, int group = 4)
     {
         GpuDevice device = gpu.Require();
         if (wave >= 0)
@@ -69,7 +71,12 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
             string? reason = WaveReductions.Unsupported(device.Caps, (WaveReduction)wave);
             Skip.If(reason is not null, reason);
         }
-        string path = SyntheticModels.Qwen3Grouped;
+        string path = group switch
+        {
+            4 => SyntheticModels.Qwen3Grouped,
+            8 => SyntheticModels.Qwen3GroupsOf8,
+            _ => SyntheticModels.Qwen3GroupsOf16,
+        };
         var rng = new Random(256);
         int[] tokens = Enumerable.Range(0, Prefill + Decode).Select(_ => rng.Next(256)).ToArray();
 
@@ -78,16 +85,16 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
             using Engine engine = Engine.Load(path, Options(ComputeDevice.Gpu, wave, attention, q8));
             Assert.Equal(ComputeDevice.Gpu, engine.Backend);
             Assert.Equal(engine.Config.LayerCount, engine.Placement!.GpuLayers);
-            Assert.Equal((8, 2, 128), (engine.Config.HeadCount, engine.Config.HeadCountKv, engine.Config.HeadDim));
+            Assert.Equal((2 * group, 2, 128), (engine.Config.HeadCount, engine.Config.HeadCountKv, engine.Config.HeadDim));
             GpuKernels kernels = engine.Model.Owned.OfType<GpuBackend>().Single().Kernels;
-            Assert.Equal(attention != TiledAttentionMode.PerHead, kernels.UsesGroupedAttention(8, 2, 128));
+            Assert.Equal(attention != TiledAttentionMode.PerHead, kernels.UsesGroupedAttention(2 * group, 2, 128));
             if (wave >= 0)
             {
                 Assert.Equal((WaveReduction)wave, kernels.Paths.WaveReduction);
             }
             return Run(engine, tokens);
         }
-        float[] grouped = OnGpu(TiledAttentionMode.Auto), perHead = OnGpu(TiledAttentionMode.PerHead);
+        float[] grouped = OnGpu(TiledAttentionMode.Off), perHead = OnGpu(TiledAttentionMode.PerHead);
 
         float[] cpu;
         using (Engine c = Engine.Load(path, Options(ComputeDevice.Cpu, q8: q8)))

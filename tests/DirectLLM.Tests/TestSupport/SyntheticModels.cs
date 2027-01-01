@@ -58,8 +58,16 @@ internal static class SyntheticModels
 
     /// <summary>Qwen3 dense in the shape the GPU's grouped attention kernel takes (attn_group.hlsl: head_dim 128, 4
     /// query heads per KV head): 8 heads over 2 KV heads of 128, 2 layers, FF 512, Q8_0.</summary>
-    public static string Qwen3Grouped => Get("synthetic-qwen3-grouped.gguf",
-        () => Dense("qwen3", 2, 512, _ => GgmlType.Q8_0, 8, heads: 8, headDim: 128));
+    public static string Qwen3Grouped => Get("synthetic-qwen3-grouped.gguf", () => Qwen3Groups(4));
+
+    /// <summary><see cref="Qwen3Grouped"/> with 8 query heads per KV head.</summary>
+    public static string Qwen3GroupsOf8 => Get("synthetic-qwen3-grouped8.gguf", () => Qwen3Groups(8));
+
+    /// <summary><see cref="Qwen3Grouped"/> with 16 query heads per KV head.</summary>
+    public static string Qwen3GroupsOf16 => Get("synthetic-qwen3-grouped16.gguf", () => Qwen3Groups(16));
+
+    private static GgufBuilder Qwen3Groups(int group) =>
+        Dense("qwen3", 2, 512, _ => GgmlType.Q8_0, 8, heads: group * KvHeads, headDim: 128);
 
     /// <summary>Qwen3 MoE (<c>qwen3moe</c>), shaped like Qwen3-30B-A3B in small: <see cref="MoeLayers"/> layers of
     /// <see cref="MoeExperts"/> experts, top-8, expert FF 256; Q4_K gate/up experts and Q6_K (odd layers) or Q4_K

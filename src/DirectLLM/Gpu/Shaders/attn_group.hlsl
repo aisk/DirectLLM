@@ -7,9 +7,9 @@
 // the empty partial (m = -1e30, l = 0), which attn_combine.hlsl weighs by 0.
 // Chunks split the key list as in attn.hlsl, whose partial results this writes in the same layout for
 // attn_combine.hlsl.
-// Per tile of TC = 32 keys (K and V rows staged in groupshared memory as fp16, rows padded by 16 bytes):
+// Per tile of TC = 32 keys (K and V rows staged in groupshared memory as stored, rows padded by 16 bytes):
 //  1. scores: thread (head pair, cell lane, part) dots 2 heads with cells lane + 8k over the 8-dim blocks
-//     part + 8j of the head dim, holding those query dims in registers; each fp16 K value is converted once for
+//     part + 8j of the head dim, holding those query dims in registers; each K value is converted once for
 //     two heads. The 8 parts' sums meet in groupshared memory;
 //  2. thread (head, cell) adds them up; then takes its head's tile maximum (WAVE = 32: WaveActiveMax, the wave size
 //     pinned by [WaveSize(32)] (cs_6_6) and a wave assumed to be the run of 32 consecutive SV_GroupIndex values that
@@ -18,7 +18,7 @@
 //     factor, a float4 per 4 heads; the V rows replace the K rows (their loads were issued during the previous
 //     tile's P.V);
 //  3. P.V: thread (head quad, dim pair, cell split) accumulates 2 dims of 4 heads over every CS-th cell of the tile
-//     (one dword of V and one float4 of p per cell), each fp16 V value converted once for four heads, with the
+//     (one dword of V and one float4 of p per cell), each V value converted once for four heads, with the
 //     running sums of p.
 // RX 6800, Qwen4-35B-A3B's shapes (SPARSE, 512 tokens x 2048 cells x 16 heads of 256): 4.4 TFLOPS (4 * HD flops per
 // head and cell), against 0.8 for attn.hlsl SPARSE.
