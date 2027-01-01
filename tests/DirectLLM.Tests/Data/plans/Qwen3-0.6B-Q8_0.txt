@@ -1,6 +1,7 @@
 cpu ctx4k: 0/28 head=False experts=on CPU #6766F6C11498413C
 cpu mtp: 0/28 head=False experts=on CPU #6766F6C11498413C
 cpu ctx32k-b512: 0/28 head=False experts=on CPU #9EFE7FB647777F6B
+cpu ctx32k-b512-kv-first-off: 0/28 head=False experts=on CPU #9EFE7FB647777F6B
 cpu sessions3: 0/28 head=False experts=on CPU #47D84CE23EC9FA2E
 cpu half-layers: 0/28 head=False experts=on CPU #6766F6C11498413C
 cpu all-layers: 0/28 head=False experts=on CPU #6766F6C11498413C
@@ -32,6 +33,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 1G ctx4k: 13/28 head=False experts=on CPU #49683825D8223BC0
 1G mtp: 13/28 head=False experts=on CPU #49683825D8223BC0
 1G ctx32k-b512: 1/28 head=True experts=on CPU #34709F541C032702
+1G ctx32k-b512-kv-first-off: 1/28 head=True experts=on CPU #34709F541C032702
 1G sessions3: 3/28 head=True experts=on CPU #D1CD9FB70F51AF47
 1G half-layers: 14/28 head=False experts=on CPU #FAB73BA9C6D50CC7
 1G all-layers: throws OutOfVideoMemoryException: 28 GPU layers need 1132 MiB of video memory, 512 MiB are available; at most 14 layers fit (gpu-layers=14)
@@ -63,6 +65,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 2G ctx4k: 28/28 head=True experts=on CPU #45E396FDDE100535
 2G mtp: 28/28 head=True experts=on CPU #45E396FDDE100535
 2G ctx32k-b512: 7/28 head=True experts=on CPU #6F21BF0EA5713048
+2G ctx32k-b512-kv-first-off: 7/28 head=True experts=on CPU #6F21BF0EA5713048
 2G sessions3: 19/28 head=True experts=on CPU #1B954F1C3A8A8D6F
 2G half-layers: 14/28 head=True experts=on CPU #2851765C62A27AEB
 2G all-layers: 28/28 head=True experts=on CPU #45E396FDDE100535
@@ -94,6 +97,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 4G ctx4k: 28/28 head=True experts=on CPU #331C970A22C75AA8
 4G mtp: 28/28 head=True experts=on CPU #331C970A22C75AA8
 4G ctx32k-b512: 23/28 head=True experts=on CPU #7681348796F69D3D
+4G ctx32k-b512-kv-first-off: 23/28 head=True experts=on CPU #7681348796F69D3D
 4G sessions3: 28/28 head=True experts=on CPU #999E9C0F4F205E4B
 4G half-layers: 14/28 head=True experts=on CPU #A7DEA71509CA561F
 4G all-layers: 28/28 head=True experts=on CPU #331C970A22C75AA8
@@ -125,6 +129,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 6G ctx4k: 28/28 head=True experts=on CPU #7DFC49E0079E759C
 6G mtp: 28/28 head=True experts=on CPU #7DFC49E0079E759C
 6G ctx32k-b512: 28/28 head=True experts=on CPU #12FC8AFB00AC609C
+6G ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #12FC8AFB00AC609C
 6G sessions3: 28/28 head=True experts=on CPU #7FFE116341818ED0
 6G half-layers: 14/28 head=True experts=on CPU #B3E5BA3625A159EA
 6G all-layers: 28/28 head=True experts=on CPU #7DFC49E0079E759C
@@ -156,6 +161,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 10G ctx4k: 28/28 head=True experts=on CPU #FE9A78097A0A511C
 10G mtp: 28/28 head=True experts=on CPU #FE9A78097A0A511C
 10G ctx32k-b512: 28/28 head=True experts=on CPU #79E5D0533A672E37
+10G ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #79E5D0533A672E37
 10G sessions3: 28/28 head=True experts=on CPU #F9D0C77457E73FD1
 10G half-layers: 14/28 head=True experts=on CPU #95951B6353D53234
 10G all-layers: 28/28 head=True experts=on CPU #FE9A78097A0A511C
@@ -187,6 +193,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 14G ctx4k: 28/28 head=True experts=on CPU #637E816EC4D37A36
 14G mtp: 28/28 head=True experts=on CPU #637E816EC4D37A36
 14G ctx32k-b512: 28/28 head=True experts=on CPU #FF5DFA3D344B2202
+14G ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #FF5DFA3D344B2202
 14G sessions3: 28/28 head=True experts=on CPU #681E7B310432E635
 14G half-layers: 14/28 head=True experts=on CPU #CFD95729B3068C33
 14G all-layers: 28/28 head=True experts=on CPU #637E816EC4D37A36
@@ -218,6 +225,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 24G ctx4k: 28/28 head=True experts=on CPU #59F3CCF678540D8A
 24G mtp: 28/28 head=True experts=on CPU #59F3CCF678540D8A
 24G ctx32k-b512: 28/28 head=True experts=on CPU #8319B5468421C0F0
+24G ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #8319B5468421C0F0
 24G sessions3: 28/28 head=True experts=on CPU #077F4817EEFF1398
 24G half-layers: 14/28 head=True experts=on CPU #F8A5BE2061CCD530
 24G all-layers: 28/28 head=True experts=on CPU #59F3CCF678540D8A
@@ -249,6 +257,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 8G-ram8 ctx4k: 28/28 head=True experts=on CPU #B072A9AF8B03CE73
 8G-ram8 mtp: 28/28 head=True experts=on CPU #B072A9AF8B03CE73
 8G-ram8 ctx32k-b512: 28/28 head=True experts=on CPU #22EF642F6C550C5C
+8G-ram8 ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #22EF642F6C550C5C
 8G-ram8 sessions3: 28/28 head=True experts=on CPU #E0C46196B12C62AB
 8G-ram8 half-layers: 14/28 head=True experts=on CPU #CA3310317D62DA87
 8G-ram8 all-layers: 28/28 head=True experts=on CPU #B072A9AF8B03CE73
@@ -280,6 +289,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 14G-ramlimit6 ctx4k: 28/28 head=True experts=on CPU #833B0526FA222F61
 14G-ramlimit6 mtp: 28/28 head=True experts=on CPU #833B0526FA222F61
 14G-ramlimit6 ctx32k-b512: 28/28 head=True experts=on CPU #2148EB141B8CE9B4
+14G-ramlimit6 ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #2148EB141B8CE9B4
 14G-ramlimit6 sessions3: 28/28 head=True experts=on CPU #B425448224051E0C
 14G-ramlimit6 half-layers: 14/28 head=True experts=on CPU #320C9F0CE7D41385
 14G-ramlimit6 all-layers: 28/28 head=True experts=on CPU #833B0526FA222F61
@@ -311,6 +321,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 6G-uma ctx4k: 28/28 head=True experts=on CPU #F01882871D567F99
 6G-uma mtp: 28/28 head=True experts=on CPU #F01882871D567F99
 6G-uma ctx32k-b512: 28/28 head=True experts=on CPU #7677FD0D86916D69
+6G-uma ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #7677FD0D86916D69
 6G-uma sessions3: 28/28 head=True experts=on CPU #69F602C48242241F
 6G-uma half-layers: 14/28 head=True experts=on CPU #5132A283EBBF8026
 6G-uma all-layers: 28/28 head=True experts=on CPU #F01882871D567F99
@@ -342,6 +353,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 14G-dml-unprobed ctx4k: 28/28 head=True experts=on CPU #7BB835C1855DFD7E
 14G-dml-unprobed mtp: 28/28 head=True experts=on CPU #7BB835C1855DFD7E
 14G-dml-unprobed ctx32k-b512: 28/28 head=True experts=on CPU #F2E19F9BFD172928
+14G-dml-unprobed ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #F2E19F9BFD172928
 14G-dml-unprobed sessions3: 28/28 head=True experts=on CPU #F1A953C2184ADA06
 14G-dml-unprobed half-layers: 14/28 head=True experts=on CPU #24A9A926EF57675F
 14G-dml-unprobed all-layers: 28/28 head=True experts=on CPU #7BB835C1855DFD7E
@@ -373,6 +385,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 14G-dml-wins ctx4k: 28/28 head=True experts=on CPU #BD2D8449F61CC8E0
 14G-dml-wins mtp: 28/28 head=True experts=on CPU #BD2D8449F61CC8E0
 14G-dml-wins ctx32k-b512: 28/28 head=True experts=on CPU #D43F9357A200DFCC
+14G-dml-wins ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #D43F9357A200DFCC
 14G-dml-wins sessions3: 28/28 head=True experts=on CPU #DFECAAD5F5F47A8C
 14G-dml-wins half-layers: 14/28 head=True experts=on CPU #E1D6E4169DE06B6C
 14G-dml-wins all-layers: 28/28 head=True experts=on CPU #BD2D8449F61CC8E0
@@ -404,6 +417,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 4G-default-cost ctx4k: 28/28 head=True experts=on CPU #331C970A22C75AA8
 4G-default-cost mtp: 28/28 head=True experts=on CPU #331C970A22C75AA8
 4G-default-cost ctx32k-b512: 23/28 head=True experts=on CPU #7681348796F69D3D
+4G-default-cost ctx32k-b512-kv-first-off: 23/28 head=True experts=on CPU #7681348796F69D3D
 4G-default-cost sessions3: 28/28 head=True experts=on CPU #999E9C0F4F205E4B
 4G-default-cost half-layers: 14/28 head=True experts=on CPU #A7DEA71509CA561F
 4G-default-cost all-layers: 28/28 head=True experts=on CPU #331C970A22C75AA8
@@ -435,6 +449,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 10G-sata ctx4k: 28/28 head=True experts=on CPU #B10591F2B7313058
 10G-sata mtp: 28/28 head=True experts=on CPU #B10591F2B7313058
 10G-sata ctx32k-b512: 28/28 head=True experts=on CPU #E31139525EC51FCF
+10G-sata ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #E31139525EC51FCF
 10G-sata sessions3: 28/28 head=True experts=on CPU #46C5D3441D6C9F0C
 10G-sata half-layers: 14/28 head=True experts=on CPU #5B43D20B11248807
 10G-sata all-layers: 28/28 head=True experts=on CPU #B10591F2B7313058
@@ -466,6 +481,7 @@ cpu agent: 16384 Short mtp=False 0/28 head=False experts=on CPU #CDF67738B8F96CA
 16G-probed ctx4k: 28/28 head=True experts=on CPU #F96605314D0A1A3D
 16G-probed mtp: 28/28 head=True experts=on CPU #F96605314D0A1A3D
 16G-probed ctx32k-b512: 28/28 head=True experts=on CPU #F5C096DC6BB7A3DE
+16G-probed ctx32k-b512-kv-first-off: 28/28 head=True experts=on CPU #F5C096DC6BB7A3DE
 16G-probed sessions3: 28/28 head=True experts=on CPU #67160098AC7A35B7
 16G-probed half-layers: 14/28 head=True experts=on CPU #06D76A890A0FD288
 16G-probed all-layers: 28/28 head=True experts=on CPU #F96605314D0A1A3D

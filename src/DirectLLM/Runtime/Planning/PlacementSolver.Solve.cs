@@ -656,7 +656,48 @@ internal static partial class PlacementSolver
                   "MiB free next to the host-read weights, the page cache and the prefix cache"
                 : null;
 
+    /// <summary>The draft's plan, with the RAM split of <see cref="PlanOptions.KvFirst"/> where it applies.</summary>
     private static PlacementPlan BuildPlan(PlanDraft d)
+    {
+        PlacementPlan off = BuildPlan(d, null, 0);
+        PlanOptions o = d.O;
+        if (off.ExpertSource == ExpertSource.Mmap && off.HostExpertBytes > 0 && off.PrefixCacheBytes > 0)
+        {
+            HostTier less = HostTierOf(d).Less(off.PrefixCacheBytes);
+            ulong budget = off.PrefixCacheBytes;
+            off = off with { BudgetEstimates = new BudgetEstimates(() => BuildPlan(d, less, budget)) };
+        }
+        if (!o.KvFirst || o.PrefixCacheBytes is not null || off.HostExpertBytes == 0 || o.Debug.ExpertArena > 0)
+        {
+            return off with { KvFirst = o.KvFirst };
+        }
+        ulong longest = Math.Max(d.Inv.SnapshotBytes(o.ContextSize, o.Speculation is not null || o.Mtp),
+            PrefixCachePageCacheEntries * off.PrefixEntryBytes);
+        return KvFirstSplit(d.C, d.Count > 0 ? d.HostHw(off.TotalBytes) : d.Hw, HostTierOf(d), HostFixedBytes(d), longest, off,
+            (host, bytes) => BuildPlan(d, host, bytes)) with { KvFirst = true };
+    }
+
+    /// <summary>The host tier of the side the draft decodes on, before any RAM split.</summary>
+    private static HostTier HostTierOf(PlanDraft d) =>
+        d.Count > 0 ? d.Tier : PlanHostTier(d.Inv, d.Hw, d.O, 0, false, ExpertMode.Cpu);
+
+    /// <summary>The host's memory besides the experts: the dense weights the CPU reads, the CPU layers' KV, the vision
+    /// encoder and the LoRA pairs.</summary>
+    private static ulong HostFixedBytes(PlanDraft d)
+    {
+        ModelInventory inv = d.Inv;
+        ulong bytes = inv.EmbeddingBytes + (d.HeadOnGpu ? 0 : inv.HeadTensorBytes) + inv.VisionBytes + inv.LoraBytes;
+        for (int i = d.Count; i < d.Layers; i++)
+        {
+            bytes += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] +
+                     inv.SessionBytes(i, d.O.ContextSize) * (ulong)Math.Max(1, d.O.Sessions);
+        }
+        return bytes;
+    }
+
+    /// <summary>The draft's plan; with <paramref name="split"/>, on that host tier beside a budget of
+    /// <paramref name="splitBytes"/> for parked conversations.</summary>
+    private static PlacementPlan BuildPlan(PlanDraft d, HostTier? split, ulong splitBytes)
     {
         ModelInventory inv = d.Inv;
         ModelConfig c = d.C;
@@ -666,7 +707,7 @@ internal static partial class PlacementSolver
         int count = d.Count, layers = d.Layers, slots = d.Slots;
         bool headOnGpu = d.HeadOnGpu;
         ExpertMode mode = d.Mode;
-        HostTier tier = d.Tier;
+        HostTier tier = count > 0 && split is { } gpuSplit ? gpuSplit : d.Tier;
         DecodeEstimate est = d.Est;
         // super-batch=auto: what the expert cache gave up, when its slots upload a prefill's experts.
         ulong autoSuperBatch = count == layers && (mode == ExpertMode.Cache || d.PrefillSlots > 0)
@@ -678,7 +719,11 @@ internal static partial class PlacementSolver
             : 0;
 
         // CPU only: every expert on the host, with the RAM the same source would have.
-        HostTier cpuTier = PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
+        HostTier cpuTier = count == 0 && split is { } cpuSplit ? cpuSplit : PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
+        if (count > 0 && split is { Source: ExpertSource.Mmap })
+        {
+            cpuTier = cpuTier.Source == ExpertSource.Mmap ? cpuTier.Less(splitBytes) : cpuTier;
+        }
         DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Debug.DecodeMissPolicy, null,
             cpuTier.RamExpertBytes, o.DecodeKeys);
         // The KV the plan reserves: of the start when it lends the rest to the expert cache, else of the full context.
@@ -730,11 +775,27 @@ internal static partial class PlacementSolver
             return Estimate(inv, cost, count, headOnGpu, mode == ExpertMode.Cache && s == 0 ? ExpertMode.Cpu : mode, s,
                 o.Debug.DecodeMissPolicy, null, tier.RamExpertBytes, keys, hit, DecodeUploadsOf(hw, o));
         }
-        if (lends)
+        if (lends || (count > 0 && split is not null))
         {
             est = EstimateAt(o.DecodeKeys, null);
         }
         int slotsFull = SlotsAt(o.ContextSize);
+
+        // The prefix cache's share of the RAM the plan leaves: host items are the dense weights the CPU reads, the
+        // CPU layers' KV, the expert arena, the vision encoder and the LoRA pairs; experts read through the mmap live in
+        // the page cache, which a parked conversation may displace (PrefixCacheAuto).
+        HostTier hostTier = count > 0 ? tier : cpuTier;
+        ulong hostItems = HostFixedBytes(d) +
+                          (hostTier.Source == ExpertSource.Arena ? (ulong)hostTier.ArenaSlots * hostTier.SlotBytes : 0);
+        ulong entryBytes = inv.SnapshotBytes(Math.Min(PlacementPlan.PrefixCacheExampleTokens, o.ContextSize),
+            o.Speculation is not null || o.Mtp);
+        // The page cache the mmap's experts would fill: at most the RAM it has (RamExpertBytes), 0 for a dense model.
+        ulong pageCache = hostTier.Source == ExpertSource.Mmap
+            ? (ulong)Math.Min((double)hostTier.HostExpertBytes, hostTier.RamExpertBytes) : 0;
+        (ulong prefixBytes, string prefixNote) = split is not null ? (splitBytes, "auto, KV first")
+            : PrefixCache(count > 0 ? d.HostHw(total) : hw, o, hostItems, pageCache, entryBytes);
+        static double HostShare(HostTier t) => t.HostExpertBytes == 0 ? 1 : Math.Min(1, t.RamExpertBytes / t.HostExpertBytes);
+
         // The chosen side's estimate with an empty and a full cache, for the plan's report.
         double At(int keys) => AtHit(keys, null);
         double AtHit(int keys, double? hit) => count > 0
@@ -751,29 +812,11 @@ internal static partial class PlacementSolver
                 : inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] + allExperts;
         }
 
-        // The prefix cache's share of the RAM the plan leaves: host items are the dense weights the CPU reads, the
-        // CPU layers' KV, the expert arena, the vision encoder and the LoRA pairs; experts read through the mmap live in
-        // the page cache, which a parked conversation may displace (PrefixCacheAuto).
-        HostTier hostTier = count > 0 ? tier : cpuTier;
-        ulong hostItems = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes) + inv.VisionBytes + inv.LoraBytes +
-                          (hostTier.Source == ExpertSource.Arena ? (ulong)hostTier.ArenaSlots * hostTier.SlotBytes : 0);
-        for (int i = count; i < layers; i++)
-        {
-            hostItems += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] +
-                         inv.SessionBytes(i, o.ContextSize) * (ulong)Math.Max(1, o.Sessions);
-        }
-        ulong entryBytes = inv.SnapshotBytes(Math.Min(PlacementPlan.PrefixCacheExampleTokens, o.ContextSize),
-            o.Speculation is not null || o.Mtp);
-        // The page cache the mmap's experts would fill: at most the RAM it has (RamExpertBytes), 0 for a dense model.
-        ulong pageCache = hostTier.Source == ExpertSource.Mmap
-            ? (ulong)Math.Min((double)hostTier.HostExpertBytes, hostTier.RamExpertBytes) : 0;
-        (ulong prefixBytes, string prefixNote) = PrefixCache(count > 0 ? d.HostHw(total) : hw, o, hostItems, pageCache,
-            entryBytes);
-
         var plan = new PlacementPlan
         {
             PrefixCacheBytes = prefixBytes,
             PrefixCacheNote = prefixNote,
+            KvFirstExpertShare = split is null ? 0 : HostShare(HostTierOf(d)) - HostShare(hostTier),
             PrefixEntryBytes = entryBytes,
             GpuLayers = count,
             LayerCount = layers,

@@ -42,6 +42,9 @@ public sealed record LoadSettings
     /// (<see cref="EngineOptions.PrefixCacheBytes"/>).</summary>
     [JsonPropertyName("prefixCache")] public string? PrefixCache { get; init; }
 
+    /// <summary>Conversations before expert speed (<see cref="EngineOptions.KvFirst"/>, <c>--kv-first</c>); null: on.</summary>
+    [JsonPropertyName("kvFirst")] public bool? KvFirst { get; init; }
+
     /// <summary>The prefix cache's disk tier: "auto", "off" or a size ("16G"); null: auto
     /// (<see cref="EngineOptions.PrefixCacheDiskBytes"/>).</summary>
     [JsonPropertyName("prefixCacheDisk")] public string? PrefixCacheDisk { get; init; }
@@ -141,6 +144,7 @@ public sealed record LoadSettings
             VramLimit = ParseSize(VramLimit),
             RamLimit = ParseSize(RamLimit),
             PrefixCacheBytes = ParsePrefixCache(PrefixCache),
+            KvFirst = KvFirst ?? true,
             PrefixCacheDiskBytes = ParsePrefixCache(PrefixCacheDisk),
             PrefixCacheDiskWriteBytes = ParseDiskWrites(PrefixCacheDiskWrites),
             PrefixCacheDirectory = prefixFolder,

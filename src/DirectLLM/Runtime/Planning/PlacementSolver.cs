@@ -114,6 +114,82 @@ internal static partial class PlacementSolver
         return bytes >= PrefixCacheMin ? (bytes, "auto") : (0, $"less than {PrefixCacheMin >> 20} MiB of RAM to spare after the plan");
     }
 
+    /// <summary>How much worse each speed of <see cref="KvFirstLoss"/> may get for the RAM of parked conversations under
+    /// <see cref="PlanOptions.KvFirst"/>.</summary>
+    public const double KvFirstTolerance = 0.10;
+
+    private const ulong KvFirstStep = 256UL << 20;
+
+    /// <summary>The RAM split of <see cref="PlanOptions.KvFirst"/> (docs/design-prefix-cache.md, "Host memory"): the
+    /// plan with the largest budget for parked conversations, in steps of <see cref="KvFirstStep"/>, that keeps every
+    /// speed of an agent's turn within <see cref="KvFirstTolerance"/> of <paramref name="off"/>, the plan without the
+    /// option (the estimates of <see cref="PlacementPlan.Shown"/>); that plan, with the reason, when no larger budget than its own does. Conversations and host experts
+    /// share the RAM left after <paramref name="fixedBytes"/> (the other host items) and the reserve. The
+    /// conversations ask for <paramref name="longest"/>, at most <see cref="PrefixCacheCap"/>.
+    /// <paramref name="with"/> builds the plan of a host tier and a budget.</summary>
+    internal static PlacementPlan KvFirstSplit(ModelConfig c, HardwareInfo hw, HostTier host, ulong fixedBytes,
+        ulong longest, PlacementPlan off, Func<HostTier, ulong, PlacementPlan> with)
+    {
+        ulong shared = hw.RamAvailable > fixedBytes + HostReserveBytes ? hw.RamAvailable - fixedBytes - HostReserveBytes : 0;
+        if (hw.RamLimit > 0)
+        {
+            shared = Math.Min(shared, hw.RamLimit > fixedBytes ? hw.RamLimit - fixedBytes : 0);
+        }
+        ulong today = off.PrefixCacheBytes, ask = Math.Min(Math.Min(PrefixCacheCap, shared), longest);
+        PlacementPlan against = off.Shown;
+        string? reason = null;
+        for (ulong bytes = ask; bytes >= PrefixCacheMin && bytes > today; bytes = (bytes - 1) / KvFirstStep * KvFirstStep)
+        {
+            HostTier less = host.Less(bytes);
+            if (host.Source == ExpertSource.Arena)
+            {
+                int slots = (int)Math.Min((ulong)host.ArenaSlots, (shared - bytes) / host.SlotBytes);
+                if (slots < ExpertStore.MinSlots(c))
+                {
+                    reason = $"a budget of {bytes >> 20} MiB would leave the RAM expert arena too small";
+                    continue;
+                }
+                less = host with { ArenaSlots = slots, RamExpertBytes = (double)slots * host.SlotBytes };
+            }
+            PlacementPlan plan = with(less, bytes);
+            (double loss, string what) = KvFirstLoss(against, plan);
+            if (loss <= KvFirstTolerance)
+            {
+                string note = plan.KvFirstSplitText(against);
+                // The page cache gives way only as conversations are parked: beside the mmap the plan is the one without
+                // the option with a larger budget, whose cost the shown estimates count.
+                return host.Source == ExpertSource.Arena ? plan with { KvFirstNote = note } : off with
+                {
+                    PrefixCacheBytes = bytes, PrefixCacheNote = plan.PrefixCacheNote, KvFirstNote = note,
+                    BudgetEstimates = new BudgetEstimates(() => plan),
+                };
+            }
+            reason = $"a budget of {bytes >> 20} MiB would slow {what} by an estimated {loss * 100:F0}%";
+        }
+        return reason is null ? off : off with
+        {
+            KvFirstNote = today > 0 ? $"the RAM split is the same as with it off: {reason}"
+                : $"no RAM for parked conversations: {reason}. Long conversations are kept by the hold in VRAM " +
+                  "beside a short request and by the disk cache, if it is on",
+        };
+    }
+
+    /// <summary>The worst relative loss of <paramref name="on"/> against <paramref name="off"/> among decode with the
+    /// context half full and full, a steady agent turn and a cold first request (<see cref="AgentTurn"/>), and which
+    /// it is.</summary>
+    internal static (double Loss, string What) KvFirstLoss(PlacementPlan off, PlacementPlan on)
+    {
+        static double Slower(double off, double on) => off > 0 ? 1 - on / off : 0;
+        static double Longer(double off, double on) => off > 0 && double.IsFinite(off) ? on / off - 1 : 0;
+        return new[]
+        {
+            (Slower(off.SideTokensPerSecond, on.SideTokensPerSecond), "decode with the context half full"),
+            (Slower(off.EstimatedFullTokensPerSecond, on.EstimatedFullTokensPerSecond), "decode with the context full"),
+            (Longer(off.SteadyTurnSeconds, on.SteadyTurnSeconds), "a steady agent turn"),
+            (Longer(off.ColdTurnSeconds, on.ColdTurnSeconds), $"a {AgentTurn.ColdPromptTokens / 1000}K first request"),
+        }.MaxBy(x => x.Item1);
+    }
+
     /// <summary>The prefix cache budget of a plan with <paramref name="hostBytes"/> of host items: the option's, or
     /// <see cref="PrefixCacheAuto"/>.</summary>
     internal static (ulong Bytes, string Note) PrefixCache(HardwareInfo hw, PlanOptions o, ulong hostBytes,
@@ -130,7 +206,11 @@ internal static partial class PlacementSolver
 
     /// <summary>The host side of the experts: which source backs them and how much RAM it has for them.</summary>
     public readonly record struct HostTier(ExpertSource Source, int ArenaSlots, ulong SlotBytes, ulong HostExpertBytes,
-        double RamExpertBytes, string? Note);
+        double RamExpertBytes, string? Note)
+    {
+        /// <summary>The tier with <paramref name="bytes"/> less RAM for the page cache of its experts.</summary>
+        public HostTier Less(ulong bytes) => this with { RamExpertBytes = Math.Max(0, RamExpertBytes - bytes) };
+    }
 
     /// <summary>Picks the host expert source and sizes the arena. Explicit: <paramref name="o"/>.ExpertSource, or a
     /// RAM budget (arena). Auto: the mmap while the host experts the host keeps reading plus the other weights it

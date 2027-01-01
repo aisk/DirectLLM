@@ -121,6 +121,7 @@ public class GoldenPlanTests
         yield return ("ctx4k", o, null);
         yield return ("mtp", o with { Mtp = true }, null);
         yield return ("ctx32k-b512", o with { ContextSize = 32768, MaxBatch = 512 }, null);
+        yield return ("ctx32k-b512-kv-first-off", o with { ContextSize = 32768, MaxBatch = 512, KvFirst = false }, null);
         yield return ("sessions3", o with { Sessions = 3 }, null);
         yield return ("half-layers", o with { Debug = t with { GpuLayers = layers / 2 } }, null);
         yield return ("all-layers", o with { Debug = t with { GpuLayers = layers } }, null);
@@ -214,7 +215,7 @@ public class GoldenPlanTests
 
     private static (string Decision, string Estimate) Line(PlacementPlan p) =>
         ($"{p.GpuLayers}/{p.LayerCount} head={p.HeadOnGpu} experts={p.ExpertModeText} #{Hash(p, Decisions)}",
-            $"{p.EstimatedTokensPerSecond.ToString("R", CultureInfo.InvariantCulture)} #{Hash(p, Estimates)}");
+            $"{p.Shown.EstimatedTokensPerSecond.ToString("R", CultureInfo.InvariantCulture)} #{Hash(p.Shown, Estimates)}");
 
     /// <summary>The fields a plan is compared by: every decision and byte total of the plan, and (<see cref="Estimates"/>) its
     /// estimates at the precision <c>dllm plan</c> prints them. Inputs (the cost model, the adapter name, the stream cost model) and

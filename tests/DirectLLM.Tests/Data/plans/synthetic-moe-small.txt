@@ -1,6 +1,7 @@
 cpu ctx4k: 0/24 head=False experts=on CPU #D8F3C9D3B336A0B4
 cpu mtp: 0/24 head=False experts=on CPU #D8F3C9D3B336A0B4
 cpu ctx32k-b512: 0/24 head=False experts=on CPU #37B1CE36BE52A018
+cpu ctx32k-b512-kv-first-off: 0/24 head=False experts=on CPU #37B1CE36BE52A018
 cpu sessions3: 0/24 head=False experts=on CPU #83242D7395CF2103
 cpu half-layers: 0/24 head=False experts=on CPU #D8F3C9D3B336A0B4
 cpu all-layers: 0/24 head=False experts=on CPU #D8F3C9D3B336A0B4
@@ -32,6 +33,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 1G ctx4k: 14/24 head=False experts=on CPU #3C526A717670B5BC
 1G mtp: 14/24 head=False experts=on CPU #3C526A717670B5BC
 1G ctx32k-b512: 4/24 head=False experts=on CPU #6AAE9B1DA43F70DF
+1G ctx32k-b512-kv-first-off: 4/24 head=False experts=on CPU #6AAE9B1DA43F70DF
 1G sessions3: 9/24 head=False experts=on CPU #8D59B8B3A607D2C6
 1G half-layers: 12/24 head=False experts=on CPU #9395C43E2A8EA7FC
 1G all-layers: throws OutOfVideoMemoryException: 24 GPU layers need 1061 MiB of video memory, 512 MiB are available; at most 14 layers fit (gpu-layers=14)
@@ -63,6 +65,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 2G ctx4k: 24/24 head=True experts=cached (94 slots) #3DFC819FD04D363A
 2G mtp: 24/24 head=True experts=cached (94 slots) #3DFC819FD04D363A
 2G ctx32k-b512: 16/24 head=False experts=on CPU #5A7C9DEDD28CDAFC
+2G ctx32k-b512-kv-first-off: 16/24 head=False experts=on CPU #5A7C9DEDD28CDAFC
 2G sessions3: 24/24 head=True experts=on CPU #EF22029E7E9CE121
 2G half-layers: 12/24 head=False experts=cached (299 slots) #68AE9BF017AA2959
 2G all-layers: 24/24 head=True experts=cached (94 slots) #3DFC819FD04D363A
@@ -94,6 +97,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 4G ctx4k: 24/24 head=True experts=cached (680 slots) #DB2D8417AF2BFCD4
 4G mtp: 24/24 head=True experts=cached (680 slots) #DB2D8417AF2BFCD4
 4G ctx32k-b512: 24/24 head=True experts=cached (656 slots) #DEEE87E51331759C
+4G ctx32k-b512-kv-first-off: 24/24 head=True experts=cached (656 slots) #DEEE87E51331759C
 4G sessions3: 24/24 head=True experts=cached (552 slots) #9BAA50D88C0EDE9D
 4G half-layers: 12/24 head=False experts=cached (896 slots) #96D4471943D7B54D
 4G all-layers: 24/24 head=True experts=cached (680 slots) #DB2D8417AF2BFCD4
@@ -125,6 +129,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 6G ctx4k: 24/24 head=True experts=cached (1277 slots) #517CB637914A134A
 6G mtp: 24/24 head=True experts=cached (1277 slots) #517CB637914A134A
 6G ctx32k-b512: 24/24 head=True experts=cached (1254 slots) #086CBDD9542B39C4
+6G ctx32k-b512-kv-first-off: 24/24 head=True experts=cached (1254 slots) #086CBDD9542B39C4
 6G sessions3: 24/24 head=True experts=cached (1149 slots) #E26C40802F441476
 6G half-layers: 12/24 head=False experts=cached (1494 slots) #58DA3E3E52CDD300
 6G all-layers: 24/24 head=True experts=cached (1277 slots) #517CB637914A134A
@@ -156,6 +161,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 10G ctx4k: 24/24 head=True experts=cached (2519 slots) #5045681C5AE71BBE
 10G mtp: 24/24 head=True experts=cached (2519 slots) #5045681C5AE71BBE
 10G ctx32k-b512: 24/24 head=True experts=cached (2495 slots) #7062E84D3F024378
+10G ctx32k-b512-kv-first-off: 24/24 head=True experts=cached (2495 slots) #7062E84D3F024378
 10G sessions3: 24/24 head=True experts=cached (2391 slots) #9CC60362B5DE84BA
 10G half-layers: 12/24 head=False experts=resident #BC1E1F2CA414D88A
 10G all-layers: 24/24 head=True experts=cached (2519 slots) #5045681C5AE71BBE
@@ -187,6 +193,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 14G ctx4k: 24/24 head=True experts=resident #C867C490A4EE0575
 14G mtp: 24/24 head=True experts=resident #C867C490A4EE0575
 14G ctx32k-b512: 24/24 head=True experts=resident #D690DE652DC519A3
+14G ctx32k-b512-kv-first-off: 24/24 head=True experts=resident #D690DE652DC519A3
 14G sessions3: 24/24 head=True experts=resident #9A0AC82BA64477E5
 14G half-layers: 12/24 head=False experts=resident #145AFCA265755CC5
 14G all-layers: 24/24 head=True experts=resident #C867C490A4EE0575
@@ -218,6 +225,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 24G ctx4k: 24/24 head=True experts=resident #6F5FDF995E9D85A0
 24G mtp: 24/24 head=True experts=resident #6F5FDF995E9D85A0
 24G ctx32k-b512: 24/24 head=True experts=resident #F8BCC8CA56F6F4E6
+24G ctx32k-b512-kv-first-off: 24/24 head=True experts=resident #F8BCC8CA56F6F4E6
 24G sessions3: 24/24 head=True experts=resident #E16330E7615380CC
 24G half-layers: 12/24 head=False experts=resident #7EDE93D81C67C281
 24G all-layers: 24/24 head=True experts=resident #6F5FDF995E9D85A0
@@ -248,7 +256,8 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 24G agent: 32768 Ok mtp=False 24/24 head=True experts=resident #665023C17E37270A
 8G-ram8 ctx4k: 24/24 head=True experts=cached (1891 slots) #8ECE36793583D212
 8G-ram8 mtp: 24/24 head=True experts=cached (1891 slots) #8ECE36793583D212
-8G-ram8 ctx32k-b512: 24/24 head=True experts=cached (1867 slots) #FE5BB4F45A3AB54F
+8G-ram8 ctx32k-b512: 24/24 head=True experts=cached (1867 slots) #57FC699FB5115FFB
+8G-ram8 ctx32k-b512-kv-first-off: 24/24 head=True experts=cached (1867 slots) #FE5BB4F45A3AB54F
 8G-ram8 sessions3: 24/24 head=True experts=cached (1763 slots) #97B3D9F16E810213
 8G-ram8 half-layers: 12/24 head=False experts=resident #0E350D0F846F2095
 8G-ram8 all-layers: 24/24 head=True experts=cached (1891 slots) #8ECE36793583D212
@@ -257,9 +266,9 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 8G-ram8 experts-resident: throws OutOfVideoMemoryException: resident experts need 9216 MiB, 5706 MiB are left after the other weights
 8G-ram8 slots64: 24/24 head=True experts=cached (64 slots) #92A73BD5D35008BF
 8G-ram8 slots3: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
-8G-ram8 dml-on-16k: 24/24 head=True experts=cached (1830 slots) #822CF9BCB2A11838
-8G-ram8 dml-auto-16k: 24/24 head=True experts=cached (1888 slots) #1B0D9815DB5A2CCC
-8G-ram8 dml-off-16k: 24/24 head=True experts=cached (1888 slots) #1B0D9815DB5A2CCC
+8G-ram8 dml-on-16k: 24/24 head=True experts=cached (1830 slots) #94543DE92AF95AB2
+8G-ram8 dml-auto-16k: 24/24 head=True experts=cached (1888 slots) #9BCE2BB0FF0BD4B4
+8G-ram8 dml-off-16k: 24/24 head=True experts=cached (1888 slots) #9BCE2BB0FF0BD4B4
 8G-ram8 stream-on: 24/24 head=True experts=cached (1891 slots) #8ECE36793583D212
 8G-ram8 stream-on-half: 12/24 head=False experts=resident #0E350D0F846F2095
 8G-ram8 stream-off: 24/24 head=True experts=cached (1891 slots) #8ECE36793583D212
@@ -270,16 +279,17 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 8G-ram8 decode-miss-upload: 24/24 head=True experts=cached (1891 slots) #F029081565EB6879
 8G-ram8 speculate-auto: 24/24 head=True experts=cached (1891 slots) #8ECE36793583D212
 8G-ram8 speculate-on-mtp: 24/24 head=True experts=cached (1891 slots) #8ECE36793583D212
-8G-ram8 mtp-dml-on-16k: 24/24 head=True experts=cached (1830 slots) #822CF9BCB2A11838
+8G-ram8 mtp-dml-on-16k: 24/24 head=True experts=cached (1830 slots) #94543DE92AF95AB2
 8G-ram8 vision: 24/24 head=True experts=cached (1758 slots) #84F1AD7B255E5E64
 8G-ram8 vision-mtp: 24/24 head=True experts=cached (1758 slots) #84F1AD7B255E5E64
 8G-ram8 batch: 2048
 8G-ram8 context: 16384
 8G-ram8 context-batch: 16384 batch 1024
-8G-ram8 agent: 32768 Ok mtp=False 24/24 head=True experts=cached (1885 slots) #0A8D102897AB8AAE
+8G-ram8 agent: 32768 Ok mtp=False 24/24 head=True experts=cached (1885 slots) #026766E0E92C8B8A
 14G-ramlimit6 ctx4k: 24/24 head=True experts=resident #24636676C4006D06
 14G-ramlimit6 mtp: 24/24 head=True experts=resident #24636676C4006D06
 14G-ramlimit6 ctx32k-b512: 24/24 head=True experts=resident #6C03F8A9EDFF7EFC
+14G-ramlimit6 ctx32k-b512-kv-first-off: 24/24 head=True experts=resident #6C03F8A9EDFF7EFC
 14G-ramlimit6 sessions3: 24/24 head=True experts=resident #D5B3CB334F7410B2
 14G-ramlimit6 half-layers: 12/24 head=False experts=resident #85ADF970A2E539BD
 14G-ramlimit6 all-layers: 24/24 head=True experts=resident #24636676C4006D06
@@ -311,6 +321,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 6G-uma ctx4k: 24/24 head=True experts=cached (1277 slots) #3F9AA15D44BBE69A
 6G-uma mtp: 24/24 head=True experts=cached (1277 slots) #3F9AA15D44BBE69A
 6G-uma ctx32k-b512: 24/24 head=True experts=cached (1254 slots) #50CF295A73AA67ED
+6G-uma ctx32k-b512-kv-first-off: 24/24 head=True experts=cached (1254 slots) #50CF295A73AA67ED
 6G-uma sessions3: 24/24 head=True experts=cached (1149 slots) #F92EA9E60BEC42B6
 6G-uma half-layers: 12/24 head=False experts=cached (1494 slots) #3FFE68C65A35318D
 6G-uma all-layers: 24/24 head=True experts=cached (1277 slots) #3F9AA15D44BBE69A
@@ -342,6 +353,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 14G-dml-unprobed ctx4k: 24/24 head=True experts=resident #E9147994E0476416
 14G-dml-unprobed mtp: 24/24 head=True experts=resident #E9147994E0476416
 14G-dml-unprobed ctx32k-b512: 24/24 head=True experts=resident #FC370D1C0AF5F1E6
+14G-dml-unprobed ctx32k-b512-kv-first-off: 24/24 head=True experts=resident #FC370D1C0AF5F1E6
 14G-dml-unprobed sessions3: 24/24 head=True experts=resident #FD55A51108197B0D
 14G-dml-unprobed half-layers: 12/24 head=False experts=resident #313CD8493C6C82E1
 14G-dml-unprobed all-layers: 24/24 head=True experts=resident #E9147994E0476416
@@ -373,6 +385,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 14G-dml-wins ctx4k: 24/24 head=True experts=resident #DDF8946A63F8B73D
 14G-dml-wins mtp: 24/24 head=True experts=resident #DDF8946A63F8B73D
 14G-dml-wins ctx32k-b512: 24/24 head=True experts=resident #6E64BAEBDD7CD56E
+14G-dml-wins ctx32k-b512-kv-first-off: 24/24 head=True experts=resident #6E64BAEBDD7CD56E
 14G-dml-wins sessions3: 24/24 head=True experts=resident #85177D2B01F91154
 14G-dml-wins half-layers: 12/24 head=False experts=resident #78FBBEE4C9ED6899
 14G-dml-wins all-layers: 24/24 head=True experts=resident #DDF8946A63F8B73D
@@ -404,6 +417,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 4G-default-cost ctx4k: 24/24 head=True experts=cached (680 slots) #DB2D8417AF2BFCD4
 4G-default-cost mtp: 24/24 head=True experts=cached (680 slots) #DB2D8417AF2BFCD4
 4G-default-cost ctx32k-b512: 24/24 head=True experts=cached (656 slots) #DEEE87E51331759C
+4G-default-cost ctx32k-b512-kv-first-off: 24/24 head=True experts=cached (656 slots) #DEEE87E51331759C
 4G-default-cost sessions3: 24/24 head=True experts=cached (552 slots) #9BAA50D88C0EDE9D
 4G-default-cost half-layers: 12/24 head=False experts=cached (896 slots) #96D4471943D7B54D
 4G-default-cost all-layers: 24/24 head=True experts=cached (680 slots) #DB2D8417AF2BFCD4
@@ -435,6 +449,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 10G-sata ctx4k: 24/24 head=True experts=cached (2519 slots) #E7E85C8B68D6F0A2
 10G-sata mtp: 24/24 head=True experts=cached (2519 slots) #E7E85C8B68D6F0A2
 10G-sata ctx32k-b512: 24/24 head=True experts=cached (2495 slots) #08C55ED402E28877
+10G-sata ctx32k-b512-kv-first-off: 24/24 head=True experts=cached (2495 slots) #08C55ED402E28877
 10G-sata sessions3: 24/24 head=True experts=cached (2391 slots) #F37DCCC098F4395A
 10G-sata half-layers: 12/24 head=False experts=resident #AC50EC3CB5B34C5A
 10G-sata all-layers: 24/24 head=True experts=cached (2519 slots) #E7E85C8B68D6F0A2
@@ -466,6 +481,7 @@ cpu agent: 16384 Short mtp=False 0/24 head=False experts=on CPU #CAB117DD7C06483
 16G-probed ctx4k: 24/24 head=True experts=resident #E57FBA1959AC790E
 16G-probed mtp: 24/24 head=True experts=resident #E57FBA1959AC790E
 16G-probed ctx32k-b512: 24/24 head=True experts=resident #1EBE9D69D9171814
+16G-probed ctx32k-b512-kv-first-off: 24/24 head=True experts=resident #1EBE9D69D9171814
 16G-probed sessions3: 24/24 head=True experts=resident #FCCAC01D17B94DB5
 16G-probed half-layers: 12/24 head=False experts=resident #C934BC60C53A993E
 16G-probed all-layers: 24/24 head=True experts=resident #E57FBA1959AC790E

@@ -159,6 +159,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial string DiskWritesText { get; private set; } = "";
 
+    /// <summary>Conversations before expert speed (<see cref="LoadSettings.KvFirst"/>).</summary>
+    [ObservableProperty]
+    public partial bool KvFirst { get; set; } = true;
+
     /// <summary>The hot-expert preload after a load (<see cref="LoadSettings.HotExperts"/>).</summary>
     [ObservableProperty]
     public partial bool HotExperts { get; set; } = true;
@@ -749,6 +753,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         PrefixCacheDiskWrites = load.PrefixCacheDiskWrites ?? "auto";
         PrefixCacheDir = load.PrefixCacheDir ?? "";
         HotExperts = load.HotExperts ?? true;
+        KvFirst = load.KvFirst ?? true;
         Speculative = load.Speculative ?? "auto";
         DebugKeys = string.Join(", ", load.Debug);
         LoraPath = load.Lora.FirstOrDefault()?.Path ?? "";
@@ -789,6 +794,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             PrefixCacheDiskScope = DiskModeIndex == DiskModeHeads ? "heads" : null,
             PrefixCacheDiskWrites = Text(PrefixCacheDiskWrites),
             PrefixCacheDir = Text(PrefixCacheDir),
+            KvFirst = KvFirst ? null : false,
             HotExperts = HotExperts ? null : false, // on is the default: stored as no value
             Speculative = (Text(Speculative) ?? "auto").ToLowerInvariant(),
             Debug = Runtime.DebugKeys.Split(DebugKeys).ToArray(),

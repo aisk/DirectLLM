@@ -34,6 +34,19 @@ internal sealed record SpeculationEstimate(double TokensPerSecond, double LowTok
         (Adaptive ? ", auto: plain steps where drafts lose" : "") + ")";
 }
 
+/// <summary>The estimates of a plan with its prefix cache budget full (<see cref="PlacementPlan.Shown"/>), made when first
+/// shown. Not part of the plan's identity, like <see cref="DecodeEstimator"/>.</summary>
+internal sealed class BudgetEstimates(Func<PlacementPlan> build)
+{
+    private readonly Lazy<PlacementPlan> _plan = new(build);
+
+    public PlacementPlan Plan => _plan.Value;
+
+    public override bool Equals(object? obj) => obj is BudgetEstimates;
+
+    public override int GetHashCode() => 0;
+}
+
 /// <summary>The solver's decision. Dense: the first <see cref="GpuLayers"/> layers on the GPU (like -ngl), the head
 /// too when all are. MoE: GPU layers keep attention, norms and router resident; their routed experts are resident,
 /// cached in <see cref="ExpertSlots"/> VRAM slots, or computed on the CPU (<see cref="ExpertMode"/>).</summary>
@@ -246,6 +259,61 @@ internal sealed record PlacementPlan
     /// <summary>How <see cref="PrefixCacheBytes"/> was chosen: "auto", "off", "set" (given), or why auto is 0.</summary>
     public string PrefixCacheNote { get; init; } = "off";
 
+    /// <summary>Conversations come before expert speed (<see cref="EngineOptions.KvFirst"/>).</summary>
+    public bool KvFirst { get; init; }
+
+    /// <summary>The share of the host experts that lost its RAM to parked conversations
+    /// (<see cref="PlacementSolver.KvFirstSplit"/>): read from the SSD when needed, in the decode and prefill estimates.</summary>
+    public double KvFirstExpertShare { get; init; }
+
+    /// <summary>The plan with the RAM its prefix cache budget takes from the experts' page cache counted in the estimates;
+    /// null where the budget takes none. For <see cref="Shown"/> alone.</summary>
+    internal BudgetEstimates? BudgetEstimates { get; init; }
+
+    /// <summary>This plan with the estimates to show: those of <see cref="BudgetEstimates"/>, so that plans with
+    /// different budgets compare on one basis. What a choice reads (the GPU or the CPU, the context, the batch, the
+    /// agent fit, a recommendation) are the estimates of the plan itself, which count the page cache as the experts'
+    /// alone: the budget is a ceiling, and the store may be empty.</summary>
+    internal PlacementPlan Shown => BudgetEstimates?.Plan is not { } p ? this : this with
+    {
+        BudgetEstimates = null,
+        EstimatedTokensPerSecond = p.EstimatedTokensPerSecond,
+        EstimatedCpuTokensPerSecond = p.EstimatedCpuTokensPerSecond,
+        EstimatedEmptyTokensPerSecond = p.EstimatedEmptyTokensPerSecond,
+        EstimatedFullTokensPerSecond = p.EstimatedFullTokensPerSecond,
+        EstimatedHitRate = p.EstimatedHitRate,
+        EstimatedFullHitRate = p.EstimatedFullHitRate,
+        EstimatedRamHitRate = p.EstimatedRamHitRate,
+        VramReadPerToken = p.VramReadPerToken,
+        PcieBytesPerToken = p.PcieBytesPerToken,
+        RamReadPerToken = p.RamReadPerToken,
+        SsdReadPerToken = p.SsdReadPerToken,
+        Speculation = p.Speculation,
+        Estimator = p.Estimator,
+        Prefill = p.Prefill,
+    };
+
+    /// <summary>What <see cref="KvFirst"/> did to the RAM, or why nothing; null where it does not apply.</summary>
+    public string? KvFirstNote { get; init; }
+
+    /// <summary>The plan's line about <see cref="KvFirst"/>.</summary>
+    public string KvFirstText =>
+        KvFirst ? "on (recommended for agents): " + (KvFirstNote ?? "the RAM split is the same as with it off") : "off";
+
+    /// <summary>What the RAM split of <see cref="PlacementSolver.KvFirstSplit"/> gave and costs against
+    /// <paramref name="off"/>.</summary>
+    internal string KvFirstSplitText(PlacementPlan off)
+    {
+        static string G(double b) => $"{b / (1UL << 30):F1} GiB";
+        string rest = ExpertSource == ExpertSource.Arena
+            ? $", {G(ArenaBytes)} for experts ({G(off.ArenaBytes)} with it off)"
+            : KvFirstExpertShare > 0
+                ? $", from the experts' page cache (the SSD serves {G(KvFirstExpertShare * HostExpertBytes)} of them when it is full)"
+                : ", the experts keep theirs";
+        return $"{G(PrefixCacheBytes)} of RAM for parked conversations{rest}; est. decode {SideTokensPerSecond:F1} tok/s with " +
+               $"the context half full ({off.SideTokensPerSecond:F1} with it off), an agent turn {SteadyTurnSeconds:F1} s ({off.SteadyTurnSeconds:F1})";
+    }
+
     /// <summary>Host bytes of one parked conversation of <see cref="PrefixCacheExampleTokens"/> tokens.</summary>
     public ulong PrefixEntryBytes { get; init; }
 
@@ -310,7 +378,7 @@ internal sealed record PlacementPlan
         EstimatedPrefillTokensPerSecond(Math.Min(AgentTurn.ColdPromptTokens, ContextSize - 1), 0);
 
     /// <summary>The decode estimate of the plan's side with the context half full.</summary>
-    private double SideTokensPerSecond => GpuLayers > 0 ? EstimatedTokensPerSecond : EstimatedCpuTokensPerSecond;
+    internal double SideTokensPerSecond => GpuLayers > 0 ? EstimatedTokensPerSecond : EstimatedCpuTokensPerSecond;
 
     /// <summary>Estimated seconds of a cold first request (<see cref="AgentTurn.ColdPromptTokens"/> from position
     /// 0, at most the context) before the first token.</summary>
@@ -331,21 +399,21 @@ internal sealed record PlacementPlan
     /// <summary>The speed warnings of an agent plan (docs/design.md, "Agent turns, speed lines and fit"): decode
     /// with the context full under <see cref="ContextSize.AgentDecodeWarn"/> or the cold first request's prefill under
     /// <see cref="ContextSize.AgentPrefillWarn"/>, both counted (times <see cref="ContextSize.AgentSafetyFactor"/>).</summary>
-    public IReadOnlyList<string> AgentSpeedWarnings
+    public IReadOnlyList<string> AgentSpeedWarnings => AgentWarningsOf(this);
+
+    /// <summary>The warnings that apply to <paramref name="choice"/>, with this plan's figures (<see cref="Shown"/>).</summary>
+    internal IReadOnlyList<string> AgentWarningsOf(PlacementPlan choice)
     {
-        get
+        var list = new List<string>();
+        if (choice.SlowAgentDecode)
         {
-            var list = new List<string>();
-            if (SlowAgentDecode)
-            {
-                list.Add($"decode with the context full est. {EstimatedFullTokensPerSecond:F1} tok/s");
-            }
-            if (SlowAgentPrefill)
-            {
-                list.Add($"prefill est. {EstimatedColdPrefillTokensPerSecond:F0} tok/s: a {AgentTurn.ColdPromptTokens / 1000}K first request about {ColdTurnSeconds:F0} s");
-            }
-            return list;
+            list.Add($"decode with the context full est. {EstimatedFullTokensPerSecond:F1} tok/s");
         }
+        if (choice.SlowAgentPrefill)
+        {
+            list.Add($"prefill est. {EstimatedColdPrefillTokensPerSecond:F0} tok/s: a {AgentTurn.ColdPromptTokens / 1000}K first request about {ColdTurnSeconds:F0} s");
+        }
+        return list;
     }
 
     /// <summary>The decode warning of <see cref="AgentSpeedWarnings"/> applies.</summary>
@@ -486,7 +554,9 @@ internal sealed record PlacementPlan
 
     public string ExpertModeText => Experts.ToString();
 
-    public string Describe()
+    public string Describe() => Shown.Describe(AutoUsesGpu);
+
+    private string Describe(bool usesGpu)
     {
         static string M(ulong b) => $"{b / (1024.0 * 1024):F0} MiB";
         var s = new StringBuilder();
@@ -576,6 +646,7 @@ internal sealed record PlacementPlan
                          (ExpertSource == ExpertSource.Arena ? " (unbuffered reads)" : ""));
         }
         s.AppendLine($"Prefix cache: {PrefixCacheText}");
+        s.AppendLine($"KV first: {KvFirstText}");
         foreach (string note in Notes)
         {
             s.AppendLine("Note: " + note);
@@ -584,7 +655,7 @@ internal sealed record PlacementPlan
         s.AppendLine($"Cost model: {CostModel}");
         s.Append($"Estimated decode: {EstimatedTokensPerSecond:F1} tok/s with the context half full ({EstimatedEmptyTokensPerSecond:F1} empty, " +
                  $"{EstimatedFullTokensPerSecond:F1} full; CPU only: {EstimatedCpuTokensPerSecond:F1} tok/s) -> " +
-                 (AutoUsesGpu ? "GPU" : "CPU") + (CostModel.Calibrated ? "" : " (uncalibrated estimate)"));
+                 (usesGpu ? "GPU" : "CPU") + (CostModel.Calibrated ? "" : " (uncalibrated estimate)"));
         if (Speculation is { } spec)
         {
             s.AppendLine();

@@ -1636,6 +1636,18 @@
   <data name="Settings_KeepInTray.Content" xml:space="preserve">
     <value>關閉視窗後繼續在系統匣中執行（伺服器開啟或正在下載時）</value>
   </data>
+  <data name="Settings_KvFirstHint.Text" xml:space="preserve">
+    <value>處理短要求時保留長對話，隨時可以繼續；在對速度影響很小時，為對話分配更多記憶體。建議程式碼代理使用</value>
+  </data>
+  <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
+    <value>對話優先</value>
+  </data>
+  <data name="Settings_KvFirstSwitch.OffContent" xml:space="preserve">
+    <value>關</value>
+  </data>
+  <data name="Settings_KvFirstSwitch.OnContent" xml:space="preserve">
+    <value>開</value>
+  </data>
   <data name="Settings_LanguageBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>顯示語言</value>
   </data>

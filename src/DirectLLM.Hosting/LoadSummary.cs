@@ -53,7 +53,7 @@ public sealed record LoadSummary
             Where = where,
             Memory = MemoryLine(engine),
             AgentFit = engine.Placement?.AgentFit,
-            FullTokensPerSecond = engine.Placement?.EstimatedFullTokensPerSecond ?? 0,
+            FullTokensPerSecond = engine.Placement?.Shown.EstimatedFullTokensPerSecond ?? 0,
         };
     }
 

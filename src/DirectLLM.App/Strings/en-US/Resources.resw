@@ -1770,6 +1770,19 @@ Result:
   <data name="Settings_KeepInTray.Content" xml:space="preserve">
     <value>Keep running in the tray when the window is closed (while the server is on or a download runs)</value>
   </data>
+  <data name="Settings_KvFirstHint.Text" xml:space="preserve">
+    <value>Keeps a long conversation ready beside short requests, and gives conversations RAM where it costs little speed. Recommended for code agents</value>
+  </data>
+  <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
+    <value>Conversations first</value>
+    <comment>--kv-first: a long conversation is held in video memory beside a short request; RAM goes to conversations before the model's experts where that is nearly free.</comment>
+  </data>
+  <data name="Settings_KvFirstSwitch.OffContent" xml:space="preserve">
+    <value>Off</value>
+  </data>
+  <data name="Settings_KvFirstSwitch.OnContent" xml:space="preserve">
+    <value>On</value>
+  </data>
   <data name="Settings_LanguageBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>Display language</value>
   </data>

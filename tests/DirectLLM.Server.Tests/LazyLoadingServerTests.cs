@@ -53,6 +53,8 @@ public class LazyLoadingServerTests
             Assert.Equal("my-model", (string?)health["model"]);
             Assert.Null(health["memory"]);
             Assert.Null(health["device"]);
+            Assert.True(health.AsObject().ContainsKey("kv_first"));
+            Assert.Null(health["kv_first"]);
             JsonNode models = JsonNode.Parse(await fx.Client.GetStringAsync("/v1/models"))!;
             Assert.Equal("my-model", (string?)models["data"]![0]!["id"]);
             Assert.Null(models["data"]![0]!["meta"]);
@@ -193,6 +195,7 @@ public class LazyLoadingServerTests
         health = await Health(fx.Client);
         Assert.Equal("ok", (string?)health["status"]);
         Assert.StartsWith("cpu", (string?)health["device"]);
+        Assert.True((bool?)health["kv_first"]);
         Assert.Equal(TinyModel.Context, (int)JsonNode.Parse(await fx.Client.GetStringAsync("/v1/models"))!["data"]![0]!["meta"]!["n_ctx"]!);
         Assert.Equal(1, loads);
         Assert.Equal(2, fx.Generator.Calls.Count);

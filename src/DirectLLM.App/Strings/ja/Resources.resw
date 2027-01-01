@@ -1636,6 +1636,18 @@
   <data name="Settings_KeepInTray.Content" xml:space="preserve">
     <value>ウィンドウを閉じても通知領域で実行を続ける（サーバーがオンの間、またはダウンロード中）</value>
   </data>
+  <data name="Settings_KvFirstHint.Text" xml:space="preserve">
+    <value>短い要求の間も長い会話をすぐ続けられるように保ち、速度への影響が小さい場合は会話に RAM を割り当てます。コードエージェントにおすすめです</value>
+  </data>
+  <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
+    <value>会話を優先</value>
+  </data>
+  <data name="Settings_KvFirstSwitch.OffContent" xml:space="preserve">
+    <value>オフ</value>
+  </data>
+  <data name="Settings_KvFirstSwitch.OnContent" xml:space="preserve">
+    <value>オン</value>
+  </data>
   <data name="Settings_LanguageBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>表示言語</value>
   </data>

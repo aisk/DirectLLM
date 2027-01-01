@@ -17,11 +17,12 @@ internal static partial class PlacementSolver
         int floor = Math.Min(ContextSize.AutoFloor, ceiling);
         int aim = Math.Min(target, ceiling);
         int minimum = Math.Min(ContextSize.AgentMinimum, aim);
-        PlacementPlan? Try(int ctx, PlanOptions with)
+        // The RAM split of KV first does not move the context; the speed warnings read the plan with it.
+        PlacementPlan? Try(int ctx, PlanOptions with, bool split = false)
         {
             try
             {
-                return Solve(inv, hardware(ctx), with with { ContextSize = ctx });
+                return Solve(inv, hardware(ctx), with with { ContextSize = ctx, KvFirst = split && o.KvFirst });
             }
             catch (OutOfVideoMemoryException)
             {
@@ -36,7 +37,7 @@ internal static partial class PlacementSolver
         AgentFit FitOf(int ctx, PlacementPlan? p) =>
             ctx < ContextSize.AgentShortFloor && ctx < aim ? AgentFit.Unfit
             : ctx < minimum ? AgentFit.Short
-            : p is not null && p.AgentSpeedWarnings.Count > 0 ? AgentFit.Slow
+            : p is not null && (Try(ctx, o, split: true) ?? p).AgentSpeedWarnings.Count > 0 ? AgentFit.Slow
             : AgentFit.Ok;
 
         PlacementPlan? at = Try(floor, o);

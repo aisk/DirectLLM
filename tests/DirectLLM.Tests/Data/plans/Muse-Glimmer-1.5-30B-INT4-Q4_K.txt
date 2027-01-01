@@ -1,6 +1,7 @@
 cpu ctx4k: 0/52 head=False experts=on CPU #A9FF9C49D93333F3
 cpu mtp: 0/52 head=False experts=on CPU #A9FF9C49D93333F3
 cpu ctx32k-b512: 0/52 head=False experts=on CPU #E1B33C9C8EA26FAD
+cpu ctx32k-b512-kv-first-off: 0/52 head=False experts=on CPU #E1B33C9C8EA26FAD
 cpu sessions3: 0/52 head=False experts=on CPU #DF3EBC5CBF1D08DC
 cpu half-layers: 0/52 head=False experts=on CPU #A9FF9C49D93333F3
 cpu all-layers: 0/52 head=False experts=on CPU #A9FF9C49D93333F3
@@ -32,6 +33,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 1G ctx4k: 1/52 head=False experts=on CPU #D1408419B6B4F9E0
 1G mtp: 1/52 head=False experts=on CPU #D1408419B6B4F9E0
 1G ctx32k-b512: 1/52 head=False experts=on CPU #A420CC8152309564
+1G ctx32k-b512-kv-first-off: 1/52 head=False experts=on CPU #A420CC8152309564
 1G sessions3: 1/52 head=False experts=on CPU #E8C6640A12F7DB2D
 1G half-layers: throws OutOfVideoMemoryException: 26 GPU layers need 6986 MiB of video memory, 512 MiB are available; at most 1 layers fit (gpu-layers=1)
 1G all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 512 MiB are available; at most 1 layers fit (gpu-layers=1)
@@ -63,6 +65,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 2G ctx4k: 5/52 head=False experts=on CPU #3321FE84A467B18C
 2G mtp: 5/52 head=False experts=on CPU #3321FE84A467B18C
 2G ctx32k-b512: 4/52 head=False experts=on CPU #89CC2EDC276789B0
+2G ctx32k-b512-kv-first-off: 4/52 head=False experts=on CPU #89CC2EDC276789B0
 2G sessions3: 5/52 head=False experts=on CPU #24F68A9A5D9F8F2F
 2G half-layers: throws OutOfVideoMemoryException: 26 GPU layers need 6986 MiB of video memory, 1536 MiB are available; at most 5 layers fit (gpu-layers=5)
 2G all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 1536 MiB are available; at most 5 layers fit (gpu-layers=5)
@@ -94,6 +97,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 4G ctx4k: 13/52 head=False experts=on CPU #78EAE06C94AEE937
 4G mtp: 13/52 head=False experts=on CPU #78EAE06C94AEE937
 4G ctx32k-b512: 12/52 head=False experts=on CPU #5707AE76675CD9E3
+4G ctx32k-b512-kv-first-off: 12/52 head=False experts=on CPU #5707AE76675CD9E3
 4G sessions3: 12/52 head=False experts=on CPU #EC8819E48A668F9D
 4G half-layers: throws OutOfVideoMemoryException: 26 GPU layers need 6986 MiB of video memory, 3584 MiB are available; at most 13 layers fit (gpu-layers=13)
 4G all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 3584 MiB are available; at most 13 layers fit (gpu-layers=13)
@@ -125,6 +129,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 6G ctx4k: 20/52 head=False experts=on CPU #D7EE93FEDFBEC8FA
 6G mtp: 20/52 head=False experts=on CPU #D7EE93FEDFBEC8FA
 6G ctx32k-b512: 19/52 head=False experts=on CPU #18995CC84E76B76C
+6G ctx32k-b512-kv-first-off: 19/52 head=False experts=on CPU #18995CC84E76B76C
 6G sessions3: 20/52 head=False experts=on CPU #839513718FFA636D
 6G half-layers: throws OutOfVideoMemoryException: 26 GPU layers need 6986 MiB of video memory, 5632 MiB are available; at most 20 layers fit (gpu-layers=20)
 6G all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 5632 MiB are available; at most 20 layers fit (gpu-layers=20)
@@ -156,6 +161,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 10G ctx4k: 35/52 head=False experts=on CPU #67696A52C203197E
 10G mtp: 35/52 head=False experts=on CPU #67696A52C203197E
 10G ctx32k-b512: 33/52 head=False experts=on CPU #50151D2329253F37
+10G ctx32k-b512-kv-first-off: 33/52 head=False experts=on CPU #50151D2329253F37
 10G sessions3: 34/52 head=False experts=on CPU #96D508B9160FFCBE
 10G half-layers: 26/52 head=True experts=on CPU #2C14CE9F88A9AD4C
 10G all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 9420 MiB are available; at most 35 layers fit (gpu-layers=35)
@@ -187,6 +193,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 14G ctx4k: 49/52 head=False experts=on CPU #C7E6921C9482905E
 14G mtp: 49/52 head=False experts=on CPU #C7E6921C9482905E
 14G ctx32k-b512: 47/52 head=False experts=on CPU #FC20B2047E913F87
+14G ctx32k-b512-kv-first-off: 47/52 head=False experts=on CPU #FC20B2047E913F87
 14G sessions3: 45/52 head=True experts=on CPU #0AD1D1C7772E3F5D
 14G half-layers: 26/52 head=True experts=on CPU #0AF56722F0184ED0
 14G all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 13189 MiB are available; at most 49 layers fit (gpu-layers=49)
@@ -218,6 +225,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 24G ctx4k: 52/52 head=True experts=on CPU #EF7AC25ADD333D27
 24G mtp: 52/52 head=True experts=on CPU #EF7AC25ADD333D27
 24G ctx32k-b512: 52/52 head=True experts=on CPU #B9ADF6FDD84A1F64
+24G ctx32k-b512-kv-first-off: 52/52 head=True experts=on CPU #B9ADF6FDD84A1F64
 24G sessions3: 52/52 head=True experts=on CPU #834944951CE5B1E3
 24G half-layers: 26/52 head=True experts=on CPU #95FB475187FAB1DE
 24G all-layers: 52/52 head=True experts=on CPU #EF7AC25ADD333D27
@@ -249,6 +257,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 8G-ram8 ctx4k: 28/52 head=False experts=on CPU #6F8C7DDC5922038B
 8G-ram8 mtp: 28/52 head=False experts=on CPU #6F8C7DDC5922038B
 8G-ram8 ctx32k-b512: 26/52 head=False experts=on CPU #9458443D492E1DA4
+8G-ram8 ctx32k-b512-kv-first-off: 26/52 head=False experts=on CPU #9458443D492E1DA4
 8G-ram8 sessions3: 27/52 head=False experts=on CPU #A8003DE3ABB6C9C0
 8G-ram8 half-layers: 26/52 head=False experts=on CPU #49B6489849B62021
 8G-ram8 all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 7536 MiB are available; at most 28 layers fit (gpu-layers=28)
@@ -280,6 +289,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 14G-ramlimit6 ctx4k: 49/52 head=False experts=on CPU #F0EFFC5CE838C5AD
 14G-ramlimit6 mtp: 49/52 head=False experts=on CPU #F0EFFC5CE838C5AD
 14G-ramlimit6 ctx32k-b512: 47/52 head=False experts=on CPU #46164B44E15D9E92
+14G-ramlimit6 ctx32k-b512-kv-first-off: 47/52 head=False experts=on CPU #46164B44E15D9E92
 14G-ramlimit6 sessions3: 45/52 head=True experts=on CPU #D3875B196FCE04FB
 14G-ramlimit6 half-layers: 26/52 head=True experts=on CPU #E57E0B12B3C9FC55
 14G-ramlimit6 all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 13189 MiB are available; at most 49 layers fit (gpu-layers=49)
@@ -311,6 +321,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 6G-uma ctx4k: 20/52 head=False experts=on CPU #0B9F04BAAE048349
 6G-uma mtp: 20/52 head=False experts=on CPU #0B9F04BAAE048349
 6G-uma ctx32k-b512: 19/52 head=False experts=on CPU #9A2BE349ADB32023
+6G-uma ctx32k-b512-kv-first-off: 19/52 head=False experts=on CPU #9A2BE349ADB32023
 6G-uma sessions3: 20/52 head=False experts=on CPU #22E995027E3CD2A5
 6G-uma half-layers: throws OutOfVideoMemoryException: 26 GPU layers need 6986 MiB of video memory, 5632 MiB are available; at most 20 layers fit (gpu-layers=20)
 6G-uma all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 5632 MiB are available; at most 20 layers fit (gpu-layers=20)
@@ -342,6 +353,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 14G-dml-unprobed ctx4k: 49/52 head=False experts=on CPU #CD21148C6E112923
 14G-dml-unprobed mtp: 49/52 head=False experts=on CPU #CD21148C6E112923
 14G-dml-unprobed ctx32k-b512: 47/52 head=False experts=on CPU #8829C1EAC798E751
+14G-dml-unprobed ctx32k-b512-kv-first-off: 47/52 head=False experts=on CPU #8829C1EAC798E751
 14G-dml-unprobed sessions3: 45/52 head=True experts=on CPU #EA622D006F3A416A
 14G-dml-unprobed half-layers: 26/52 head=True experts=on CPU #8B900B5093EEA70D
 14G-dml-unprobed all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 13189 MiB are available; at most 49 layers fit (gpu-layers=49)
@@ -373,6 +385,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 14G-dml-wins ctx4k: 49/52 head=False experts=on CPU #E0C2A8CD0424B48F
 14G-dml-wins mtp: 49/52 head=False experts=on CPU #E0C2A8CD0424B48F
 14G-dml-wins ctx32k-b512: 47/52 head=False experts=on CPU #8829C1EAC798E751
+14G-dml-wins ctx32k-b512-kv-first-off: 47/52 head=False experts=on CPU #8829C1EAC798E751
 14G-dml-wins sessions3: 45/52 head=True experts=on CPU #B4F1CA70FD49A45E
 14G-dml-wins half-layers: 26/52 head=True experts=on CPU #5774FA3B5E8685F0
 14G-dml-wins all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 13189 MiB are available; at most 49 layers fit (gpu-layers=49)
@@ -404,6 +417,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 4G-default-cost ctx4k: 13/52 head=False experts=on CPU #78EAE06C94AEE937
 4G-default-cost mtp: 13/52 head=False experts=on CPU #78EAE06C94AEE937
 4G-default-cost ctx32k-b512: 12/52 head=False experts=on CPU #5707AE76675CD9E3
+4G-default-cost ctx32k-b512-kv-first-off: 12/52 head=False experts=on CPU #5707AE76675CD9E3
 4G-default-cost sessions3: 12/52 head=False experts=on CPU #EC8819E48A668F9D
 4G-default-cost half-layers: throws OutOfVideoMemoryException: 26 GPU layers need 6986 MiB of video memory, 3584 MiB are available; at most 13 layers fit (gpu-layers=13)
 4G-default-cost all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 3584 MiB are available; at most 13 layers fit (gpu-layers=13)
@@ -435,6 +449,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 10G-sata ctx4k: 35/52 head=False experts=on CPU #424A86819EFF2426
 10G-sata mtp: 35/52 head=False experts=on CPU #424A86819EFF2426
 10G-sata ctx32k-b512: 33/52 head=False experts=on CPU #79C5E3C29E9222FD
+10G-sata ctx32k-b512-kv-first-off: 33/52 head=False experts=on CPU #79C5E3C29E9222FD
 10G-sata sessions3: 34/52 head=False experts=on CPU #782E556B0605DD4E
 10G-sata half-layers: 26/52 head=True experts=on CPU #D3016E641E6941B3
 10G-sata all-layers: throws OutOfVideoMemoryException: 52 GPU layers need 14590 MiB of video memory, 9420 MiB are available; at most 35 layers fit (gpu-layers=35)
@@ -466,6 +481,7 @@ cpu agent: 131072 Slow mtp=False 0/52 head=False experts=on CPU #BD6E68BAE86EC9C
 16G-probed ctx4k: 52/52 head=True experts=on CPU #14FC613A7CC4347D
 16G-probed mtp: 52/52 head=True experts=on CPU #14FC613A7CC4347D
 16G-probed ctx32k-b512: 50/52 head=True experts=on CPU #91E1F12950DC1351
+16G-probed ctx32k-b512-kv-first-off: 50/52 head=True experts=on CPU #91E1F12950DC1351
 16G-probed sessions3: 51/52 head=True experts=on CPU #2309FE24809146EE
 16G-probed half-layers: 26/52 head=True experts=on CPU #1022A12764188EFD
 16G-probed all-layers: 52/52 head=True experts=on CPU #14FC613A7CC4347D

@@ -1,6 +1,7 @@
 cpu ctx4k: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
 cpu mtp: 0/8 head=False experts=on CPU #107E4A58EEE507D6
 cpu ctx32k-b512: 0/8 head=False experts=on CPU #17BDD216C63005BD
+cpu ctx32k-b512-kv-first-off: 0/8 head=False experts=on CPU #17BDD216C63005BD
 cpu sessions3: 0/8 head=False experts=on CPU #0D57F514C7C3EECC
 cpu half-layers: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
 cpu all-layers: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
@@ -32,6 +33,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 1G ctx4k: 8/8 head=True experts=resident #578143B5F54D5EFF
 1G mtp: 8/8 head=True experts=resident #75489FFA1E9120F2
 1G ctx32k-b512: 8/8 head=True experts=resident #E5E4F71125980BF3
+1G ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #E5E4F71125980BF3
 1G sessions3: 8/8 head=True experts=resident #8B44C7EFEE26EDEA
 1G half-layers: 4/8 head=False experts=resident #C7EEDE60A53B8FB6
 1G all-layers: 8/8 head=True experts=resident #578143B5F54D5EFF
@@ -63,6 +65,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 2G ctx4k: 8/8 head=True experts=resident #C8948C40E4983C55
 2G mtp: 8/8 head=True experts=resident #6A2F6FA9F46614BC
 2G ctx32k-b512: 8/8 head=True experts=resident #D52EDD2A105259E1
+2G ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #D52EDD2A105259E1
 2G sessions3: 8/8 head=True experts=resident #A78C65970E5D2D4B
 2G half-layers: 4/8 head=False experts=resident #606EE282DBBD06B3
 2G all-layers: 8/8 head=True experts=resident #C8948C40E4983C55
@@ -94,6 +97,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 4G ctx4k: 8/8 head=True experts=resident #45258A767952DDA5
 4G mtp: 8/8 head=True experts=resident #BD57C98F2F204823
 4G ctx32k-b512: 8/8 head=True experts=resident #AAB6F69BBEA912A3
+4G ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #AAB6F69BBEA912A3
 4G sessions3: 8/8 head=True experts=resident #E72950377B3FB8BA
 4G half-layers: 4/8 head=False experts=resident #1155363781F52A41
 4G all-layers: 8/8 head=True experts=resident #45258A767952DDA5
@@ -125,6 +129,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 6G ctx4k: 8/8 head=True experts=resident #4DC5E8D165ECEB5E
 6G mtp: 8/8 head=True experts=resident #16ECE0DF36715CBF
 6G ctx32k-b512: 8/8 head=True experts=resident #F79557E5275C1019
+6G ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #F79557E5275C1019
 6G sessions3: 8/8 head=True experts=resident #461F41B1898FD921
 6G half-layers: 4/8 head=False experts=resident #111445B6D81DCE7D
 6G all-layers: 8/8 head=True experts=resident #4DC5E8D165ECEB5E
@@ -156,6 +161,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 10G ctx4k: 8/8 head=True experts=resident #B8CBE4FECBF2AA93
 10G mtp: 8/8 head=True experts=resident #086F9E38131AE35C
 10G ctx32k-b512: 8/8 head=True experts=resident #DCCE6C990ED5E7E8
+10G ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #DCCE6C990ED5E7E8
 10G sessions3: 8/8 head=True experts=resident #B5124DC9D45B3DA7
 10G half-layers: 4/8 head=False experts=resident #3BE3CD51640CD393
 10G all-layers: 8/8 head=True experts=resident #B8CBE4FECBF2AA93
@@ -187,6 +193,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 14G ctx4k: 8/8 head=True experts=resident #4632B730DB22751C
 14G mtp: 8/8 head=True experts=resident #FF9F0CC3D5C293CD
 14G ctx32k-b512: 8/8 head=True experts=resident #EED7A593A1B1EE40
+14G ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #EED7A593A1B1EE40
 14G sessions3: 8/8 head=True experts=resident #DDA631EEF868EE84
 14G half-layers: 4/8 head=False experts=resident #F4EF5C91D9ED8631
 14G all-layers: 8/8 head=True experts=resident #4632B730DB22751C
@@ -218,6 +225,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 24G ctx4k: 8/8 head=True experts=resident #3822C6A08A1E93EF
 24G mtp: 8/8 head=True experts=resident #649B9443152A1342
 24G ctx32k-b512: 8/8 head=True experts=resident #0034EF05BE7980FB
+24G ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #0034EF05BE7980FB
 24G sessions3: 8/8 head=True experts=resident #0414E8BF7EED2257
 24G half-layers: 4/8 head=False experts=resident #1629A4CF5B278092
 24G all-layers: 8/8 head=True experts=resident #3822C6A08A1E93EF
@@ -249,6 +257,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 8G-ram8 ctx4k: 8/8 head=True experts=resident #6497548DA7B8FAB4
 8G-ram8 mtp: 8/8 head=True experts=resident #64FC63D60E8AFF8D
 8G-ram8 ctx32k-b512: 8/8 head=True experts=resident #D40445D3A257724D
+8G-ram8 ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #D40445D3A257724D
 8G-ram8 sessions3: 8/8 head=True experts=resident #723BAEDE2B0D122A
 8G-ram8 half-layers: 4/8 head=False experts=resident #D072BC7224E8BA41
 8G-ram8 all-layers: 8/8 head=True experts=resident #6497548DA7B8FAB4
@@ -280,6 +289,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 14G-ramlimit6 ctx4k: 8/8 head=True experts=resident #E4A30B859611A63B
 14G-ramlimit6 mtp: 8/8 head=True experts=resident #3099091BFBE832B9
 14G-ramlimit6 ctx32k-b512: 8/8 head=True experts=resident #589131DE218151B6
+14G-ramlimit6 ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #589131DE218151B6
 14G-ramlimit6 sessions3: 8/8 head=True experts=resident #DA4CA6BBDA045B71
 14G-ramlimit6 half-layers: 4/8 head=False experts=resident #54C2CDF5D0D71E92
 14G-ramlimit6 all-layers: 8/8 head=True experts=resident #E4A30B859611A63B
@@ -311,6 +321,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 6G-uma ctx4k: 8/8 head=True experts=resident #E30D36E92007E404
 6G-uma mtp: 8/8 head=True experts=resident #995CB18FDB39D176
 6G-uma ctx32k-b512: 8/8 head=True experts=resident #29498AEBBE0F1CB3
+6G-uma ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #29498AEBBE0F1CB3
 6G-uma sessions3: 8/8 head=True experts=resident #DCB111DB2EDDFE13
 6G-uma half-layers: 4/8 head=False experts=resident #FEAECCB82E62E36B
 6G-uma all-layers: 8/8 head=True experts=resident #E30D36E92007E404
@@ -342,6 +353,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 14G-dml-unprobed ctx4k: 8/8 head=True experts=resident #2E120865C880E4C1
 14G-dml-unprobed mtp: 8/8 head=True experts=resident #2108A6251D5E948E
 14G-dml-unprobed ctx32k-b512: 8/8 head=True experts=resident #3C0A47C3F0482031
+14G-dml-unprobed ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #3C0A47C3F0482031
 14G-dml-unprobed sessions3: 8/8 head=True experts=resident #71C2FBBF05CDD55E
 14G-dml-unprobed half-layers: 4/8 head=False experts=resident #BAD08CD5B94F0B18
 14G-dml-unprobed all-layers: 8/8 head=True experts=resident #2E120865C880E4C1
@@ -373,6 +385,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 14G-dml-wins ctx4k: 8/8 head=True experts=resident #4D116DC4BD2F6ADC
 14G-dml-wins mtp: 8/8 head=True experts=resident #ECD71845FA033A08
 14G-dml-wins ctx32k-b512: 8/8 head=True experts=resident #716F4788931046C2
+14G-dml-wins ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #716F4788931046C2
 14G-dml-wins sessions3: 8/8 head=True experts=resident #3E7629AA40985F92
 14G-dml-wins half-layers: 4/8 head=False experts=resident #A81BFAA2D438E781
 14G-dml-wins all-layers: 8/8 head=True experts=resident #4D116DC4BD2F6ADC
@@ -404,6 +417,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 4G-default-cost ctx4k: 8/8 head=True experts=resident #45258A767952DDA5
 4G-default-cost mtp: 8/8 head=True experts=resident #BD57C98F2F204823
 4G-default-cost ctx32k-b512: 8/8 head=True experts=resident #AAB6F69BBEA912A3
+4G-default-cost ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #AAB6F69BBEA912A3
 4G-default-cost sessions3: 8/8 head=True experts=resident #E72950377B3FB8BA
 4G-default-cost half-layers: 4/8 head=False experts=resident #1155363781F52A41
 4G-default-cost all-layers: 8/8 head=True experts=resident #45258A767952DDA5
@@ -435,6 +449,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 10G-sata ctx4k: 8/8 head=True experts=resident #FCB3CF9EF18398C6
 10G-sata mtp: 8/8 head=True experts=resident #7C99B18790309D61
 10G-sata ctx32k-b512: 8/8 head=True experts=resident #D0B57531C416F5B2
+10G-sata ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #D0B57531C416F5B2
 10G-sata sessions3: 8/8 head=True experts=resident #04D9B1E4CA1346B5
 10G-sata half-layers: 4/8 head=False experts=resident #B2D51B5F72659289
 10G-sata all-layers: 8/8 head=True experts=resident #FCB3CF9EF18398C6
@@ -466,6 +481,7 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 16G-probed ctx4k: 8/8 head=True experts=resident #76977EF600DF0BF2
 16G-probed mtp: 8/8 head=True experts=resident #DC6CD67DD4328C99
 16G-probed ctx32k-b512: 8/8 head=True experts=resident #D4FF409C6525EE17
+16G-probed ctx32k-b512-kv-first-off: 8/8 head=True experts=resident #D4FF409C6525EE17
 16G-probed sessions3: 8/8 head=True experts=resident #5161DC1F9535FE09
 16G-probed half-layers: 4/8 head=False experts=resident #595B9AFFDDF8FE4B
 16G-probed all-layers: 8/8 head=True experts=resident #76977EF600DF0BF2

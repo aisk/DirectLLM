@@ -67,9 +67,11 @@ public sealed record EngineOptions
     /// else the most bytes it holds. Without it a conversation can still be held in VRAM (<see cref="KvFirst"/>).</summary>
     public long? PrefixCacheBytes { get; init; }
 
-    /// <summary>Keep conversations before expert speed: where the KV cache and the expert caches compete for memory,
-    /// the KV cache wins. A long conversation stays in VRAM while a short request runs beside it in a temporary KV, which
-    /// borrows expert-cache pages until it ends. Recommended for agents; on by default.</summary>
+    /// <summary>Keep conversations before expert speed. A long conversation stays in VRAM while a short request runs beside
+    /// it in a temporary KV, which borrows expert-cache pages until it ends; and with an automatic
+    /// <see cref="PrefixCacheBytes"/> parked conversations take RAM from a MoE model's experts where the plan estimates an
+    /// agent's turn at most 10% slower (often nowhere, on a PC whose RAM the experts fill). Recommended for agents; on by
+    /// default.</summary>
     public bool KvFirst { get; init; } = true;
 
     /// <summary>Disk for the prefix cache (docs/design-prefix-cache.md): long prefixes (an agent's system prompt

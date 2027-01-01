@@ -46,7 +46,7 @@ public class GpuEnginePlanTests(GpuFixture gpu)
         PlacementPlan built = Assert.IsType<PlacementPlan>(engine.Placement);
         Assert.Equal(planned.Notes, built.Notes);
         // The prefix cache's auto budget follows the free RAM, which FixedVram does not fix.
-        Assert.Equal(planned with { Notes = built.Notes, PrefixCacheBytes = built.PrefixCacheBytes, PrefixCacheNote = built.PrefixCacheNote }, built);
+        Assert.Equal(planned with { Notes = built.Notes, PrefixCacheBytes = built.PrefixCacheBytes, PrefixCacheNote = built.PrefixCacheNote, KvFirstNote = built.KvFirstNote }, built);
         Assert.Equal(planned.LayerCount, built.GpuLayers);
     }
 }

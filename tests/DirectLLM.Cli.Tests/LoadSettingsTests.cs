@@ -118,6 +118,19 @@ public class LoadSettingsTests
     }
 
     [Fact]
+    public void KvFirstMapsFromTheFlagAndTheSettings()
+    {
+        foreach (string command in new[] { "run -m model.gguf -p hi", "serve -m model.gguf", "plan -m model.gguf" })
+        {
+            Assert.True(CliOptions.ToEngineOptions(Program.BuildRoot().Parse(command)).KvFirst);
+            Assert.True(CliOptions.ToEngineOptions(Program.BuildRoot().Parse(command + " --kv-first on")).KvFirst);
+            Assert.False(CliOptions.ToEngineOptions(Program.BuildRoot().Parse(command + " --kv-first off")).KvFirst);
+        }
+        Assert.NotEmpty(Program.BuildRoot().Parse("serve -m model.gguf --kv-first maybe").Errors);
+        Assert.False(JsonSerializer.Deserialize<LoadSettings>("""{ "kvFirst": false }""")!.ToEngineOptions().KvFirst);
+    }
+
+    [Fact]
     public void TheDailyDiskWriteCapMapsFromTheFlagAndTheSettings()
     {
         EngineOptions cli = CliOptions.ToEngineOptions(Program.BuildRoot().Parse("serve -m model.gguf --prefix-cache-disk-writes 32G"));

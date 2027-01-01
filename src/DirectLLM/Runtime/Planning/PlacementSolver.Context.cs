@@ -22,6 +22,7 @@ internal static partial class PlacementSolver
     internal static (int Context, string Note) ChooseContext(ModelInventory inv, Func<int, HardwareInfo> hardware,
         PlanOptions o, int ceiling)
     {
+        o = o with { KvFirst = false }; // the RAM split does not move the context
         int floor = Math.Min(ContextSize.AutoFloor, ceiling);
         PlacementPlan? Try(int ctx)
         {
@@ -111,6 +112,7 @@ internal static partial class PlacementSolver
     internal static (int Context, int Batch, string Note) ChooseContextAndBatch(ModelInventory inv,
         Func<int, HardwareInfo> hardware, PlanOptions o, int ceiling)
     {
+        o = o with { KvFirst = false };
         (int context, string note) = ChooseContext(inv, hardware, o, ceiling);
         int Batch(int ctx) => ChooseBatch(inv, hardware(ctx), o with { ContextSize = ctx });
         int batch = Batch(context);

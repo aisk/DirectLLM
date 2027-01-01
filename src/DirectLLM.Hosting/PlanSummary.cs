@@ -191,7 +191,7 @@ public sealed record PlanSummary
     internal static PlanSummary From(PlanReport report, string path, string? goal = null, PlanReport? agent = null)
     {
         goal ??= GoalOf(report);
-        PlacementPlan plan = report.Plan;
+        PlacementPlan plan = report.Plan, shown = plan.Shown; // choices read the plan, figures are the shown ones
         ModelInventory inventory = report.Inventory;
         ModelConfig c = inventory.Config;
         HardwareInfo hw = report.Hardware;
@@ -226,10 +226,10 @@ public sealed record PlanSummary
             RamBytes = plan.RamBytes,
             RamFreeBytes = hw.RamAvailable,
             ContextSize = plan.ContextSize,
-            EstimatedTokensPerSecond = gpu ? plan.EstimatedTokensPerSecond : plan.EstimatedCpuTokensPerSecond,
-            EstimatedCpuTokensPerSecond = plan.EstimatedCpuTokensPerSecond,
+            EstimatedTokensPerSecond = gpu ? shown.EstimatedTokensPerSecond : shown.EstimatedCpuTokensPerSecond,
+            EstimatedCpuTokensPerSecond = shown.EstimatedCpuTokensPerSecond,
             // The speculative estimate is of the plan's side: none when a GPU plan loses to the CPU.
-            EstimatedSpeculativeTokensPerSecond = gpu || plan.GpuLayers == 0 ? plan.Speculation?.TokensPerSecond ?? 0 : 0,
+            EstimatedSpeculativeTokensPerSecond = gpu || plan.GpuLayers == 0 ? shown.Speculation?.TokensPerSecond ?? 0 : 0,
             Calibrated = hw.Cost.Calibrated,
             SsdUncalibrated = hw.Cost.Calibrated && !hw.Cost.SsdCalibrated,
             Fit = Recommender.FitOf(plan),
@@ -239,17 +239,17 @@ public sealed record PlanSummary
             Goal = goal,
             AgentFit = plan.AgentFit,
             AgentCost = plan.AgentCost,
-            EmptyTokensPerSecond = gpu || plan.GpuLayers == 0 ? plan.EstimatedEmptyTokensPerSecond : plan.EstimatedCpuTokensPerSecond,
-            FullTokensPerSecond = gpu || plan.GpuLayers == 0 ? plan.EstimatedFullTokensPerSecond : plan.EstimatedCpuTokensPerSecond,
-            ColdPrefillTokensPerSecond = plan.EstimatedColdPrefillTokensPerSecond,
-            ColdTurnSeconds = plan.ColdTurnSeconds,
-            SteadyTurnSeconds = plan.SteadyTurnSeconds,
-            AgentWarnings = warn ? plan.AgentSpeedWarnings : [],
+            EmptyTokensPerSecond = gpu || plan.GpuLayers == 0 ? shown.EstimatedEmptyTokensPerSecond : shown.EstimatedCpuTokensPerSecond,
+            FullTokensPerSecond = gpu || plan.GpuLayers == 0 ? shown.EstimatedFullTokensPerSecond : shown.EstimatedCpuTokensPerSecond,
+            ColdPrefillTokensPerSecond = shown.EstimatedColdPrefillTokensPerSecond,
+            ColdTurnSeconds = shown.ColdTurnSeconds,
+            SteadyTurnSeconds = shown.SteadyTurnSeconds,
+            AgentWarnings = warn ? shown.AgentWarningsOf(plan) : [],
             SlowAgentDecode = warn && plan.SlowAgentDecode,
             SlowAgentPrefill = warn && plan.SlowAgentPrefill,
             AgentAlternative = plan.AgentFit is null && goal == "auto" && plan.ContextSize < ContextSize_.AgentMinimum &&
                                agent?.Plan is { } a && a.ContextSize > plan.ContextSize
-                ? (a.ContextSize, a.EstimatedTokensPerSecond)
+                ? (a.ContextSize, a.Shown.EstimatedTokensPerSecond)
                 : null,
         };
     }

@@ -35,7 +35,7 @@ internal static class EstimateText
     /// <summary>"est. 41 tok/s · Fits entirely in VRAM" ("rough est." when this PC is not calibrated).</summary>
     public static string Line(Estimate e, bool rough)
     {
-        string speed = Speed(e.TokensPerSecond, e.SpeculativeTokensPerSecond);
+        string speed = Speed(e.ShownTokensPerSecond, e.SpeculativeTokensPerSecond);
         return rough ? Loc.Format("Models_EstimateRough", speed, FitSentence(e)) : Loc.Format("Models_Estimate", speed, FitSentence(e));
     }
 

@@ -153,7 +153,7 @@ public sealed class QuantInfoViewModel
         {
             return size;
         }
-        string a = Recommender.Speed(self.TokensPerSecond), b = Recommender.Speed(other.TokensPerSecond);
+        string a = Recommender.Speed(self.ShownTokensPerSecond), b = Recommender.Speed(other.ShownTokensPerSecond);
         return rough ? Loc.Format("Quant_CompareSpeedRough", size, a, b) : Loc.Format("Quant_CompareSpeed", size, a, b);
     }
 }

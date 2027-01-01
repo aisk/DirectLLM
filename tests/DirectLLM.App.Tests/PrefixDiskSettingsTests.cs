@@ -144,6 +144,24 @@ public class PrefixDiskSettingsTests
     }
 
     [Fact]
+    public async Task TheKvFirstSwitchIsSavedAndReadBack()
+    {
+        using var dir = new TempDir();
+        var (settings, _, _, store) = await MakeAsync(dir);
+        Assert.True(settings.KvFirst);
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Null(store.Load().Load.KvFirst);
+        Assert.True(store.Load().EngineOptionsFor("m.gguf").KvFirst);
+
+        settings.KvFirst = false;
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.False(store.Load().Load.KvFirst);
+        Assert.False(store.Load().EngineOptionsFor("m.gguf").KvFirst);
+        var (again, _, _, _) = await MakeAsync(dir);
+        Assert.False(again.KvFirst);
+    }
+
+    [Fact]
     public async Task TheDiskSizeIsValidated()
     {
         using var dir = new TempDir();

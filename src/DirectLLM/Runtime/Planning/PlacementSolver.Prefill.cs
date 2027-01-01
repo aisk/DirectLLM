@@ -298,6 +298,20 @@ internal static partial class PlacementSolver
                         gpu += GpuLayer(lastAttention, Math.Min(GpuMtpHead.MaxRowsCap, n - r), b + r, withExperts: true, mtpLayer: true);
                     }
                 }
+                if (p.KvFirstExpertShare > 0)
+                {
+                    // The host experts whose RAM parked conversations took: each is read from the SSD before the upload or
+                    // the CPU's GEMM. The worst case, until a run measures it: VRAM holds none of them.
+                    double onCpu = 0;
+                    for (int i = 0; i < layers; i++)
+                    {
+                        onCpu += i >= count || !gpuExperts ? Touched(group) * inv.ExpertBytes[i] : 0;
+                    }
+                    t += new PrefillTerms(0, 0, 0, 0)
+                    {
+                        Ssd = p.KvFirstExpertShare * (uploadedBytes + onCpu) / m.SsdRandomBandwidth,
+                    };
+                }
                 // On the copy queue the uploads run beside the GPU's kernels, hidden up to a share of the GEMM time.
                 double overlap = !p.ExpertCopyQueue || streaming ? 0 : ahead ? k.RouteAheadOverlap : k.CopyQueueOverlap;
                 t += gpu + new PrefillTerms(0, 0, Math.Max(0, uploads - overlap * gpu.Gemm), 0, uploadedBytes);
@@ -339,10 +353,14 @@ internal static partial class PlacementSolver
 internal readonly record struct PrefillTerms(double Gemm, double Attention, double Uploads, double Cpu,
     double UploadedBytes = 0)
 {
-    public double Total => Gemm + Attention + Uploads + Cpu;
+    /// <summary>Reads of experts from the SSD that KV first adds (<see cref="PlacementPlan.KvFirstExpertShare"/>).</summary>
+    public double Ssd { get; init; }
 
-    /// <summary>The largest term: "GEMM", "attention", "uploads" or "CPU".</summary>
+    public double Total => Gemm + Attention + Uploads + Cpu + Ssd;
+
+    /// <summary>The largest term: "GEMM", "attention", "uploads", "CPU" or "SSD".</summary>
     public string Bound =>
+        Ssd > Math.Max(Math.Max(Gemm, Attention), Math.Max(Uploads, Cpu)) ? "SSD" :
         Gemm >= Attention && Gemm >= Uploads && Gemm >= Cpu ? "GEMM"
         : Attention >= Uploads && Attention >= Cpu ? "attention"
         : Uploads >= Cpu ? "uploads"
@@ -350,7 +368,7 @@ internal readonly record struct PrefillTerms(double Gemm, double Attention, doub
 
     public static PrefillTerms operator +(PrefillTerms a, PrefillTerms b) =>
         new(a.Gemm + b.Gemm, a.Attention + b.Attention, a.Uploads + b.Uploads, a.Cpu + b.Cpu,
-            a.UploadedBytes + b.UploadedBytes);
+            a.UploadedBytes + b.UploadedBytes) { Ssd = a.Ssd + b.Ssd };
 }
 
 /// <summary>The fitted constants of the prefill estimate (<see cref="PlacementSolver.PrefillOf"/>). <see cref="Fitted"/>

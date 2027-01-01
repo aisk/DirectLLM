@@ -290,8 +290,8 @@ internal static class ModelCommands
             yield return Recommender.NoteText(note);
         }
         yield return $"Speeds are {(rec.Rough ? "rough " : "")}estimates of decode at a short context on this PC, not measurements.";
-        if (rec.All.Any(e => e.Error is null && Recommender.SpeculativeSpeed(e.TokensPerSecond, e.SpeculativeTokensPerSecond) is not null) ||
-            rec.Untracked.Any(u => u.Error is null && Recommender.SpeculativeSpeed(u.TokensPerSecond, u.SpeculativeTokensPerSecond) is not null))
+        if (rec.All.Any(e => e.Error is null && Recommender.SpeculativeSpeed(e.ShownTokensPerSecond, e.SpeculativeTokensPerSecond) is not null) ||
+            rec.Untracked.Any(u => u.Error is null && Recommender.SpeculativeSpeed(u.ShownTokensPerSecond, u.SpeculativeTokensPerSecond) is not null))
         {
             yield return Recommender.SpeculationNote;
         }
@@ -309,7 +309,7 @@ internal static class ModelCommands
                 : e.Counted < Recommender.FloorTokensPerSecond ? "too slow here"
                 : "";
             yield return $"{e.Entry.Id.PadRight(idWidth)} {e.Entry.Name,-18} {e.Entry.Quant,-7} {Format.GiB(e.Entry.Size),8} " +
-                         $"{(e.Error is null ? Recommender.ShortSpeed(e.TokensPerSecond, e.SpeculativeTokensPerSecond) : "-"),10}  {e.FitLabel,-17} {status}".TrimEnd();
+                         $"{(e.Error is null ? Recommender.ShortSpeed(e.ShownTokensPerSecond, e.SpeculativeTokensPerSecond) : "-"),10}  {e.FitLabel,-17} {status}".TrimEnd();
         }
         if (hidden > 0)
         {
@@ -323,7 +323,7 @@ internal static class ModelCommands
             yield return $"{"Model",-45} {"Size",8} {"Est. tok/s",10}  {"Fit",-17} Path";
             foreach (LocalEstimate u in rec.Untracked)
             {
-                string speed = u.Error is null ? Recommender.ShortSpeed(u.TokensPerSecond, u.SpeculativeTokensPerSecond) : "-";
+                string speed = u.Error is null ? Recommender.ShortSpeed(u.ShownTokensPerSecond, u.SpeculativeTokensPerSecond) : "-";
                 string where = u.Error is null ? u.Model.Path : $"{u.Model.Path} (cannot plan: {u.Error})";
                 if (u.Model.NameTwin is { } twin)
                 {

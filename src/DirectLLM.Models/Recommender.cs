@@ -115,12 +115,16 @@ public sealed record Estimate
     /// <summary>The cost model's decode estimate (tok/s), short context.</summary>
     public double TokensPerSecond { get; init; }
 
+    /// <summary><see cref="TokensPerSecond"/> as shown: with the plan's prefix cache budget counted
+    /// (<see cref="PlacementPlan.Shown"/>). The picks read <see cref="TokensPerSecond"/>.</summary>
+    public double ShownTokensPerSecond => Plan?.BudgetEstimates is null ? TokensPerSecond : Plan.Shown.EstimatedTokensPerSecond;
+
     /// <summary>The estimate with speculative decoding (<see cref="PlacementPlan.Speculation"/>); 0 when the model
     /// does not speculate here. Shown beside <see cref="TokensPerSecond"/>, never counted.</summary>
-    public double SpeculativeTokensPerSecond => Plan?.Speculation?.TokensPerSecond ?? 0;
+    public double SpeculativeTokensPerSecond => Plan?.Shown.Speculation?.TokensPerSecond ?? 0;
 
     /// <summary>"44 tok/s (50 with speculation)" (<see cref="Recommender.SpeedText"/>).</summary>
-    public string SpeedText => Recommender.SpeedText(TokensPerSecond, SpeculativeTokensPerSecond);
+    public string SpeedText => Recommender.SpeedText(ShownTokensPerSecond, SpeculativeTokensPerSecond);
 
     public FitKind Fit { get; init; }
 
@@ -165,7 +169,7 @@ public sealed record Estimate
 
     /// <summary>"64K, est. 18 tok/s full" for the agent plan; empty without one.</summary>
     public string AgentText => AgentPlan is { } p
-        ? $"{p.ContextSize / 1024}K, est. {Recommender.Speed(p.EstimatedFullTokensPerSecond)} tok/s full"
+        ? $"{p.ContextSize / 1024}K, est. {Recommender.Speed(p.Shown.EstimatedFullTokensPerSecond)} tok/s full"
         : "";
 }
 
@@ -175,7 +179,11 @@ public sealed record LocalEstimate
     public required LocalModel Model { get; init; }
     internal PlacementPlan? Plan { get; init; }
     public double TokensPerSecond { get; init; }
-    public double SpeculativeTokensPerSecond => Plan?.Speculation?.TokensPerSecond ?? 0;
+
+    /// <summary><see cref="TokensPerSecond"/> as shown (<see cref="Estimate.ShownTokensPerSecond"/>).</summary>
+    public double ShownTokensPerSecond => Plan?.BudgetEstimates is null ? TokensPerSecond : Plan.Shown.EstimatedTokensPerSecond;
+
+    public double SpeculativeTokensPerSecond => Plan?.Shown.Speculation?.TokensPerSecond ?? 0;
     public FitKind Fit { get; init; }
     public string? Error { get; init; }
     public string FitLabel => Recommender.FitLabel(Fit);

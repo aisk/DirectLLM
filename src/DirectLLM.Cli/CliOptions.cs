@@ -108,7 +108,8 @@ internal static class CliOptions
     public static readonly Option<string?> PrefixCacheDiskWrites = new("--prefix-cache-disk-writes") { Description = "The most the disk prefix cache writes in a day (UTC), to spare the SSD: auto (twice its size) or a size such as 32G. Counted in its folder, across restarts and for every process; past it only system prompts and tools are written" };
     public static readonly Option<string?> PrefixCacheDir = new("--prefix-cache-dir") { Description = "The disk prefix cache's folder (default: %LOCALAPPDATA%\\DirectLLM\\prefix-cache); put it on your fastest drive" };
     public static readonly Option<string?> HotExperts = new("--hot-experts") { Description = "on or off (default: on for run and serve, off for the dev measurement commands): after a load, upload the experts a MoE model's VRAM cache held last time while the engine is idle, so the first reply decodes at the warm speed (the lists are kept in %LOCALAPPDATA%\\DirectLLM\\hot-experts)" };
-    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, PrefixCacheDisk, PrefixCacheDiskWrites, PrefixCacheDir, HotExperts, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
+    public static readonly Option<string?> KvFirst = new("--kv-first") { Description = "on or off: keep conversations before expert speed. A long conversation stays in VRAM beside a short request, and parked ones take RAM from a MoE model's experts where the plan estimates an agent's turn at most 10% slower (often nowhere, when the experts fill the RAM; dllm plan says). Recommended for agents; on by default" };
+    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, KvFirst, PrefixCacheDisk, PrefixCacheDiskWrites, PrefixCacheDir, HotExperts, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -124,6 +125,7 @@ internal static class CliOptions
         ReasoningEffort.CompletionSources.Add([.. ReasoningEfforts.Names]);
         Check(ReasoningEffort, v => LoadSettings.Default with { ReasoningEffort = v }, nameof(LoadSettings.ReasoningEffort));
         HotExperts.AcceptOnlyFromAmong("on", "off");
+        KvFirst.AcceptOnlyFromAmong("on", "off");
         Check(Threads, v => LoadSettings.Default with { Threads = v }, nameof(LoadSettings.Threads));
         Check(SpeculativeDepth,v => LoadSettings.Default with { SpeculativeDepth = v }, nameof(LoadSettings.SpeculativeDepth));
         Check(Device, v => LoadSettings.Default with { Device = v }, nameof(LoadSettings.Device));
@@ -206,6 +208,7 @@ internal static class CliOptions
         VramLimit = r.GetValue(VramLimit),
         RamLimit = r.GetValue(RamLimit),
         PrefixCache = r.GetValue(PrefixCache),
+        KvFirst = r.GetValue(KvFirst) is { } kv ? LoadSettings.ParseSwitch(kv) : null,
         PrefixCacheDisk = r.GetValue(PrefixCacheDisk),
         PrefixCacheDiskWrites = r.GetValue(PrefixCacheDiskWrites),
         PrefixCacheDir = r.GetValue(PrefixCacheDir),

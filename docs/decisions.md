@@ -783,6 +783,62 @@ From llama.cpp's server (`--cache-ram`, read at 196ccf48f) come saving before lo
 
 The times on real models are not measured yet.
 
+## KV first: the hold, and RAM from the experts where it is nearly free
+**Decision (2027-01-02).** `--kv-first` (on by default, recommended for agents) stands for two things: a long conversation is held in VRAM beside a short request, and an automatic prefix cache budget may take RAM from a MoE model's host experts where that is nearly free. The conversations ask for one conversation of the whole context or two of 17K tokens, whichever is larger, at most 8 GiB, and step down by 256 MiB until decode with the context half full, decode with it full, a steady agent turn and a cold 20K request each stay within 10% of the plan with the option off (`PlacementSolver.KvFirstSplit`). `off` gives the plan as it was; the context, the prefill batch and the VRAM split are the same either way.
+
+**What it changes on this PC: little, and nothing in 8 of 36 plans.** All eight are 256K plans with a RAM expert arena, where there is no RAM for conversations with the option on or off: at 11 GiB of VRAM for both models under every RAM limit, and at 12.1 GiB for Qwen4 with no RAM limit or 21G. Even 512 MiB would slow the cold 20K request by an estimated 12% to 30%. The other 28 plans gain 0.2 to 0.6 GiB. Long conversations there rely on the hold and on the disk tier.
+
+**Why.** Every turn pays for slower prefill, while the RAM tier helps only when conversations are swapped, and a long one also survives in VRAM or on disk. An earlier form of the rule asked for half of the shared RAM and bounded decode alone: it gave 2 to 8 GiB, and the cold prefill estimate fell by up to 71%.
+
+**Evidence: estimates, not measurements.** `PlacementSolver` on the RX 6800's calibration, 20.8 to 21.7 GiB of RAM free, experts on a SATA SSD (557 to 559 MB/s). Off → on, one number where they are equal; RAM in GiB, speeds in tok/s, turns in seconds. Limits with the same plan share a row.
+
+| Model, context | VRAM GiB | RAM limit | Conversations | Expert arena | Decode, half full | Decode, full | Steady turn | Cold 20K | Prefill, whole context |
+|---|---|---|---|---|---|---|---|---|---|
+| Qwen4 64K | 12.1 | none, 21G | 1.46 → 1.75 | page cache | 40.3 | 40.2 | 12.6 → 12.9 | 19.3 → 20.8 | 998 → 929 |
+| Qwen4 64K | 12.1 | 16G | 1.46 → 1.90 | page cache | 39.1 → 38.3 | 39.0 → 38.2 | 13.9 → 14.5 | 24.1 → 26.3 | 802 → 736 |
+| Qwen4 64K | 11 | none, 21G | 1.46 → 1.75 | page cache | 37.9 | 37.8 | 13.4 → 13.7 | 20.1 → 21.7 | 957 → 888 |
+| Qwen4 64K | 11 | 16G | 1.46 → 1.90 | page cache | 35.7 → 34.8 | 35.6 → 34.7 | 15.1 → 15.9 | 25.4 → 27.8 | 761 → 695 |
+| Qwen4 128K | 12.1 | none, 21G | 1.46 → 1.75 | page cache | 38.8 | 36.4 | 13.2 → 13.5 | 19.5 → 21.0 | 937 → 871 |
+| Qwen4 128K | 12.1 | 16G | 1.46 → 2.00 | page cache | 39.4 → 38.4 | 36.3 → 35.2 | 14.4 → 15.2 | 29.2 → 31.8 | 638 → 586 |
+| Qwen4 128K | 11 | none, 21G | 1.46 → 1.75 | page cache | 38.0 | 35.8 | 14.0 → 14.3 | 25.4 → 27.0 | 734 → 692 |
+| Qwen4 128K | 11 | 16G | 1.46 → 2.00 | page cache | 35.9 → 34.8 | 32.8 → 31.7 | 15.7 → 16.6 | 30.4 → 33.3 | 611 → 558 |
+| Qwen4 256K | 12.1 | none, 21G | 0.00 | 17.2 | 37.9 | 31.1 | 14.6 | 34.3 | 492 |
+| Qwen4 256K | 12.1 | 16G | 0.00 → 0.50 | 15.5 → 15.0 | 37.9 → 37.4 | 30.7 → 30.0 | 14.4 → 15.1 | 30.9 → 33.2 | 599 → 551 |
+| Qwen4 256K | 11 | none, 21G | 0.00 | 17.2 | 36.1 | 30.0 | 17.2 | 50.3 | 329 |
+| Qwen4 256K | 11 | 16G | 0.00 | 15.5 | 35.6 | 27.9 | 17.4 | 50.3 | 329 |
+| Qwen3.5 64K | 12.1 | none | 1.28 → 1.56 | page cache | 50.9 | 47.0 | 12.3 → 12.5 | 21.5 → 22.6 | 561 → 544 |
+| Qwen3.5 64K | 12.1 | 21G | 1.28 → 1.56 | page cache | 50.9 | 47.0 | 11.7 → 11.9 | 18.7 → 19.8 | 609 → 589 |
+| Qwen3.5 64K | 12.1 | 16G | 1.28 → 1.56 | page cache | 50.9 | 47.0 | 12.4 → 12.6 | 22.1 → 23.2 | 551 → 535 |
+| Qwen3.5 64K | 11 | none, 21G | 1.28 → 1.56 | page cache | 48.4 | 44.8 | 12.3 → 12.5 | 19.3 → 20.5 | 598 → 577 |
+| Qwen3.5 64K | 11 | 16G | 1.28 → 1.56 | page cache | 48.4 | 44.8 | 13.0 → 13.2 | 23.1 → 24.3 | 537 → 519 |
+| Qwen3.5 128K | 12.1 | none | 1.28 → 1.75 | page cache | 46.4 | 38.8 | 15.1 → 15.5 | 21.5 → 23.4 | 355 → 343 |
+| Qwen3.5 128K | 12.1 | 21G | 1.28 → 1.75 | page cache | 46.4 | 38.8 | 14.6 → 15.0 | 18.7 → 20.6 | 375 → 361 |
+| Qwen3.5 128K | 12.1 | 16G | 1.28 → 1.75 | page cache | 46.4 | 38.8 | 15.3 → 15.7 | 22.1 → 24.0 | 351 → 339 |
+| Qwen3.5 128K | 11 | none, 21G | 1.28 → 1.50 | page cache | 44.2 | 36.9 | 15.2 → 15.3 | 19.3 → 20.3 | 370 → 363 |
+| Qwen3.5 128K | 11 | 16G | 1.28 → 1.75 | page cache | 44.2 | 36.9 | 15.9 → 16.3 | 23.1 → 25.1 | 344 → 331 |
+| Qwen3.5 256K | 12.1 | none | 1.28 → 1.75 | page cache | 38.7 | 27.8 | 21.1 → 21.6 | 21.5 → 23.4 | 204 → 199 |
+| Qwen3.5 256K | 12.1 | 21G | 1.28 → 1.75 | page cache | 38.7 | 27.8 | 20.5 → 20.9 | 18.7 → 20.6 | 211 → 206 |
+| Qwen3.5 256K | 12.1 | 16G | 1.28 → 1.75 | page cache | 38.7 | 27.3 → 26.9 | 21.3 → 21.7 | 22.2 → 24.0 | 202 → 198 |
+| Qwen3.5 256K | 11 | none, 21G | 0.00 | 17.0 | 36.2 | 26.1 | 20.9 | 17.6 | 214 |
+| Qwen3.5 256K | 11 | 16G | 0.00 | 15.5 | 36.2 | 25.8 | 20.9 | 17.6 | 214 |
+
+Two things to know when reading it:
+- The prefill is priced at its worst: every expert that lost its RAM is read from the SSD. If VRAM holds some of them, the loss is smaller and the rule could give more.
+- Every figure counts the conversations' RAM as taken, with the option off too: beside the page cache, `dllm plan`, the app's plan dialog and `dllm recommend` used to show estimates without the 1.3 to 1.5 GiB the budget could already take (`PlacementPlan.Shown`). Choices still read the estimates without it, as before: the GPU or the CPU, the context, the batch, the agent fit, the recommended models and the layer rebuild. Beside the page cache the option therefore changes no choice.
+
+**Plan against measurement at 250K tokens** (RX 6800, the same night, a separate run; not a check of the split):
+
+| Model | Decode, tok/s: measured (plan) | Prefill of the whole 250K: measured (plan) |
+|---|---|---|
+| Qwen4-35B-A3B | 41.4 (35.8) | 947 (1089) |
+| Qwen3.5-35B-A3B | 33.7 (30.7) | 204 (222) |
+
+The plan was 9% to 14% too low on decode and 9% to 15% too high on prefill. That is as large as the 10% the rule works with, so the exact budget means little.
+
+**To check on the GPU.** The cold 20K request on a 256K Qwen4 plan with an arena, with 512 MiB less of it (`expert-arena`): the estimate says 23% to 30% longer. Close to 0 means the worst-case price is wrong and the bound can use the milder one.
+
+**What would change it.** That run, more RAM, or experts on an NVMe SSD, where the same reads cost less.
+
 ## Prefix cache: park at a divergence inside the previous prompt
 **Decision (2026-12-13).** The live conversation is parked when a request would drop 512 tokens or more of it, unless the prompt diverges only after the previous prompt (less 64 tokens), that is in the previous reply.
 

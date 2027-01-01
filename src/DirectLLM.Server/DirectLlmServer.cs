@@ -427,6 +427,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ["queued"] = _queue.Waiting,
             ["memory"] = MemoryJson(m?.Engine.MemoryStatus),
             ["prefix_cache"] = PrefixCacheJson(m?.Engine.PrefixCacheStatus, m?.Engine.PrefixDiskStatus),
+            ["kv_first"] = m?.Engine.Options.KvFirst,
             ["context"] = ContextJson(_source.Context),
         };
         if (state == EngineState.Failed)

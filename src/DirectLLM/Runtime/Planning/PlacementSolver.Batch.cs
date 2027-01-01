@@ -18,6 +18,7 @@ internal static partial class PlacementSolver
     /// (fewer passes over the weights) but take scratch VRAM.</summary>
     internal static int ChooseBatch(ModelInventory inv, HardwareInfo hw, PlanOptions o)
     {
+        o = o with { KvFirst = false }; // the RAM split does not move the batch
         // A batch whose heaviest layer would run longer than a submission should (SubmissionLimits) is not a candidate;
         // below the smallest candidate the batch shrinks to fit (not on a software adapter, which has no TDR).
         int cap = hw.Caps?.Software == true ? int.MaxValue

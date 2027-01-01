@@ -40,7 +40,7 @@ public sealed partial class CatalogVariantViewModel : ObservableObject
         : _owner.Rough ? Loc.Format("Catalog_SpeedRough", ShortSpeed)
         : Loc.Format("Catalog_Speed", ShortSpeed);
 
-    private string ShortSpeed => Recommender.ShortSpeed(Estimate.TokensPerSecond, Estimate.SpeculativeTokensPerSecond);
+    private string ShortSpeed => Recommender.ShortSpeed(Estimate.ShownTokensPerSecond, Estimate.SpeculativeTokensPerSecond);
 
     /// <summary>"VRAM", "GPU + RAM", "GPU + RAM + disk", "RAM + disk" or "CPU".</summary>
     public string Fit => Estimate.Error is not null ? Loc.Get("Catalog_CannotPlan") : EstimateText.Fit(Estimate.Fit);

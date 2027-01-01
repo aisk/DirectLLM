@@ -1636,6 +1636,18 @@
   <data name="Settings_KeepInTray.Content" xml:space="preserve">
     <value>关闭窗口后继续在托盘中运行（服务器开启或正在下载时）</value>
   </data>
+  <data name="Settings_KvFirstHint.Text" xml:space="preserve">
+    <value>处理短请求时保留长会话，随时可以继续；在对速度影响很小时，为会话分配更多内存。推荐代码智能体使用</value>
+  </data>
+  <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
+    <value>会话优先</value>
+  </data>
+  <data name="Settings_KvFirstSwitch.OffContent" xml:space="preserve">
+    <value>关</value>
+  </data>
+  <data name="Settings_KvFirstSwitch.OnContent" xml:space="preserve">
+    <value>开</value>
+  </data>
   <data name="Settings_LanguageBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>显示语言</value>
   </data>

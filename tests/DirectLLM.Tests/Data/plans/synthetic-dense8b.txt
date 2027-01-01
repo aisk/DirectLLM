@@ -1,6 +1,7 @@
 cpu ctx4k: 0/36 head=False experts=on CPU #BBB3BEF04E9F88B8
 cpu mtp: 0/36 head=False experts=on CPU #BBB3BEF04E9F88B8
 cpu ctx32k-b512: 0/36 head=False experts=on CPU #C16F1834E6A58F0F
+cpu ctx32k-b512-kv-first-off: 0/36 head=False experts=on CPU #C16F1834E6A58F0F
 cpu sessions3: 0/36 head=False experts=on CPU #421E7ECBFB4A9E6C
 cpu half-layers: 0/36 head=False experts=on CPU #BBB3BEF04E9F88B8
 cpu all-layers: 0/36 head=False experts=on CPU #BBB3BEF04E9F88B8
@@ -32,6 +33,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 1G ctx4k: 2/36 head=False experts=on CPU #EF5DBAA104CBEF01
 1G mtp: 2/36 head=False experts=on CPU #EF5DBAA104CBEF01
 1G ctx32k-b512: 1/36 head=False experts=on CPU #47EF47F4F737A45A
+1G ctx32k-b512-kv-first-off: 1/36 head=False experts=on CPU #47EF47F4F737A45A
 1G sessions3: 2/36 head=False experts=on CPU #A439F93EDCEC6C56
 1G half-layers: throws OutOfVideoMemoryException: 18 GPU layers need 2362 MiB of video memory, 512 MiB are available; at most 3 layers fit (gpu-layers=3)
 1G all-layers: throws OutOfVideoMemoryException: 36 GPU layers need 5135 MiB of video memory, 512 MiB are available; at most 3 layers fit (gpu-layers=3)
@@ -63,6 +65,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 2G ctx4k: 10/36 head=False experts=on CPU #640E361ACCCCC485
 2G mtp: 10/36 head=False experts=on CPU #640E361ACCCCC485
 2G ctx32k-b512: 5/36 head=False experts=on CPU #7D76D6A841B3B4AD
+2G ctx32k-b512-kv-first-off: 5/36 head=False experts=on CPU #7D76D6A841B3B4AD
 2G sessions3: 5/36 head=True experts=on CPU #BAD909F5CE10F812
 2G half-layers: throws OutOfVideoMemoryException: 18 GPU layers need 2362 MiB of video memory, 1536 MiB are available; at most 11 layers fit (gpu-layers=11)
 2G all-layers: throws OutOfVideoMemoryException: 36 GPU layers need 5135 MiB of video memory, 1536 MiB are available; at most 11 layers fit (gpu-layers=11)
@@ -94,6 +97,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 4G ctx4k: 27/36 head=False experts=on CPU #0146FBAA9A68DC4C
 4G mtp: 27/36 head=False experts=on CPU #0146FBAA9A68DC4C
 4G ctx32k-b512: 11/36 head=True experts=on CPU #87EFD51319822D46
+4G ctx32k-b512-kv-first-off: 11/36 head=True experts=on CPU #87EFD51319822D46
 4G sessions3: 18/36 head=True experts=on CPU #8ED797C620C1FD48
 4G half-layers: 18/36 head=True experts=on CPU #92D25323C783BC62
 4G all-layers: throws OutOfVideoMemoryException: 36 GPU layers need 5135 MiB of video memory, 3584 MiB are available; at most 27 layers fit (gpu-layers=27)
@@ -125,6 +129,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 6G ctx4k: 36/36 head=True experts=on CPU #0C05976A6DC2180D
 6G mtp: 36/36 head=True experts=on CPU #0C05976A6DC2180D
 6G ctx32k-b512: 20/36 head=True experts=on CPU #A25B68D936D70503
+6G ctx32k-b512-kv-first-off: 20/36 head=True experts=on CPU #A25B68D936D70503
 6G sessions3: 35/36 head=False experts=on CPU #CEAB46C42840A6D3
 6G half-layers: 18/36 head=True experts=on CPU #DE84F261D9088C58
 6G all-layers: 36/36 head=True experts=on CPU #0C05976A6DC2180D
@@ -156,6 +161,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 10G ctx4k: 36/36 head=True experts=on CPU #A96E12BC91AF41E7
 10G mtp: 36/36 head=True experts=on CPU #A96E12BC91AF41E7
 10G ctx32k-b512: 36/36 head=True experts=on CPU #06E1D2145608A396
+10G ctx32k-b512-kv-first-off: 36/36 head=True experts=on CPU #06E1D2145608A396
 10G sessions3: 36/36 head=True experts=on CPU #352334564D301416
 10G half-layers: 18/36 head=True experts=on CPU #AE87C94FB7B09FDE
 10G all-layers: 36/36 head=True experts=on CPU #A96E12BC91AF41E7
@@ -187,6 +193,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 14G ctx4k: 36/36 head=True experts=on CPU #E9B4366F1CD4C592
 14G mtp: 36/36 head=True experts=on CPU #E9B4366F1CD4C592
 14G ctx32k-b512: 36/36 head=True experts=on CPU #3B875EFFF16240E3
+14G ctx32k-b512-kv-first-off: 36/36 head=True experts=on CPU #3B875EFFF16240E3
 14G sessions3: 36/36 head=True experts=on CPU #6BA38EE11FC61366
 14G half-layers: 18/36 head=True experts=on CPU #40D6687FCB96F48C
 14G all-layers: 36/36 head=True experts=on CPU #E9B4366F1CD4C592
@@ -218,6 +225,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 24G ctx4k: 36/36 head=True experts=on CPU #AD6F11EAEF6D37A0
 24G mtp: 36/36 head=True experts=on CPU #AD6F11EAEF6D37A0
 24G ctx32k-b512: 36/36 head=True experts=on CPU #2B5EDDAC5531AE37
+24G ctx32k-b512-kv-first-off: 36/36 head=True experts=on CPU #2B5EDDAC5531AE37
 24G sessions3: 36/36 head=True experts=on CPU #4D1F4284E1B5ECE8
 24G half-layers: 18/36 head=True experts=on CPU #BBC6DC83C3BC4CD4
 24G all-layers: 36/36 head=True experts=on CPU #AD6F11EAEF6D37A0
@@ -249,6 +257,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 8G-ram8 ctx4k: 36/36 head=True experts=on CPU #78AC949D206AE54C
 8G-ram8 mtp: 36/36 head=True experts=on CPU #78AC949D206AE54C
 8G-ram8 ctx32k-b512: 28/36 head=True experts=on CPU #5EFB7F1CE3BAE45E
+8G-ram8 ctx32k-b512-kv-first-off: 28/36 head=True experts=on CPU #5EFB7F1CE3BAE45E
 8G-ram8 sessions3: 36/36 head=True experts=on CPU #5C172EC394FC620E
 8G-ram8 half-layers: 18/36 head=True experts=on CPU #C56FC8A3E9395685
 8G-ram8 all-layers: 36/36 head=True experts=on CPU #78AC949D206AE54C
@@ -280,6 +289,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 14G-ramlimit6 ctx4k: 36/36 head=True experts=on CPU #F3D19257930E2EF5
 14G-ramlimit6 mtp: 36/36 head=True experts=on CPU #F3D19257930E2EF5
 14G-ramlimit6 ctx32k-b512: 36/36 head=True experts=on CPU #2D5F62413F81BBC8
+14G-ramlimit6 ctx32k-b512-kv-first-off: 36/36 head=True experts=on CPU #2D5F62413F81BBC8
 14G-ramlimit6 sessions3: 36/36 head=True experts=on CPU #905988A0A93E37D2
 14G-ramlimit6 half-layers: 18/36 head=True experts=on CPU #44E3ABB9BDD4202C
 14G-ramlimit6 all-layers: 36/36 head=True experts=on CPU #F3D19257930E2EF5
@@ -311,6 +321,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 6G-uma ctx4k: 36/36 head=True experts=on CPU #77F762DCD542EC30
 6G-uma mtp: 36/36 head=True experts=on CPU #77F762DCD542EC30
 6G-uma ctx32k-b512: 20/36 head=True experts=on CPU #607626F6E4FE7E2D
+6G-uma ctx32k-b512-kv-first-off: 20/36 head=True experts=on CPU #607626F6E4FE7E2D
 6G-uma sessions3: 35/36 head=False experts=on CPU #7DD63D505A70DDF6
 6G-uma half-layers: 18/36 head=True experts=on CPU #8AD7BE09C85BE4E7
 6G-uma all-layers: 36/36 head=True experts=on CPU #77F762DCD542EC30
@@ -342,6 +353,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 14G-dml-unprobed ctx4k: 36/36 head=True experts=on CPU #FF2EE2848DC5AF9C
 14G-dml-unprobed mtp: 36/36 head=True experts=on CPU #FF2EE2848DC5AF9C
 14G-dml-unprobed ctx32k-b512: 36/36 head=True experts=on CPU #B30C94351909365D
+14G-dml-unprobed ctx32k-b512-kv-first-off: 36/36 head=True experts=on CPU #B30C94351909365D
 14G-dml-unprobed sessions3: 36/36 head=True experts=on CPU #646BD74124F54AD6
 14G-dml-unprobed half-layers: 18/36 head=True experts=on CPU #E2D59F9C093EEC88
 14G-dml-unprobed all-layers: 36/36 head=True experts=on CPU #FF2EE2848DC5AF9C
@@ -373,6 +385,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 14G-dml-wins ctx4k: 36/36 head=True experts=on CPU #CDFC0AB3C8675CB8
 14G-dml-wins mtp: 36/36 head=True experts=on CPU #CDFC0AB3C8675CB8
 14G-dml-wins ctx32k-b512: 36/36 head=True experts=on CPU #E7381398260F84A5
+14G-dml-wins ctx32k-b512-kv-first-off: 36/36 head=True experts=on CPU #E7381398260F84A5
 14G-dml-wins sessions3: 36/36 head=True experts=on CPU #CFE2E82479E35187
 14G-dml-wins half-layers: 18/36 head=True experts=on CPU #EEF96541E70E72EE
 14G-dml-wins all-layers: 36/36 head=True experts=on CPU #CDFC0AB3C8675CB8
@@ -404,6 +417,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 4G-default-cost ctx4k: 27/36 head=False experts=on CPU #0146FBAA9A68DC4C
 4G-default-cost mtp: 27/36 head=False experts=on CPU #0146FBAA9A68DC4C
 4G-default-cost ctx32k-b512: 11/36 head=True experts=on CPU #87EFD51319822D46
+4G-default-cost ctx32k-b512-kv-first-off: 11/36 head=True experts=on CPU #87EFD51319822D46
 4G-default-cost sessions3: 18/36 head=True experts=on CPU #8ED797C620C1FD48
 4G-default-cost half-layers: 18/36 head=True experts=on CPU #92D25323C783BC62
 4G-default-cost all-layers: throws OutOfVideoMemoryException: 36 GPU layers need 5135 MiB of video memory, 3584 MiB are available; at most 27 layers fit (gpu-layers=27)
@@ -435,6 +449,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 10G-sata ctx4k: 36/36 head=True experts=on CPU #6F160F90B5834776
 10G-sata mtp: 36/36 head=True experts=on CPU #6F160F90B5834776
 10G-sata ctx32k-b512: 36/36 head=True experts=on CPU #2499D8FC614AA2CA
+10G-sata ctx32k-b512-kv-first-off: 36/36 head=True experts=on CPU #2499D8FC614AA2CA
 10G-sata sessions3: 36/36 head=True experts=on CPU #24F8489E20DB817E
 10G-sata half-layers: 18/36 head=True experts=on CPU #1C958211A94DCDDA
 10G-sata all-layers: 36/36 head=True experts=on CPU #6F160F90B5834776
@@ -466,6 +481,7 @@ cpu agent: 8192 Unfit mtp=False 0/36 head=False experts=on CPU #D9AC8DFFC22D9951
 16G-probed ctx4k: 36/36 head=True experts=on CPU #D2DC613D04468BCB
 16G-probed mtp: 36/36 head=True experts=on CPU #D2DC613D04468BCB
 16G-probed ctx32k-b512: 36/36 head=True experts=on CPU #9B092D009CF66D9A
+16G-probed ctx32k-b512-kv-first-off: 36/36 head=True experts=on CPU #9B092D009CF66D9A
 16G-probed sessions3: 36/36 head=True experts=on CPU #8DE632D2D3A3FE0D
 16G-probed half-layers: 18/36 head=True experts=on CPU #9E1946583B7FDF32
 16G-probed all-layers: 36/36 head=True experts=on CPU #D2DC613D04468BCB
