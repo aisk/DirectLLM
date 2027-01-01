@@ -52,6 +52,16 @@ public class DebugKeysTests
     }
 
     [Fact]
+    public void KvSimulationTakesAScalePerBlock()
+    {
+        Assert.Equal(KvSimulation.K | KvSimulation.V | KvSimulation.Rotate, DebugKeys.Apply(["kv-sim=kv-rot"]).KvSimulation);
+        Assert.Equal(KvSimulation.K | KvSimulation.V | KvSimulation.Rotate | KvSimulation.Block32,
+            DebugKeys.Apply(["kv-sim=kv-rot-b32"]).KvSimulation);
+        Assert.Equal(KvSimulation.K | KvSimulation.Rotate | KvSimulation.Block32, DebugKeys.Apply(["kv-sim=k-rot-b32"]).KvSimulation);
+        Assert.Equal(KvSimulation.V | KvSimulation.Rotate | KvSimulation.Block32, DebugKeys.Apply(["kv-sim=v-rot-b32"]).KvSimulation);
+    }
+
+    [Fact]
     public void DefaultsLeaveEveryDecisionToThePlanner()
     {
         Assert.Equal(new DebugOptions(), DebugKeys.Apply([]));

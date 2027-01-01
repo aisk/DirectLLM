@@ -3,6 +3,7 @@ using DirectLLM.Cpu;
 using DirectLLM.Gguf;
 using DirectLLM.Gpu;
 using DirectLLM.Quant;
+using DirectLLM.Runtime;
 using Xunit.Abstractions;
 using static DirectLLM.TestSupport.GpuTestData;
 
@@ -454,6 +455,103 @@ public abstract unsafe class KernelChecks(DeviceFixture fixture, ITestOutputHelp
                 Assert.True(32 * chunks <= 65536);
             }
         }
+    }
+
+    /// <summary>The simulated int8 KV rows (kv_quant_sim.hlsl) against the same round trip on the CPU, with one scale
+    /// per head and per 32 values; the rows around the written ones stay as they were.</summary>
+    [SkippableTheory]
+    [InlineData("kv", 128)]
+    [InlineData("kv-rot", 64)]
+    [InlineData("kv-rot", 128)]
+    [InlineData("kv-rot", 256)]
+    [InlineData("kv-rot-b32", 64)]
+    [InlineData("kv-rot-b32", 128)]
+    [InlineData("kv-rot-b32", 256)]
+    [InlineData("v-rot-b32", 128)]
+    public void KvSimulationMatchesCpu(string variant, int hd)
+    {
+        GpuDevice gpu = fixture.Require();
+        KvSimulation simulation = DebugKeys.Apply([$"kv-sim={variant}"]).KvSimulation;
+        var kernels = new GpuKernels(gpu, KernelPaths.Defaults(gpu.Caps) with { KvSimulation = simulation });
+        const int Heads = 3, Slots = 9, Pos0 = 2, Rows = 5;
+        int kvDim = Heads * hd;
+        var rng = new Random(hd);
+        ushort[] k = QuantRandom.Floats(Slots * kvDim, rng).Select(Fp16.FromFloat).ToArray();
+        ushort[] v = QuantRandom.Floats(Slots * kvDim, rng).Select(Fp16.FromFloat).ToArray();
+        // An outlier in each. A rotation over the whole head (K, and V at head dim 64) spreads it over every value; V at
+        // head dim 128 and 256 keeps it in its block of 64, so a scale per 32 spares the other blocks.
+        k[Pos0 * kvDim + 5] = v[(Pos0 + 1) * kvDim + hd + 7] = Fp16.FromFloat(60);
+        using GpuBuffer kb = Buffer<ushort>(gpu, k, "k");
+        using GpuBuffer vb = Buffer<ushort>(gpu, v, "v");
+        kernels.SimulateKv(kb, vb, Rows, Pos0, Heads, hd);
+        gpu.Flush();
+
+        bool rotate = simulation.HasFlag(KvSimulation.Rotate);
+        int block = simulation.HasFlag(KvSimulation.Block32) ? 32 : hd;
+        Check("K", k, kb, simulation.HasFlag(KvSimulation.K), hd);
+        Check("V", v, vb, simulation.HasFlag(KvSimulation.V), 64);
+
+        void Check(string name, ushort[] before, GpuBuffer buffer, bool simulated, int rot)
+        {
+            ushort[] after = gpu.Readback<ushort>(buffer, before.Length);
+            int off = 0;
+            for (int at = 0; at < before.Length; at += hd)
+            {
+                int slot = at / kvDim;
+                if (!simulated || slot < Pos0 || slot >= Pos0 + Rows)
+                {
+                    Assert.Equal(before.AsSpan(at, hd).ToArray(), after.AsSpan(at, hd).ToArray());
+                    continue;
+                }
+                float[] x = before.AsSpan(at, hd).ToArray().Select(Fp16.ToFloat).ToArray();
+                float[] expected = RoundTrip(x, rotate ? rot : 0, block, out float maxScale);
+                for (int i = 0; i < hd; i++)
+                {
+                    // A value on a rounding boundary may take the other int8 step, which moves the rotated-back
+                    // values by at most a step; the rest differ by fp32 and fp16 rounding.
+                    float actual = Fp16.ToFloat(after[at + i]), err = MathF.Abs(actual - expected[i]);
+                    Assert.True(err <= maxScale, $"{name} row {slot} value {i}: {actual} against {expected[i]}");
+                    off += err > 1e-3f * MathF.Max(1, MathF.Abs(expected[i])) ? 1 : 0;
+                }
+            }
+            Assert.True(off <= before.Length / 50, $"{name}: {off} of {before.Length} values off");
+        }
+    }
+
+    /// <summary>A head's int8 round trip: rotated over blocks of <paramref name="rot"/>, one fp16 scale per
+    /// <paramref name="block"/> values.</summary>
+    private static float[] RoundTrip(float[] x, int rot, int block, out float maxScale)
+    {
+        float[] y = Rotate(x, rot);
+        maxScale = 0;
+        for (int b = 0; b < y.Length; b += block)
+        {
+            float scale = Fp16.ToFloat(Fp16.FromFloat(y.Skip(b).Take(block).Max(MathF.Abs) / 127));
+            maxScale = MathF.Max(maxScale, scale);
+            for (int i = b; i < b + block; i++)
+            {
+                y[i] = scale > 0 ? Math.Clamp(MathF.Round(y[i] / scale), -127, 127) * scale : 0;
+            }
+        }
+        return Rotate(y, rot);
+    }
+
+    /// <summary>The orthonormal Walsh-Hadamard transform over blocks of <paramref name="rot"/> values (0: none).</summary>
+    private static float[] Rotate(float[] x, int rot)
+    {
+        float[] y = [.. x];
+        for (int len = 1; len < rot; len *= 2)
+        {
+            for (int a = 0; a < y.Length; a++)
+            {
+                if ((a & len) == 0)
+                {
+                    (y[a], y[a + len]) = (y[a] + y[a + len], y[a] - y[a + len]);
+                }
+            }
+        }
+        float norm = rot > 1 ? 1 / MathF.Sqrt(rot) : 1;
+        return y.Select(v => v * norm).ToArray();
     }
 
     [SkippableFact]

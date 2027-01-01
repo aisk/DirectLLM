@@ -1,10 +1,11 @@
 // Simulated int8 KV rows (docs/decisions.md, "KV cache as int8: measured, not built yet"; debug key kv-sim): rows
 // [pos0, pos0 + n) of an fp16 K or V cache are replaced in place by what an int8 cache with one fp16 scale per row and
-// KV head would give back: optionally rotated by the orthonormal Walsh-Hadamard matrix over blocks of ROT values
-// (llama.cpp #21038), scaled by max|x| / 127 (rounded to fp16), rounded to int8, scaled back and rotated back (H is its
+// KV head would give back (or one scale per `block` values of the head): optionally rotated by the orthonormal Walsh-Hadamard matrix over blocks of ROT values
+// (llama.cpp #21038), scaled by the block's max|x| / 127 (rounded to fp16), rounded to int8, scaled back and rotated back (H is its
 // own inverse). Rotating back here is what rotating Q (for K) or the attention output (for V) would undo, so the
 // attention kernels stay as they are.
-// Define HD (64, 128 or 256). Constants: kv_dim, pos0, rot (block size; 0 or 1 = no rotation). Grid: (n_kv, n).
+// Define HD (64, 128 or 256). Constants: kv_dim, pos0, rot (block size; 0 or 1 = no rotation), block
+// (values per scale, at most 64 blocks a head; HD = one scale per head). Grid: (n_kv, n).
 // Binding: u0 = cache fp16 [slots][kv_dim].
 #include "common.hlsl"
 
@@ -13,12 +14,13 @@ cbuffer Constants : register(b0)
     uint kv_dim;
     uint pos0;
     uint rot;
+    uint block;
 };
 
 RWByteAddressBuffer C : register(u0);
 
 groupshared float x[HD];
-groupshared float red[64];
+groupshared float scales[64];
 
 [numthreads(64, 1, 1)]
 void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
@@ -34,27 +36,22 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
     {
         if (pass == 1)
         {
-            // Quantize: the row's max |x|, an fp16 scale, int8 steps.
+            // Quantize: each block's max |x|, an fp16 scale, int8 steps.
             GroupMemoryBarrierWithGroupSync();
-            float m = 0;
-            for (uint j = gi; j < HD; j += 64)
+            if (gi < HD / block)
             {
-                m = max(m, abs(x[j]));
-            }
-            red[gi] = m;
-            GroupMemoryBarrierWithGroupSync();
-            for (uint s = 32; s > 0; s >>= 1)
-            {
-                if (gi < s)
+                float m = 0;
+                for (uint j = 0; j < block; j++)
                 {
-                    red[gi] = max(red[gi], red[gi + s]);
+                    m = max(m, abs(x[gi * block + j]));
                 }
-                GroupMemoryBarrierWithGroupSync();
+                scales[gi] = round_f16(m / 127.0);
             }
-            float scale = round_f16(red[0] / 127.0);
-            float inv = scale > 0 ? 1.0 / scale : 0.0;
+            GroupMemoryBarrierWithGroupSync();
             for (uint j2 = gi; j2 < HD; j2 += 64)
             {
+                float scale = scales[j2 / block];
+                float inv = scale > 0 ? 1.0 / scale : 0.0;
                 x[j2] = clamp(round(x[j2] * inv), -127.0, 127.0) * scale;
             }
         }

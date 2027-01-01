@@ -7,25 +7,26 @@ namespace DirectLLM.Gpu;
 internal sealed partial class GpuKernels
 {
     /// <summary>Simulated int8 KV rows (debug key kv-sim): after each K/V write, the rows written are replaced by
-    /// what an int8 cache with one fp16 scale per row and KV head gives back (kv_quant_sim.hlsl).</summary>
+    /// what an int8 cache with one fp16 scale per row and KV head (or per 32 values) gives back (kv_quant_sim.hlsl).</summary>
     public KvSimulation KvSimulation => Paths.KvSimulation;
 
     /// <summary>Applies <see cref="KvSimulation"/> to rows [pos0, pos0 + n) of the caches.</summary>
-    private void SimulateKv(GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0, int nKv, int hd)
+    internal void SimulateKv(GpuBufferRange kCache, GpuBufferRange vCache, int n, int pos0, int nKv, int hd)
     {
         if (KvSimulation == KvSimulation.None || hd is not (64 or 128 or 256))
         {
             return;
         }
         bool rotate = KvSimulation.HasFlag(KvSimulation.Rotate);
+        int block = KvSimulation.HasFlag(KvSimulation.Block32) ? 32 : hd;
         ComputeKernel kernel = _gpu.GetKernel("kv_quant_sim.hlsl", Defines(("HD", hd)));
         foreach ((KvSimulation part, GpuBufferRange cache, int rot) in
                  new[] { (KvSimulation.K, kCache, hd), (KvSimulation.V, vCache, 64) })
         {
             if (KvSimulation.HasFlag(part))
             {
-                _gpu.Dispatch(kernel, (uint)nKv, (uint)n, 1, [(uint)(nKv * hd), (uint)pos0, rotate ? (uint)rot : 0u],
-                    [], [cache]);
+                _gpu.Dispatch(kernel, (uint)nKv, (uint)n, 1,
+                    [(uint)(nKv * hd), (uint)pos0, rotate ? (uint)rot : 0u, (uint)block], [], [cache]);
             }
         }
     }
@@ -325,4 +326,6 @@ internal enum KvSimulation
     V = 2,
     /// <summary>Rotate by the Walsh-Hadamard matrix before quantizing (K over the head, V over blocks of 64).</summary>
     Rotate = 4,
+    /// <summary>One scale per 32 values instead of one per head.</summary>
+    Block32 = 8,
 }

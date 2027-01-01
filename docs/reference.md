@@ -186,7 +186,7 @@ dllm dev catalog  --verify src/DirectLLM.Models/catalog.json       # check every
 dllm dev ctxbench -m model.gguf --text docs [--points 1K,4K,8K,16K,32K] [--decode 64] [--json]   # prefill and decode tok/s as the context fills
 dllm dev env      [--json] [--models-dir D]                        # this PC's hardware and software, for a hardware report
 dllm dev prefix-swap -m model.gguf [--tokens 17K,64K] [--repeat 3] # park a session in RAM and restore it, against the prefill it replaces
-dllm dev kvq      -m model.gguf [--at 4K,16K,32K] [--positions 256] [--variants kv-rot,kv] [--needle] # a simulated int8 KV cache against fp16
+dllm dev kvq      -m model.gguf [--at 4K,16K,32K] [--positions 256] [--variants kv-rot,kv-rot-b32] [--needle] # a simulated int8 KV cache against fp16
 dllm dev expert-sim --trace F [--policy lru,crf:128,belady|all] [--slots N,N] [--uploads modeled|recorded] [--window 128-255] [--detail]   # replay a routing trace through expert cache policies
 ```
 
@@ -346,7 +346,7 @@ The sampling and `--reasoning-effort` flags given to `serve` are defaults, field
 | `dml-gemm-outputs` | on / off | on | where the dml-gemm or dml-gemm-q4 kernel path chose DirectML: also the output projections (attn_output, ffn_down, ssm_out), whose large activations may overflow DirectML's fp16 GEMM on some models; off keeps them on the own GEMM (and their Q4_0 weights widened to Q8_0) |
 | `profile` | off / cpu / queue / all | off | dllm run and dev ctxbench: section timing after the reply (ctxbench: per fill point); all adds per-kernel GPU regions (their barriers serialize the GPU); queue adds how long the GPU's compute queue was busy and idle, and which submission or copy it waited for, without serializing the GPU |
 | `trace` | on / off | off | dllm run: print the hidden-state checksums of every block |
-| `kv-sim` | off / k / v / kv / k-rot / v-rot / kv-rot | off | simulate an int8 KV cache on the GPU: the K and/or V rows a step writes are replaced by what int8 with one fp16 scale per row and KV head gives back, -rot after a Walsh-Hadamard rotation (K over the head, V over blocks of 64); to measure its quality against fp16 (dllm dev kvq) |
+| `kv-sim` | off / k / v / kv / k-rot / v-rot / kv-rot / k-rot-b32 / v-rot-b32 / kv-rot-b32 | off | simulate an int8 KV cache on the GPU: the K and/or V rows a step writes are replaced by what int8 with one fp16 scale per row and KV head gives back, -rot after a Walsh-Hadamard rotation (K over the head, V over blocks of 64), -b32 with a scale per 32 values; to measure its quality against fp16 (dllm dev kvq) |
 | `show-top` | N | 0 | dllm run -p: print the top N candidates after the prompt |
 | `memory-governor` | on / off | on | the memory governor's actions at step boundaries (drops expert-cache pages found in system memory and grows them back once VRAM is free; shrinks and grows the RAM expert arena with free RAM); reporting stays on |
 | `memory-rebuild` | on / off | off | when the expert cache cannot absorb VRAM pressure (dense weights or KV in system memory for 3 samples), rebuild the model with fewer GPU layers at the next turn, moving every session's KV and recurrent state; rebuild with more once VRAM has been free for 5 minutes (2 GiB dead band) |
