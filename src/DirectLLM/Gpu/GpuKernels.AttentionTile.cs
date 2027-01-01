@@ -72,7 +72,7 @@ internal sealed partial class GpuKernels
         {
             throw new NotSupportedException($"attn_tile: {_gpu.AdapterName} has no shader model 6.4 with native 16-bit ops for dot2");
         }
-        if (config.Invalid(hd, g) is { } reason)
+        if (config.Invalid(hd, g, Paths.QuantizedKv) is { } reason)
         {
             throw new ArgumentException($"attn_tile: {config} for head dim {hd}, group {g}: {reason}");
         }

@@ -123,26 +123,47 @@ public class KvQuantPathTests
 /// <summary>attn_tile.hlsl for quantized rows without a device.</summary>
 public class KvQuantTileShapeTests
 {
-    /// <summary>Every shape a load or a calibration may pick for fp16 rows compiles for quantized ones, whose scales take
-    /// groupshared memory besides, and the default one for rows of two formats.</summary>
+    private static readonly int[] HeadDims = [64, 128, 256];
+
+    /// <summary>The shapes a load or a calibration may pick.</summary>
+    private static IEnumerable<AttnTileConfig> Shapes(int hd, int g) => AttnTileConfig.Candidates(hd, g, dot2: true)
+        .Concat(Enum.GetValues<AttnTileShape>().Select(s => AttnTileConfig.For(hd, g, s))).Distinct();
+
+    /// <summary>Every shape picked for fp16 rows also holds the scales of q8 rows in its groupshared memory, and a shape
+    /// that does not is refused.</summary>
     [Fact]
-    public void EveryTileShapeCompiles()
+    public void EveryTileShapeHoldsTheScales()
     {
-        var compiler = new ShaderCompiler(cacheDirectory: "");
-        var jobs = new HashSet<(int Hd, int G, AttnTileConfig C, int K, int V, bool Window)>();
-        foreach (int hd in new[] { 64, 128, 256 })
+        foreach (int hd in HeadDims)
         {
-            foreach (int g in new[] { 1, 2, 4, 5, 8, 16 })
+            for (int g = 1; g <= 16; g++)
             {
-                foreach (AttnTileConfig c in AttnTileConfig.Candidates(hd, g, dot2: true)
-                             .Concat(Enum.GetValues<AttnTileShape>().Select(s => AttnTileConfig.For(hd, g, s))))
-                {
-                    jobs.Add((hd, g, c, 1, 1, false));
-                }
-                AttnTileConfig d = AttnTileConfig.Default(hd, g, dot2: true);
-                jobs.UnionWith([(hd, g, d, 1, 1, true), (hd, g, d, 1, 0, false), (hd, g, d, 0, 1, true)]);
+                Assert.All(Shapes(hd, g), c => Assert.Null(c.Invalid(hd, g, scales: true)));
             }
         }
+        var full = new AttnTileConfig(6, 128, 8, 1); // 32704 bytes, and 512 of scales
+        Assert.Null(full.Invalid(64, 5));
+        Assert.Contains("groupshared", full.Invalid(64, 5, scales: true));
+    }
+
+    [Fact]
+    public void TheUsualTileShapesCompile() => Compile(
+        [(128, 4, AttnTileConfig.Default(128, 4, dot2: true), 1, 1, false), (128, 4, AttnTileConfig.Default(128, 4), 1, 1, true),
+            (256, 8, AttnTileConfig.Default(256, 8, dot2: true), 1, 0, false), (64, 2, AttnTileConfig.Default(64, 2), 0, 1, true)]);
+
+    /// <summary>Every shape compiles for q8 rows and for rows of two formats.</summary>
+    [Fact]
+    [Trait("Category", "Slow")]
+    public void EveryTileShapeCompiles() => Compile(
+        [.. from hd in HeadDims
+            from g in new[] { 1, 2, 4, 5, 6, 7, 8, 16 }
+            from c in Shapes(hd, g)
+            from f in new (int K, int V, bool Window)[] { (1, 1, false), (1, 1, true), (1, 0, false), (0, 1, false) }
+            select (hd, g, c, f.K, f.V, f.Window)]);
+
+    private static void Compile((int Hd, int G, AttnTileConfig C, int K, int V, bool Window)[] jobs)
+    {
+        var compiler = new ShaderCompiler(cacheDirectory: "");
         Parallel.ForEach(jobs, job =>
         {
             var d = new Dictionary<string, string> { ["HD"] = $"{job.Hd}", ["G"] = $"{job.G}", ["KFMT"] = $"{job.K}", ["VFMT"] = $"{job.V}" };
@@ -374,23 +395,34 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
         Assert.All(outputs, o => Assert.InRange(CheckData.RelError(o, first), 0, 1e-5));
     }
 
-    /// <summary>attn_tile.hlsl over q8 rows in every candidate shape, and its default one pinned to other wave sizes.</summary>
+    /// <summary>attn_tile.hlsl over quantized rows in every shape a load or a calibration may pick, and its default one pinned
+    /// to other wave sizes. <paramref name="large"/>: queries of thousands over small keys, for dot products a driver forms in
+    /// fp16: the scores stay moderate, but a K of full int8 range times such a query would overflow.</summary>
     [SkippableTheory]
-    [InlineData(8, 2, 128)]
-    [InlineData(8, 1, 128)]
-    [InlineData(4, 2, 128)]
-    [InlineData(8, 1, 256)]
-    [InlineData(8, 2, 256)]
-    [InlineData(4, 2, 64)]
-    public void EveryTileShapeMatchesTheReference(int nHead, int nKv, int hd)
+    [InlineData("q8h", 8, 2, 128)]
+    [InlineData("q8h", 8, 1, 128)]
+    [InlineData("q8h", 4, 2, 128)]
+    [InlineData("q8h", 8, 1, 256)]
+    [InlineData("q8h", 8, 2, 256)]
+    [InlineData("q8h", 4, 2, 64)]
+    [InlineData("q8h", 16, 1, 64)]
+    [InlineData("q8h", 16, 1, 128)]
+    [InlineData("q8h", 16, 1, 256)]
+    [InlineData("q8h+f16", 8, 2, 128)]
+    [InlineData("f16+q8h", 8, 2, 128)]
+    [InlineData("q8h+f16", 8, 1, 256)]
+    [InlineData("f16+q8h", 8, 1, 256)]
+    [InlineData("q8h", 8, 2, 128, true)]
+    [InlineData("q8h", 8, 1, 256, true)]
+    public void EveryTileShapeMatchesTheReference(string format, int nHead, int nKv, int hd, bool large = false)
     {
         GpuDevice gpu = fixture.Require();
         const int n = 37, pos0 = 700, slots = 8192;
-        KvFormats kv = KvFormats.Q8Head;
+        KvFormats kv = Of(format);
         int qDim = nHead * hd, kvDim = nKv * hd, len = pos0 + n;
         var rng = new Random(nHead + hd);
-        float[] q = QuantRandom.Floats(n * qDim, rng, 3f);
-        (byte[] kRows, float[] k) = Rows(QuantRandom.Floats(len * kvDim, rng), kv.K, hd);
+        float[] q = QuantRandom.Floats(n * qDim, rng, large ? 1.5e4f : 3f);
+        (byte[] kRows, float[] k) = Rows(QuantRandom.Floats(len * kvDim, rng, large ? 2e-4f : 1f), kv.K, hd);
         (byte[] vRows, float[] v) = Rows(QuantRandom.Floats(len * kvDim, rng), kv.V, hd);
         double[] want = Reference.Attention(q, k, v, n, pos0, nHead, nKv, hd);
         using GpuBuffer kb = Buffer<byte>(gpu, kRows, "k", extra: 0), vb = Buffer<byte>(gpu, vRows, "v", extra: 0);
@@ -398,7 +430,9 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
         using GpuBuffer part = gpu.CreateBuffer(GpuKernels.AttentionPartialBytes(slots, hd), GpuBufferKind.Device, "partials");
         bool dot2 = AttnTileConfig.SupportsDot2(gpu.Caps);
         AttnTileConfig usual = AttnTileConfig.Default(hd, nHead / nKv, dot2);
-        foreach ((AttnTileConfig config, int? pin) in AttnTileConfig.Candidates(hd, nHead / nKv, dot2).Select(c => (c, (int?)null))
+        IEnumerable<AttnTileConfig> shapes = AttnTileConfig.Candidates(hd, nHead / nKv, dot2)
+            .Concat(Enum.GetValues<AttnTileShape>().Where(s => dot2 || !AttnTileConfig.NeedsDot2(s)).Select(s => AttnTileConfig.For(hd, nHead / nKv, s)));
+        foreach ((AttnTileConfig config, int? pin) in shapes.Distinct().Select(c => (c, (int?)null))
                      .Concat(new[] { 8, 16, 32, 64 }.Where(w => WavePins.Unsupported(gpu.Caps, w) is null).Select(w => (usual, (int?)w))))
         {
             var kernels = new GpuKernels(gpu, (KernelPaths.Defaults(gpu.Caps) with

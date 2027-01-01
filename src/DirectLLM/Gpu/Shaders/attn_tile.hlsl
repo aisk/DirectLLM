@@ -22,7 +22,7 @@
 // tile's first token reads, and each row masks the keys before its own.
 // Keys past the chunk end repeat the last key and get p = 0. Every row of a tile gets its own causal limit or mask.
 // KFMT, VFMT (KvFormat): 0 = rows of fp16, 1 = q8 as in attn.hlsl: a KV head of a row is its fp16 scale (4 bytes) and HD
-// int8. The int8 are staged as fp16 too (exactly), so the scores and P.V stay those of fp16 rows, DOT2 included; the
+// int8. The int8 are staged as fp16 too, over 128 (exactly; the factor goes to the scale), so the scores and P.V stay those of fp16 rows, DOT2 included; the
 // K scale multiplies the key's score after the dot, the V scale its probability in P.V (the running sum l is without
 // it). Rotated rows need the query rotated before and the output after (fwht.hlsl).
 // Define HD (head dim), G (query heads per KV head), TQ (tokens per tile), TK (keys per staged tile), SK (threads per
@@ -51,6 +51,9 @@
 #error DOT2 needs NATIVE16=1 (native 16-bit types) and shader model 6.4
 #endif
 // The low half of a query value is stored scaled by LO_SCALE, so it stays a normal fp16 down to |q| ~ 3e-5.
+// dot2add sums in fp32, but a driver may form the products in fp16. q8 keys are staged within [-1, 1], so those stay
+// finite while the scaled |q| < 8192, however the halves are rounded (the low half then is at most 16384). Keys staged as
+// -127..127 would leave only |q| < 128.
 #define LO_SCALE 4096.0
 
 #define R (TQ * G)
@@ -219,10 +222,10 @@ void stage(uint gi, uint4 v[LOADS])
 }
 
 #if KFMT || VFMT
-// Four int8 as two dwords of fp16.
+// Four int8 over 128 as two dwords of fp16.
 uint2 s8_halves(uint v)
 {
-    uint4 h = f32tof16(s8x4(v));
+    uint4 h = f32tof16(s8x4(v) * (1.0 / 128.0));
     return uint2(h.x | h.y << 16, h.z | h.w << 16);
 }
 
@@ -237,7 +240,7 @@ void stage_q8(uint gi, uint2 v[LOADS], float s[SLOADS])
         uint key = gi + i * THREADS;
         if (key < TK)
         {
-            rsc[key] = s[i];
+            rsc[key] = s[i] * 128.0;
         }
     }
 }

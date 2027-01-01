@@ -114,13 +114,15 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
     /// <summary>Threads per group.</summary>
     public int Threads(int g) => TQ * g * SK;
 
-    /// <summary>Groupshared bytes of a group: the K/V tile, p, the row maxima and the score slices.</summary>
-    public int GroupsharedBytes(int hd, int g) =>
+    /// <summary>Groupshared bytes of a group: the K/V tile, p, the row maxima and the score slices, and with
+    /// <paramref name="scales"/> (q8 rows) a scale per key.</summary>
+    public int GroupsharedBytes(int hd, int g, bool scales = false) => (scales ? 4 * TK : 0) +
         TK * hd * 2 + 4 * TK * Rows(g) + 4 * SK * Rows(g) + (DS > 1 ? 4 * DS * TK * Rows(g) : 0);
 
     /// <summary>Why the shape cannot be compiled for head dim <paramref name="hd"/> and group <paramref name="g"/>
-    /// (the kernel's #error checks plus the 32 KiB groupshared limit), or null.</summary>
-    public string? Invalid(int hd, int g)
+    /// (the kernel's #error checks plus the 32 KiB groupshared limit, over q8 rows with <paramref name="scales"/>), or
+    /// null.</summary>
+    public string? Invalid(int hd, int g, bool scales = false)
     {
         if (TQ < 1 || TK < 1 || SK < 1 || DS < 1 || g < 1 || hd % 8 != 0)
         {
@@ -144,9 +146,9 @@ internal readonly record struct AttnTileConfig(int TQ, int TK, int SK, int DS, b
             // Shapes past the register file spill; the RX 6800's compiles of such shapes gave wrong results.
             return $"about {Registers(hd, g)} registers a thread (at most {MaxRegisters}, and 128 query dims)";
         }
-        if (GroupsharedBytes(hd, g) > 32768)
+        if (GroupsharedBytes(hd, g, scales) > 32768)
         {
-            return $"{GroupsharedBytes(hd, g)} bytes of groupshared memory (at most 32768)";
+            return $"{GroupsharedBytes(hd, g, scales)} bytes of groupshared memory (at most 32768)";
         }
         return null;
     }
