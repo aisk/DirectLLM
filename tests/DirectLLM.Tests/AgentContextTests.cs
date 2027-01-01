@@ -1,4 +1,3 @@
-using System.Text;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
@@ -152,34 +151,20 @@ public class AgentContextTests
     [Fact]
     public void TheEngineLoadsTheDefaultGoalWithAndWithoutConversationsFirst()
     {
-        string path = Path.Combine(Path.GetTempPath(), $"dllm-agents-{Guid.NewGuid():N}.gguf");
-        byte[] bytes = File.ReadAllBytes(SyntheticModels.Qwen3);
-        byte[] key = Encoding.ASCII.GetBytes("qwen3.context_length");
-        int value = bytes.AsSpan().IndexOf(key) + key.Length + 4; // after the value's type
-        Assert.Equal(4096, BitConverter.ToInt32(bytes, value));
-        BitConverter.TryWriteBytes(bytes.AsSpan(value), 262144);
-        File.WriteAllBytes(path, bytes);
-        try
+        foreach ((bool kvFirst, int context) in new[] { (true, 262144), (false, 65536) })
         {
-            foreach ((bool kvFirst, int context) in new[] { (true, 262144), (false, 65536) })
+            var options = new EngineOptions
             {
-                var options = new EngineOptions
-                {
-                    Context = ContextSize.Agents, KvFirst = kvFirst, Device = ComputeDevice.Cpu, Threads = 2, PrefixCacheDiskBytes = 0,
-                    Log = _ => { },
-                };
-                PlacementPlan plan = Engine.Plan(path, options).Plan;
-                Assert.Equal((context, true), (plan.ContextSize, plan.AgentsGoal));
-                Assert.StartsWith("auto:agents: ", plan.ContextNote);
-                using Engine engine = Engine.Load(path, options);
-                Assert.Equal(context, engine.ContextSize);
-                using Session s = engine.CreateSession();
-                Assert.NotEmpty(s.EvalAll([1, 2, 3]));
-            }
-        }
-        finally
-        {
-            File.Delete(path);
+                Context = ContextSize.Agents, KvFirst = kvFirst, Device = ComputeDevice.Cpu, Threads = 2, PrefixCacheDiskBytes = 0,
+                Log = _ => { },
+            };
+            PlacementPlan plan = Engine.Plan(SyntheticModels.Granite, options).Plan;
+            Assert.Equal((context, true), (plan.ContextSize, plan.AgentsGoal));
+            Assert.StartsWith("auto:agents: ", plan.ContextNote);
+            using Engine engine = Engine.Load(SyntheticModels.Granite, options);
+            Assert.Equal(context, engine.ContextSize);
+            using Session s = engine.CreateSession();
+            Assert.NotEmpty(s.EvalAll([1, 2, 3]));
         }
     }
 

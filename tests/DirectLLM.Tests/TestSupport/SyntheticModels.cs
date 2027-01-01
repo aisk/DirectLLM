@@ -52,7 +52,8 @@ internal static class SyntheticModels
     /// BOS.</summary>
     public static string Llama => Get("synthetic-llama.gguf", () => Dense("llama", 2, 512, _ => GgmlType.Q8_0, 4));
 
-    /// <summary>Granite 4 (<c>granite</c>): Llama's graph with attention.scale 1/64.</summary>
+    /// <summary>Granite 4 (<c>granite</c>): Llama's graph with attention.scale 1/64. Trained for 256K, for the tests of
+    /// long automatic contexts.</summary>
     public static string Granite => Get("synthetic-granite.gguf", () => Dense("granite", 2, 512, _ => GgmlType.Q8_0, 5));
 
     /// <summary>Qwen3 dense in the shape the GPU's grouped attention kernel takes (attn_group.hlsl: head_dim 128, 4
@@ -222,7 +223,7 @@ internal static class SyntheticModels
             "granite" => "granite-docling",
             _ => "qwen2",
         };
-        Common(b, arch, layers, heads * headDim, headDim);
+        Common(b, arch, layers, heads * headDim, headDim, context: arch == "granite" ? 262144 : 4096);
         b.Add($"{arch}.feed_forward_length", ff);
         if (arch == "granite")
         {
@@ -440,10 +441,10 @@ internal static class SyntheticModels
 
     /// <summary>The keys every family reads (<see cref="Model.ModelConfig.ReadCommon"/>).</summary>
     private static void Common(GgufBuilder b, string arch, int layers, int qd, int headDim = HeadDim,
-        float ropeBase = 1_000_000f, float eps = 1e-6f)
+        float ropeBase = 1_000_000f, float eps = 1e-6f, int context = 4096)
     {
         b.Add($"{arch}.block_count", layers);
-        b.Add($"{arch}.context_length", 4096);
+        b.Add($"{arch}.context_length", context);
         b.Add($"{arch}.embedding_length", Embd);
         b.Add($"{arch}.attention.head_count", qd / headDim);
         b.Add($"{arch}.attention.head_count_kv", KvHeads);
