@@ -165,7 +165,13 @@ internal static partial class PlacementSolver
             {
                 kernel = PrefillAttention.OwnKernelFor(c.HeadCount, c.HeadCountKv, c.HeadDim, n, seen, paths.TiledAttention);
             }
-            return flops / (calibrated * k.AttentionShare(kernel, c.HeadDim, c.HeadCount / Math.Max(1, c.HeadCountKv))) +
+            int group = c.HeadCount / Math.Max(1, c.HeadCountKv);
+            double share = k.AttentionShare(kernel, c.HeadDim, group);
+            if (c.Kv.K.Coding != KvCoding.F16)
+            {
+                share *= PrefillConstants.Q8AttentionRate(kernel, c.HeadDim, group);
+            }
+            return flops / (calibrated * share) +
                    indexer;
         }
 
@@ -490,6 +496,16 @@ internal sealed record PrefillConstants
         PrefillAttentionKernel.PerHead => PerHeadShare,
         PrefillAttentionKernel.Sparse => SparseShare,
         _ => throw new ArgumentOutOfRangeException(nameof(kernel), kernel, "not an own attention kernel"),
+    };
+
+    /// <summary>The own <paramref name="kernel"/>'s rate over q8 KV rows against its rate over fp16 ones, the rotations
+    /// included (RX 6800, GpuBench attntile and attntileq8, 512 rows at 8K and 32K keys; docs/decisions.md). Not measured:
+    /// the sparse attention in batches, which takes the grouped kernel's.</summary>
+    public static double Q8AttentionRate(PrefillAttentionKernel kernel, int headDim, int group) => kernel switch
+    {
+        PrefillAttentionKernel.Tiled => headDim > 128 ? 0.95 : 0.88,
+        PrefillAttentionKernel.PerHead => 2.4,
+        _ => group < 8 ? 1.15 : headDim > 128 ? 0.93 : 0.7,
     };
 
     /// <summary>The constants fitted on the RX 6800 (see the type's summary).</summary>

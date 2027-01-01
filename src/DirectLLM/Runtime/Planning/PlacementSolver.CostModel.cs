@@ -58,18 +58,37 @@ internal static partial class PlacementSolver
     public const double DenseCpuLayerCalls = 2.5, CpuKvCost = 1.75;
 
     /// <summary>K and V bytes a decoded token reads in layer <paramref name="layer"/> with <paramref name="keys"/>
-    /// positions in the cache, rows of fp16 K and V (<see cref="ModelConfig.KvDim"/> each, also where
-    /// <see cref="ModelConfig.Kv"/> stores smaller ones, whose decode time is not measured): which rows the layer reads
+    /// positions in the cache, as <see cref="ModelConfig.Kv"/> stores them: which rows the layer reads
     /// is the family's (<see cref="IModelArchitecture.DecodeAttentionBytes"/>: all of them, none in a recurrent layer,
     /// or what a sparse layer selects). <paramref name="onGpu"/>: the own decode kernels read each row once per query
     /// head where attn_group.hlsl does not cover the shape (<see cref="GpuKernels.GroupedShape"/>).</summary>
-    public static double DecodeAttentionBytes(ModelConfig c, int layer, int keys, bool onGpu)
+    public static double DecodeAttentionBytes(ModelConfig c, int layer, int keys, bool onGpu) =>
+        DecodeAttentionBytes(c, layer, keys, onGpu, c.KvRowBytes);
+
+    /// <summary>The bytes whose read takes as long as <see cref="DecodeAttentionBytes(ModelConfig, int, int, bool)"/>'s on
+    /// the GPU: those of fp16 rows, and for q8 ones, which the kernels also decode, a measured share of fp16's.</summary>
+    internal static double GpuDecodeAttentionCost(ModelConfig c, int layer, int keys) =>
+        DecodeAttentionBytes(c, layer, keys, onGpu: true, c.KvDim * 4.0 * (c.Kv.K.Coding == KvCoding.F16 ? 1 : Q8KeyCost(c)));
+
+    /// <summary>Seconds a decoded token spends on a further key of q8 rows, over fp16 rows' (RX 6800, GpuBench attnq8 from 8K
+    /// to 64K keys; docs/decisions.md). Groups of 4 are bound by the bytes, larger ones by the arithmetic, which q8 adds to;
+    /// the per-head kernel reads each row once per query head.</summary>
+    internal static double Q8KeyCost(ModelConfig c) =>
+        !GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim) ? 0.5 : (c.HeadCount / c.HeadCountKv, c.HeadDim) switch
+        {
+            (4, 128) => 0.6,
+            (4, _) => 0.54,
+            (8, 128) => 1.2,
+            (8, _) => 0.94,
+            _ => 1.5,
+        };
+
+    private static double DecodeAttentionBytes(ModelConfig c, int layer, int keys, bool onGpu, double row)
     {
         if (keys <= 0)
         {
             return 0;
         }
-        double row = c.KvDim * 4.0;
         if (onGpu && !GpuKernels.GroupedShape(c.HeadCount, c.HeadCountKv, c.HeadDim))
         {
             row *= c.HeadCount / Math.Max(1, c.HeadCountKv);
@@ -265,7 +284,7 @@ internal static partial class PlacementSolver
             }
             ulong kv = (ulong)DecodeAttentionBytes(c, i, keys, onGpu: true);
             vramRead += dense + kv;
-            gpu += (dense + kv) / m.VramBandwidth;
+            gpu += (dense + (ulong)GpuDecodeAttentionCost(c, i, keys)) / m.VramBandwidth;
             int kernels = LayerKernels(inv, i) + (c.IsMoe ? GpuMoeBody.DecodeKernels(mode) : 0);
             if (!c.IsMoe)
             {

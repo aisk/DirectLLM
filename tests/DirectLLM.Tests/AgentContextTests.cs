@@ -93,8 +93,8 @@ public class AgentContextTests
         Assert.Equal("auto:agents: auto's result, which the reading limit (0 min) does not go below", least.ContextNote);
     }
 
-    /// <summary>The agents' context counts the rows of the KV format: q8 goes further where memory is the limit, and both
-    /// stop at the same reading time.</summary>
+    /// <summary>The agents' context counts the rows of the KV format: q8 goes further where memory is the limit, and
+    /// stops a little sooner at the reading time, as prefill attention reads its rows more slowly.</summary>
     [Fact]
     public void Q8GoesFurtherUpToTheReadingTime()
     {
@@ -108,7 +108,7 @@ public class AgentContextTests
         }
         Assert.Equal((32768, 65536), (Of(KvFormats.F16, 12).ContextSize, Of(KvFormats.Q8Head, 12).ContextSize));
         PlanOptions f16 = Of(KvFormats.F16, 48), q8 = Of(KvFormats.Q8Head, 48);
-        Assert.Equal((f16.ContextSize, f16.ContextNote), (q8.ContextSize, q8.ContextNote));
+        Assert.Equal((102400, 94208), (f16.ContextSize, q8.ContextSize));
         Assert.StartsWith("auto:agents: the largest within the reading time; ", q8.ContextNote);
     }
 

@@ -47,11 +47,14 @@ public class KvQuantPathTests
                 Assert.Equal(PrefillAttentionKernel.PerHead, Kernel(q8 with { Kv = mixed }, TiledAttentionMode.PerHead));
             }
         }
-        // Priced as fp16 rows, read once per GQA group where the grouped kernel covers the shape.
-        foreach (ModelConfig config in new[] { q8, pairs })
+        // A token reads the stored bytes, and the GPU takes a measured share of fp16's time for them.
+        foreach ((ModelConfig config, double share) in new[] { (q8, 0.6), (q8 with { HeadCountKv = q8.HeadCount / 8 }, 1.2), (pairs, 0.5) })
         {
-            Assert.Equal(PlacementSolver.DecodeAttentionBytes(config with { Kv = KvFormats.F16 }, 0, 1000, onGpu: true),
-                PlacementSolver.DecodeAttentionBytes(config, 0, 1000, onGpu: true));
+            ModelConfig halves = config with { Kv = KvFormats.F16 };
+            double bytes = PlacementSolver.DecodeAttentionBytes(halves, 0, 1000, onGpu: true);
+            Assert.Equal(bytes, PlacementSolver.GpuDecodeAttentionCost(halves, 0, 1000));
+            Assert.Equal(bytes * config.KvRowBytes / halves.KvRowBytes, PlacementSolver.DecodeAttentionBytes(config, 0, 1000, onGpu: true), 1e-6 * bytes);
+            Assert.Equal(bytes * share, PlacementSolver.GpuDecodeAttentionCost(config, 0, 1000), 1e-6 * bytes);
         }
         // The batch's fp16 rows before their pack.
         Assert.Equal(64UL * (ulong)q8.KvDim * 4,
