@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using DirectLLM.Hosting;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Server.Tests.Fakes;
 using DirectLLM.Tokenizer;
 using Microsoft.AspNetCore.Builder;
@@ -207,5 +208,61 @@ public class HostingSwitchTests
         Assert.True(a.Engine.IsDisposed);
         Assert.Equal(TinyModel.Qwen35Flavour.File.Path, s.Host.Current!.Engine.File.Path);
         Assert.Equal(1, s.Loads[ModelB]);
+    }
+
+    /// <summary>An unload says what it saves while it does, and the host can cut it short: the log then names the conversation.
+    /// Cut as soon as it says so, it writes nothing.</summary>
+    [Fact]
+    public async Task AnUnloadSaysWhatItSavesAndCanBeCutShort()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "dllm-tests", "host-save-" + Guid.NewGuid().ToString("N")[..8]);
+        var log = new ConcurrentQueue<string>();
+        try
+        {
+            await using var host = new EngineHost(new EngineHostOptions
+            {
+                Load = (_, o, _) => Engine.Load(TinyModel.Qwen3LongContext.File.Path, new EngineOptions
+                {
+                    Context = TinyModel.Qwen3LongContext.ContextSize, Device = ComputeDevice.Cpu, Log = o.Log, PrefixCacheBytes = 0,
+                    PrefixCacheDiskBytes = 64L << 20, PrefixCacheDirectory = dir, Debug = new DebugOptions { PrefixDiskCap = 8L << 20 },
+                }),
+                Calibrate = (_, _, _) => false,
+                Log = log.Enqueue,
+            });
+            await host.UseAsync(ModelA);
+            await host.LoadAsync();
+            LoadedModel m = host.Current!;
+            DiskPrefixStore disk = m.Engine.DiskStore!;
+            Assert.True(disk.WaitReady(TimeSpan.FromSeconds(60)));
+            disk.ReadBytesPerSecond = 2e9;
+            disk.Options = disk.Options with
+            {
+                MinDiskTokens = 64, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
+                UnloadWriteSeconds = 60,
+            };
+            m.Session.Sync(Enumerable.Range(0, 5000).Select(i => 5 + i % 50).ToArray(), out _);
+            string? saving = null;
+            host.Changed += () =>
+            {
+                if (saving is null && host.Saving is { } line)
+                {
+                    saving = line;
+                    host.CutSaveShort();
+                }
+            };
+            Assert.Null(host.Saving);
+            await host.UnloadAsync();
+            Assert.Equal(0, disk.BytesWritten);
+            Assert.StartsWith("saving a conversation of 4996 tokens to disk, ", saving);
+            Assert.Null(host.Saving);
+            Assert.Contains("warning: prefix-cache: a conversation of 4996 tokens was not saved whole (cut short): the next load can restore 0 tokens of it", log);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
     }
 }

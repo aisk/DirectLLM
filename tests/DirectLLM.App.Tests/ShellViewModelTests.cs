@@ -75,6 +75,10 @@ public class ShellViewModelTests
         Assert.Equal(HostState.Ready, shell.State);
         Assert.Contains("GPU 28/28 layers", shell.StatusDetail);
         Assert.True(shell.UnloadCommand.CanExecute(null));
+        host.Saving = "saving a conversation of 200000 tokens to disk, about 10 s";
+        host.State = HostState.Unloaded; // another model was chosen, which waits for this one's conversations
+        shell.Refresh();
+        Assert.Equal(host.Saving, shell.StatusDetail);
 
         AppSettings saved = store.Load();
         Assert.Equal(model, saved.ModelInUse);

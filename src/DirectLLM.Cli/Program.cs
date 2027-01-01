@@ -20,10 +20,10 @@ public static class Program
         return CommandSupport.Run(() => parsed.Invoke(config), Console.Error);
     }
 
-    /// <summary>How long Ctrl+C waits for a command to finish before the process exits: 2 s, and 10 s for serve,
-    /// whose unload writes the open conversations to the disk prefix cache for up to 5 s (trigger T5).</summary>
-    internal static TimeSpan TerminationTimeout(ParseResult parsed) =>
-        TimeSpan.FromSeconds(parsed.CommandResult.Command.Name == "serve" ? 10 : 2);
+    /// <summary>How long Ctrl+C waits for a command to finish before the process exits: 2 s. Null for serve, which
+    /// handles it itself (<see cref="StopSignals"/>).</summary>
+    internal static TimeSpan? TerminationTimeout(ParseResult parsed) =>
+        parsed.CommandResult.Command.Name == "serve" ? null : TimeSpan.FromSeconds(2);
 
     /// <summary>The interactive chat handles Ctrl+C itself (it stops a reply, not the program), so System.CommandLine
     /// must not turn it into cancellation and a forced exit.</summary>

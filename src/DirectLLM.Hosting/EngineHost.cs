@@ -5,6 +5,7 @@ using DirectLLM.Gguf;
 using DirectLLM.Hosting.Chat;
 using DirectLLM.Hosting.Chat.Tools;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Hosting;
@@ -53,6 +54,11 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
     private bool _calibrating;
     private bool _calibratingAlone;
     private string? _status;
+
+    /// <summary>The models being released, what the last of them says it is saving, and whether saving is cut short.</summary>
+    private readonly List<LoadedModel> _releasing = new();
+    private string? _saving;
+    private bool _cutSave;
     private double? _loadFraction;
 
     public double? LoadFraction
@@ -304,16 +310,57 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
                     _summary = null;
                 }
             }
-            foreach (LoadedModel m in release)
-            {
-                m.Dispose();
-            }
+            Dispose(release);
             if (release.Count > 0)
             {
                 Raise();
             }
         }, CancellationToken.None, out Task done, out _);
         return done;
+    }
+
+    /// <summary>Releases models, which first save their conversations to the disk prefix cache
+    /// (<see cref="Engine.SaveAtUnload"/>, up to a minute): <see cref="Saving"/> says so meanwhile.</summary>
+    private void Dispose(List<LoadedModel> models)
+    {
+        lock (_lock)
+        {
+            _releasing.AddRange(models);
+            if (_cutSave)
+            {
+                models.ForEach(m => m.Engine.CutSaveShort());
+            }
+        }
+        foreach (LoadedModel m in models)
+        {
+            m.Dispose();
+            lock (_lock)
+            {
+                _releasing.Remove(m);
+                _saving = null;
+            }
+        }
+    }
+
+    public string? Saving
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _saving;
+            }
+        }
+    }
+
+    /// <summary>Cuts short what a release saves, now and from here on: the host goes away and nobody wants to wait.</summary>
+    public void CutSaveShort()
+    {
+        lock (_lock)
+        {
+            _cutSave = true;
+            _releasing.ForEach(m => m.Engine.CutSaveShort());
+        }
     }
 
     public Task LoadAsync(CancellationToken ct = default)
@@ -397,6 +444,10 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             lock (_lock)
             {
                 _status = line;
+                if (_releasing.Count > 0 && line.StartsWith(DiskPrefixStore.SavingPrefix, StringComparison.Ordinal))
+                {
+                    _saving = line[DiskPrefixStore.LogPrefix.Length..];
+                }
             }
             Raise();
         }
@@ -621,10 +672,7 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             _retired.Clear();
             _model = null;
         }
-        foreach (LoadedModel m in release)
-        {
-            m.Dispose();
-        }
+        Dispose(release);
         _disposed.Dispose();
     }
 }

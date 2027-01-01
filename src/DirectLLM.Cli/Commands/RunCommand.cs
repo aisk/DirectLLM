@@ -111,9 +111,20 @@ internal static class RunCommand
                     }
                 };
             }
-            return r.GetValue(Prompt) is string prompt
-                ? await OneShot(r, engine, session, prompt, images, grammar, ct)
-                : await new Chat(r, engine, session, images).Run(ct);
+            if (r.GetValue(Prompt) is string prompt)
+            {
+                return await OneShot(r, engine, session, prompt, images, grammar, ct);
+            }
+            int exit = await new Chat(r, engine, session, images).Run(ct);
+            // The engine may now save parked conversations: Ctrl+C cuts that short, a second one ends the process.
+            bool cut = false;
+            Console.CancelKeyPress += (_, e) =>
+            {
+                e.Cancel = !cut;
+                cut = true;
+                engine.CutSaveShort();
+            };
+            return exit;
         });
         return cmd;
     }

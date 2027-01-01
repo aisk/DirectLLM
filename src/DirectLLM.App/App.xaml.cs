@@ -180,6 +180,11 @@ public partial class App : Application
     /// <summary>Shows the window (creating it the first time) and brings it to the front.</summary>
     private void ShowWindow()
     {
+        if (_quitting)
+        {
+            _services?.Host.CutSaveShort(); // the app was started again: let this process end
+            return;
+        }
         MainWindow window = EnsureWindow();
         window.IsForeground = true;
         window.AppWindow.Show();
@@ -204,7 +209,12 @@ public partial class App : Application
     /// <summary>Quit as the user asks for it: a running server's connected desktop apps are asked about first.</summary>
     private async Task RequestQuitAsync()
     {
-        if (_askingToQuit || _quitting)
+        if (_quitting)
+        {
+            _services?.Host.CutSaveShort(); // asked again: do not wait for the conversations to be saved
+            return;
+        }
+        if (_askingToQuit)
         {
             return;
         }
@@ -233,7 +243,12 @@ public partial class App : Application
         _quitting = true;
         Log("quit: started");
         _notifier?.Dispose();
-        _tray?.Dispose();
+        // The icon stays while the services shut down, which may save conversations for up to a minute: Quit again cuts
+        // that short.
+        if (_services is not null)
+        {
+            _services.Tray.IsQuitting = true;
+        }
         // Hidden, not closed, while the services shut down: continuations of work still running (the landing
         // screen's survey, a download) may update bound properties on this thread meanwhile, which must not reach a
         // closed XAML tree. Closed right before Exit, with no await in between.
@@ -242,6 +257,7 @@ public partial class App : Application
         {
             await _services.DisposeAsync();
         }
+        _tray?.Dispose();
         Log("quit: services stopped; closing the window");
         _window?.Close();
         Exit();

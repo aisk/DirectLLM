@@ -1,6 +1,7 @@
 using System.CommandLine;
 using DirectLLM.Hosting;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Server;
 
 namespace DirectLLM.Cli.Commands;
@@ -45,8 +46,11 @@ internal static class ServeCommand
         };
         CliOptions.With(cmd, CliOptions.Sampling);
         CliOptions.WithLoadOptions(cmd);
-        cmd.SetAction(async (r, ct) =>
+        cmd.SetAction(async (r, cancelled) =>
         {
+            EngineHost? saving = null;
+            using StopSignals signals = new StopSignals(cancelled, () => saving?.CutSaveShort()).Listen(); // disposed after the engine
+            CancellationToken ct = signals.Stop;
             DirectLlmServerOptions options = ToServerOptions(r) with
             {
                 Host = r.GetValue(host)!,
@@ -66,8 +70,10 @@ internal static class ServeCommand
             {
                 Engine = CliOptions.ToEngineOptions(r),
                 MaxQueue = options.MaxQueue,
-                Log = Console.Error.WriteLine,
+                Log = line => Console.Error.WriteLine(line.StartsWith(DiskPrefixStore.SavingPrefix, StringComparison.Ordinal)
+                    ? line + " (Ctrl+C cuts it short)" : line),
             });
+            saving = engines;
             string model = r.GetValue(CliOptions.Model)!;
             await engines.UseAsync(model);
             if (!r.GetValue(onDemand))

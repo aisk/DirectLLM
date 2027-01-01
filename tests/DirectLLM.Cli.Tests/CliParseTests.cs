@@ -180,7 +180,7 @@ public class CliParseTests
         Assert.Empty(Parse("cache bench --prefill-rate 900").Errors);
         Assert.NotEmpty(Parse("cache").Errors);
         Assert.Empty(Parse("serve -m model.gguf --prefix-cache-disk 8G --prefix-cache-dir d:\\cache").Errors);
-        Assert.Equal(TimeSpan.FromSeconds(10), Program.TerminationTimeout(Parse("serve -m model.gguf")));
+        Assert.Null(Program.TerminationTimeout(Parse("serve -m model.gguf")));
         Assert.Equal(TimeSpan.FromSeconds(2), Program.TerminationTimeout(Parse("plan -m model.gguf")));
     }
 

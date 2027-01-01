@@ -105,6 +105,18 @@ public sealed class TrayViewModel
 
     public event Action? QuitRequested;
 
+    /// <summary>The app is quitting, and may still save conversations: Quit is the only item left, and asks not to
+    /// wait.</summary>
+    public bool IsQuitting
+    {
+        get;
+        set
+        {
+            field = value;
+            Rebuild();
+        }
+    }
+
     private void OnChanged(object? sender, PropertyChangedEventArgs e) => Rebuild();
 
     /// <summary>Reads whether the app starts at sign-in (a Windows call; the menu shows the last answer).</summary>
@@ -168,6 +180,10 @@ public sealed class TrayViewModel
         items.Add(new(_startup.IsAvailable ? Loc.Get("Tray_StartAtSignIn") : Loc.Get("Tray_StartAtSignInInstalledOnly"), TrayAction.StartAtSignIn,
             Enabled: _startup.IsAvailable, Checked: _startAtSignIn));
         items.Add(new(Loc.Get("Tray_Quit"), TrayAction.Quit));
+        if (IsQuitting)
+        {
+            items.RemoveRange(0, items.Count - 1);
+        }
         Menu = items;
         ToolTip = Trim($"DirectLLM - {model}\n{_server.StatusText}" +
             (_shell.Status.HasSpeed ? $"\n{_shell.Status.SpeedText}" : ""));
@@ -201,6 +217,10 @@ public sealed class TrayViewModel
     /// <summary>Runs a menu item.</summary>
     public async Task RunAsync(TrayItem item)
     {
+        if (IsQuitting && item.Action != TrayAction.Quit)
+        {
+            return; // a double-click on the icon, or a menu that was open
+        }
         switch (item.Action)
         {
             case TrayAction.Open:

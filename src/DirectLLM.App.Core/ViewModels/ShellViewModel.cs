@@ -251,6 +251,7 @@ public sealed partial class ShellViewModel : ObservableObject
             HostState.Ready or HostState.Generating when _host.Loaded is { } l =>
                 Loc.Format("Shell_DetailLoaded", l.Placement, l.Memory, l.ContextSize, l.LoadTime.TotalSeconds),
             HostState.Failed => _host.LoadError ?? "",
+            HostState.NoModel or HostState.Unloaded when _host.Saving is { } saving => saving,
             HostState.NoModel => Loc.Get("Shell_DetailNoModel"),
             _ => Loc.Get("Shell_DetailUnloaded"),
         };

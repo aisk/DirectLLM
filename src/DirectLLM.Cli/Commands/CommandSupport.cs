@@ -90,7 +90,8 @@ internal static class CommandSupport
             {
                 Log = line =>
                 {
-                    if (line.StartsWith("warning", StringComparison.OrdinalIgnoreCase) || line.StartsWith("memory:", StringComparison.Ordinal))
+                    if (line.StartsWith("warning", StringComparison.OrdinalIgnoreCase) || line.StartsWith("memory:", StringComparison.Ordinal) ||
+                        line.StartsWith(Runtime.PrefixCache.DiskPrefixStore.SavingPrefix, StringComparison.Ordinal))
                     {
                         status.Line(line);
                     }

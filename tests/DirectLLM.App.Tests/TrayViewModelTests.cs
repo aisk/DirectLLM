@@ -46,6 +46,24 @@ public class TrayViewModelTests
         Assert.False(tray.Menu.Single(i => i.Action == TrayAction.StartAtSignIn).Enabled);
     }
 
+    /// <summary>While the app quits, which may take the time to save conversations, the icon offers only to quit at once.</summary>
+    [Fact]
+    public async Task WhileQuittingOnlyQuitIsLeft()
+    {
+        using var dir = new TempDir();
+        var (tray, _, server, _, _, _) = Make(dir);
+        TrayItem start = tray.Menu.Single(i => i.Action == TrayAction.StartServer);
+        int opened = 0, quit = 0;
+        tray.OpenRequested += () => opened++;
+        tray.QuitRequested += () => quit++;
+        tray.IsQuitting = true;
+        Assert.Equal(["Quit DirectLLM"], Texts(tray));
+        await tray.RunAsync(start); // from a menu that was open
+        await tray.RunAsync(new TrayItem("Open", TrayAction.Open));
+        await tray.RunAsync(Assert.Single(tray.Menu));
+        Assert.Equal((false, 0, 1), (server.IsRunning, opened, quit));
+    }
+
     [Fact]
     public async Task TheMenuFollowsTheModelAndTheServer()
     {

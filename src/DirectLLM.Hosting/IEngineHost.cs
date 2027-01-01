@@ -81,6 +81,10 @@ internal interface IEngineHost
     /// <summary>The last line the load reported ("GPU: uploaded 600 MiB of weights"), while calibrating or loading.</summary>
     string? Status { get; }
 
+    /// <summary>What a model that is being unloaded saves first ("saving a conversation of 200000 tokens to disk, about
+    /// 10 s"), or null. The next model waits for it.</summary>
+    string? Saving => null;
+
     /// <summary>How far the load is, 0 to 1 (<see cref="LoadProgress"/>), or null when not loading.</summary>
     double? LoadFraction { get; }
 
