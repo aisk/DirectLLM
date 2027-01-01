@@ -184,7 +184,20 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
         using Session f = fp16.CreateSession();
         double error = ErrorMetrics.L2Rel(last, f.Eval(tokens));
         output.WriteLine($"{model} {format}: {error:E2} from fp16 after {tokens.Length} tokens");
-        Assert.InRange(error, 0, 0.1);
+        // The synthetic hybrid's residual drowns its one attention layer: it shows nothing of q8's error.
+        if (!s.Kv.IsRecurrent)
+        {
+            Assert.InRange(error, 1e-4, 0.1);
+        }
+    }
+
+    /// <summary>The GPU kernels read and write fp16 rows: a load or a plan that may use the GPU refuses others.</summary>
+    [Fact]
+    public void AGpuLoadRefusesQ8()
+    {
+        var options = new EngineOptions { Context = 256, Device = ComputeDevice.Gpu, Debug = new DebugOptions { Kv = KvFormats.Q8Head } };
+        Assert.Contains("CPU-only", Assert.Throws<UnsupportedModelException>(() => Engine.Load(SyntheticModels.Qwen3, options)).Message);
+        Assert.Throws<NotSupportedException>(() => Engine.Plan(SyntheticModels.Qwen3, options));
     }
 
     /// <summary>A prefix on the disk comes back bit for bit, and an fp16 engine does not see it.</summary>
@@ -235,6 +248,67 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
             engine.DiskStore.ReadBytesPerSecond = 2e9;
             return engine;
         }
+    }
+
+    /// <summary>A batch that reaches past the dense window takes the sparse path for all its tokens, and those below the
+    /// window still select every row: over the same q8 rows they get the logits of dense attention, bit for bit.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void SparseAttentionOverEveryRowIsDenseAttention()
+    {
+        string path = TestModels.Require(TestModels.Qwen4Tiny);
+        const int below = 64;
+        int vocab = 0;
+        float[] Run(bool dense)
+        {
+            using Engine engine = Engine.Load(path, new EngineOptions
+            {
+                Context = 4096, Device = ComputeDevice.Cpu, Log = _ => { },
+                Debug = new DebugOptions
+                {
+                    PrefillBatch = 512, Kv = KvFormats.Q8Head, Attention = new AttentionTuning { ForceDenseQsa = dense },
+                },
+            });
+            vocab = engine.Config.VocabSize;
+            int from = engine.Config.Qwen4!.SparseFrom;
+            int[] tokens = TestData.LongTokens(engine, from + below);
+            using Session s = engine.CreateSession();
+            s.Eval(tokens.AsSpan(0, from - below));
+            return s.EvalAll(tokens.AsSpan(from - below));
+        }
+        float[] sparse = Run(false), dense = Run(true);
+        Assert.Equal(2 * below * vocab, sparse.Length);
+        Assert.Equal(0f, ErrorMetrics.MaxAbs(sparse.AsSpan(0, below * vocab), dense.AsSpan(0, below * vocab)));
+        // Past the window the selection drops pools: the sparse path did run.
+        Assert.True(ErrorMetrics.MaxAbs(sparse.AsSpan(below * vocab), dense.AsSpan(below * vocab)) > 1e-4f);
+    }
+
+    /// <summary>The MTP draft head keeps q8 rows as well, and drafting leaves plain greedy decoding's tokens.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void DraftingKeepsThePlainTokens()
+    {
+        using Engine engine = Engine.Load(TestModels.Require(TestModels.Qwen4Tiny), new EngineOptions
+        {
+            Context = 512, Device = ComputeDevice.Cpu, Log = _ => { },
+            Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 },
+            Debug = new DebugOptions { PrefillBatch = 64, Kv = KvFormats.Q8Head },
+        });
+        IMtpHead head = Assert.IsAssignableFrom<IMtpHead>(engine.Model.Mtp);
+        using (KvCache cache = head.CreateCache(64))
+        {
+            Assert.All(cache.Layouts, l => Assert.Equal((engine.Config.KRowBytes, engine.Config.VRowBytes), (l.KRowBytes, l.VRowBytes)));
+        }
+        int[] prompt = TestData.LongTokens(engine, 100);
+        int[] Run(int depth)
+        {
+            using Session s = engine.CreateSession();
+            return [.. s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 24, SpeculativeDepth = depth })
+                .Select(p => p.Token).Where(t => t >= 0)];
+        }
+        int[] plain = Run(0);
+        Assert.NotEmpty(plain);
+        Assert.Equal(plain, Run(2));
     }
 
     /// <summary>Qwen4's sparse attention past the dense window: the first layer, whose input no cache has touched, keeps

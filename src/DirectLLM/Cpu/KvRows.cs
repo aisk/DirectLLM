@@ -140,9 +140,18 @@ internal static unsafe class KvRows
     public static void Pack(float* x, byte* head, int hd, KvFormat format)
     {
         float* r = stackalloc float[hd];
+        Vector256<float> finite = Vector256<float>.AllBitsSet;
         for (int i = 0; i < hd; i += 8)
         {
-            RoundToFp16(Vector256.Load(x + i)).Store(r + i);
+            Vector256<float> v = Vector256.Load(x + i);
+            finite &= Vector256.LessThan(Vector256.Abs(v), Vector256.Create(65520f));
+            RoundToFp16(v).Store(r + i);
+        }
+        if (Avx.MoveMask(finite) != 0xFF)
+        {
+            // A NaN, or a value that is infinite in fp16: the head reads back as NaN.
+            PackScalar(x, head, hd, format);
+            return;
         }
         Fwht(r, hd, format.RotationBlock(hd));
         Vector256<float> max = Vector256<float>.Zero;
@@ -176,7 +185,7 @@ internal static unsafe class KvRows
         }
     }
 
-    /// <summary>fp32 values rounded to fp16, half to even: adding 2^13 times the power of two below |x| (at least half the
+    /// <summary>fp32 values below 65520 (the first that fp16 rounds to infinity) rounded to fp16, half to even: adding 2^13 times the power of two below |x| (at least half the
     /// smallest normal's) leaves the mantissa fp16 has.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector256<float> RoundToFp16(Vector256<float> x)
@@ -184,10 +193,7 @@ internal static unsafe class KvRows
         Vector256<float> sign = x & Vector256.Create(-0f), a = Vector256.Abs(x);
         Vector256<int> exponent = Vector256.Max(a.AsInt32() & Vector256.Create(0x7f800000), Vector256.Create(113 << 23)); // 2^-14
         Vector256<float> magic = (exponent + Vector256.Create(13 << 23)).AsSingle();
-        a = a + magic - magic;
-        a = Vector256.ConditionalSelect(Vector256.GreaterThanOrEqual(a, Vector256.Create(65536f)),
-            Vector256.Create(float.PositiveInfinity), a);
-        return a | sign;
+        return (a + magic - magic) | sign;
     }
 
     /// <summary>The values of a stored head as floats, still rotated, up to the factor it returns (1 for fp16

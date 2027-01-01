@@ -115,9 +115,24 @@ public unsafe class KvRowsTests
     {
         foreach (float magnitude in new[] { 0f, 1e-7f, 1e-5f, 1f, 300f, 60000f })
         {
+            Check([.. Head(hd, hd).Select(v => v * magnitude)], finite: true);
+        }
+        // The last three are infinite in fp16: the largest exponents, and the first value fp16 rounds up.
+        foreach (float special in new[] { float.NaN, -float.NaN, float.PositiveInfinity, float.NegativeInfinity, 5e34f, 65520f })
+        {
+            foreach (int at in new[] { 0, 7, hd / 2 + 3, hd - 1 })
+            {
+                float[] x = Head(hd, hd);
+                x[at] = special;
+                Check(x, finite: false);
+            }
+        }
+
+        void Check(float[] x, bool finite)
+        {
             foreach (KvFormat f in new[] { Q8.K, Q8.V })
             {
-                float[] x = [.. Head(hd, hd).Select(v => v * magnitude)], a = [.. x], b = [.. x];
+                float[] a = [.. x], b = [.. x];
                 float[] wa = new float[hd], wb = new float[hd];
                 byte[] pa = new byte[f.HeadBytes(hd)], pb = new byte[f.HeadBytes(hd)];
                 fixed (float* px = x, qa = a, qb = b, ra = wa, rb = wb)
@@ -134,9 +149,13 @@ public unsafe class KvRowsTests
                         rb[i] *= scale;
                     }
                 }
-                Assert.Equal(a.Select(BitConverter.SingleToInt32Bits), b.Select(BitConverter.SingleToInt32Bits));
+                if (finite)
+                {
+                    Assert.Equal(a.Select(BitConverter.SingleToInt32Bits), b.Select(BitConverter.SingleToInt32Bits));
+                }
                 Assert.Equal(pa, pb);
                 Assert.Equal(wa, wb);
+                Assert.All(wb, v => Assert.Equal(finite, float.IsFinite(v)));
             }
         }
     }
@@ -148,7 +167,7 @@ public unsafe class KvRowsTests
         float* x = stackalloc float[8];
         for (int h = 0; h < 0x7c00; h++)
         {
-            float v = Fp16.ToFloat((ushort)h), next = h == 0x7bff ? 65536f : Fp16.ToFloat((ushort)(h + 1));
+            float v = Fp16.ToFloat((ushort)h), next = h == 0x7bff ? 65519f : Fp16.ToFloat((ushort)(h + 1));
             float half = v + (next - v) / 2;
             x[0] = v;
             x[1] = half;

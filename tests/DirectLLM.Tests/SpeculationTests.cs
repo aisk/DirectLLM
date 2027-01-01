@@ -68,9 +68,11 @@ public class SpeculationTests(ITestOutputHelper output)
     /// <summary>The CPU head's catch-up rows (<see cref="IMtpHead.Fill"/>) compute only their KV: the cache is the one
     /// running the whole layer leaves, bit for bit, in batches of odd sizes, with unknown features, and past the QSA
     /// dense range (the MTP layer is a QSA layer; its pooled indexer keys are compared too).</summary>
-    [SkippableFact]
+    [SkippableTheory]
     [Trait("Category", "Model")]
-    public void CpuHeadFillStoresTheKvOfTheWholeLayer()
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CpuHeadFillStoresTheKvOfTheWholeLayer(bool q8)
     {
         using Engine engine = Engine.Load(TestModels.Require(TestModels.Qwen4Tiny), new EngineOptions
         {
@@ -78,7 +80,7 @@ public class SpeculationTests(ITestOutputHelper output)
             Device = ComputeDevice.Cpu,
             Log = _ => { },
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On },
-            Debug = new DebugOptions { PrefillBatch = 512 },
+            Debug = new DebugOptions { PrefillBatch = 512, Kv = q8 ? KvFormats.Q8Head : KvFormats.F16 },
         });
         IMtpHead head = Assert.IsAssignableFrom<IMtpHead>(engine.Model.Mtp);
         Assert.Equal("cpu", head.Device);
