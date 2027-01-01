@@ -41,6 +41,25 @@ public sealed class DiskWriteLedgerTests : IDisposable
         Assert.Empty(_warnings);
     }
 
+    /// <summary>A writer that read the clock just before midnight does not take the new day's count back: the count
+    /// neither starts again nor is lost. A day further ahead (the clock was set back) does not bind until it
+    /// comes.</summary>
+    [Fact]
+    public void AWriterFromBeforeMidnightCountsOnTheNewDay()
+    {
+        DiskWriteLedger early = Open(), late = Open();
+        DateOnly next = Day.AddDays(1);
+        Assert.True(Reserve(early, 90));
+        Assert.True(Reserve(late, 60, day: next));
+        Assert.False(Reserve(early, 50));
+        Assert.True(Reserve(early, 30));
+        Assert.Equal(90, late.WrittenOn(next));
+        Assert.False(Reserve(late, 20, day: next));
+        Assert.True(Reserve(late, 10, day: next));
+        Assert.False(Reserve(early, 1, day: Day.AddDays(-5)));
+        Assert.True(Reserve(early, 1, day: Day.AddDays(-4)));
+    }
+
     [Fact]
     public async Task ManyWritersLoseNoCount()
     {

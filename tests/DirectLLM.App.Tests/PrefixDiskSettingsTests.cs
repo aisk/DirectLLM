@@ -115,8 +115,12 @@ public class PrefixDiskSettingsTests
         Assert.Equal("8G", store.Load().Load.PrefixCacheDiskWrites);
 
         disk.WrittenToday = 3L << 29;
+        settings.PrefixCacheDiskWrites = "8G";
         await settings.RefreshDiskAsync();
-        Assert.Equal("1.5 GiB written today", settings.DiskWritesText);
+        Assert.Equal("1.5 GiB of 8.0 GiB written today", settings.DiskWritesText);
+        settings.PrefixCacheDiskWrites = "auto"; // twice the automatic 16 GiB
+        await settings.RefreshDiskAsync();
+        Assert.Equal("1.5 GiB of 32.0 GiB written today", settings.DiskWritesText);
     }
 
     /// <summary>The hot-expert preload's switch sits beside the cache settings: on by default (stored as no value),

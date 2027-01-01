@@ -332,7 +332,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         int generation = ++_diskGeneration;
         string? dir = DiskDirectory;
         string resolved = ResolveDisk(dir);
-        string size = PrefixCacheDisk;
+        string size = PrefixCacheDisk, writes = PrefixCacheDiskWrites;
         (PrefixDiskFolder? folder, PrefixDiskStatus? engine, long autoBudget) = await Task.Run(() =>
         {
             PrefixDiskFolder? f = null;
@@ -364,7 +364,12 @@ public sealed partial class SettingsViewModel : ObservableObject
         DiskUseText = budget > 0
             ? Loc.Format("Settings_DiskUseOf", Models.Format.Bytes(bytes), Models.Format.Bytes(budget))
             : Loc.Format("Settings_DiskUse", Models.Format.Bytes(bytes));
-        DiskWritesText = Loc.Format("Settings_DiskWritten", Models.Format.Bytes(folder?.WrittenToday ?? same?.WrittenToday ?? 0));
+        long written = folder?.WrittenToday ?? same?.WrittenToday ?? 0;
+        // The loaded engine's cap, else what these settings give the next one.
+        long writeCap = same is { WriteCapBytes: > 0 } ? same.WriteCapBytes : ParseDiskWrites(writes) ?? 2 * budget;
+        DiskWritesText = writeCap > 0
+            ? Loc.Format("Settings_DiskWrittenOf", Models.Format.Bytes(written), Models.Format.Bytes(writeCap))
+            : Loc.Format("Settings_DiskWritten", Models.Format.Bytes(written));
         _diskHard = folder?.HardDisk;
         DiskWarning = _diskHard == true
             ? Loc.Get("Settings_DiskHardDisk") + (dir is null ? " " + Loc.Get("Settings_DiskHardDiskDefault") : "")
@@ -401,6 +406,18 @@ public sealed partial class SettingsViewModel : ObservableObject
         : (bytesPerSecond / 1e6).ToString("F0", CultureInfo.InvariantCulture) + " MB/s";
 
     /// <summary>A disk size above 0, or null for auto, off or text that does not parse.</summary>
+    private static long? ParseDiskWrites(string s)
+    {
+        try
+        {
+            return LoadSettings.ParseDiskWrites(s);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
     private static long? ParseDiskSize(string s)
     {
         try

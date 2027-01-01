@@ -42,7 +42,8 @@ internal static class CacheCommand
             Console.WriteLine($"folder: {f.Path}{(f.Exists ? "" : " (not created yet)")}");
             Console.WriteLine($"size: {Size(f.Bytes)} of an automatic budget of {(budget == 0 ? "off (under 2 GiB)" : Size(budget))}; " +
                               $"{Size(f.FreeBytes)} free on the volume{(f.HardDisk == true ? " (a hard disk)" : "")}");
-            Console.WriteLine($"written today (UTC): {Size(f.WrittenToday)}");
+            Console.WriteLine($"written today (UTC): {Size(f.WrittenToday)}" +
+                              (budget == 0 ? "" : $" of an automatic cap of {Size(2 * budget)} (--prefix-cache-disk-writes sets another)"));
             foreach (PrefixDiskModel model in f.Models.Where(x => only is null || x.Key == only))
             {
                 Console.WriteLine();

@@ -30,8 +30,10 @@ internal static partial class VolumeProbe
     /// <summary><see cref="SeekPenalty"/>, and when Windows does not say (USB bridges often do not), a probe of read
     /// latency: 32 unbuffered 4 KiB reads at random offsets of a file of 256 MiB or more already on the volume (found near
     /// the folder), else of a 64 MiB file written and flushed beside the folder and deleted (larger than a drive's
-    /// cache). A median read over 2 ms is a rotating disk; an SSD answers in well under 0.5 ms.</summary>
-    public static bool? IsHardDisk(string folder)
+    /// cache). A median read over 2 ms is a rotating disk; an SSD answers in well under 0.5 ms. The probe's answer is kept
+    /// per volume in the calibration folder (<paramref name="calibrationDirectory"/>, null: the process's), so the file is
+    /// written once.</summary>
+    public static bool? IsHardDisk(string folder, string? calibrationDirectory = null)
     {
         if (SeekPenalty(folder) is { } known)
         {
@@ -42,10 +44,41 @@ internal static partial class VolumeProbe
         {
             dir = Path.GetDirectoryName(dir);
         }
-        if (dir is null)
+        return dir is null ? null : Remembered(CostModel.VolumeOf(dir), calibrationDirectory, () => Probe(dir));
+    }
+
+    /// <summary>The kept answer for <paramref name="volume"/>, else <paramref name="probe"/>'s, which is then kept unless
+    /// it is null.</summary>
+    internal static bool? Remembered(string volume, string? calibrationDirectory, Func<bool?> probe)
+    {
+        string path = CostCalibration.DriveKindPathFor(volume, calibrationDirectory);
+        try
         {
-            return null;
+            if (File.Exists(path) && File.ReadAllText(path).Trim() is var kept and ("hdd" or "ssd"))
+            {
+                return kept == "hdd";
+            }
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        bool? hard = probe();
+        if (hard is { } known)
+        {
+            try
+            {
+                CacheFile.WriteText(path, known ? "hdd" : "ssd");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Probed again next time.
+            }
+        }
+        return hard;
+    }
+
+    private static bool? Probe(string dir)
+    {
         string? probe = null;
         try
         {

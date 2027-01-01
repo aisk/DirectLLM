@@ -327,6 +327,18 @@ internal sealed class DiskIndex
         }
     }
 
+    /// <summary>Takes the uses <paramref name="other"/> has of this index's nodes when they are later.</summary>
+    public void MergeUses(DiskIndex other)
+    {
+        foreach (DiskNode n in Nodes.Values)
+        {
+            if (other.Nodes.TryGetValue(n.Key, out DiskNode? o))
+            {
+                MergeUse(n, o.Uses, o.Hits);
+            }
+        }
+    }
+
     private static void MergeUse(DiskNode n, UseCount u, int hits)
     {
         if (u.Last > n.Uses.Last)

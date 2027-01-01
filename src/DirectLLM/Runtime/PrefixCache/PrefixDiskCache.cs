@@ -144,8 +144,8 @@ internal static class PrefixDiskCache
             .TryReserve(bytes, long.MaxValue, DateOnly.FromDateTime(DateTime.UtcNow), exempt: true, out _));
     }
 
-    /// <summary>Whether the folder's volume is a hard disk (null: unknown); may write and delete an 8 MiB probe file
-    /// there when Windows does not say (<see cref="VolumeProbe.IsHardDisk"/>).</summary>
+    /// <summary>Whether the folder's volume is a hard disk (null: unknown); may write and delete a 64 MiB probe file
+    /// there, once per volume, when Windows does not say (<see cref="VolumeProbe.IsHardDisk"/>).</summary>
     public static bool? IsHardDisk(string? directory) => VolumeProbe.IsHardDisk(Resolve(directory));
 
     /// <summary>The automatic budget for the folder: min(16 GiB, 10% of its volume's free space), 0 below 2 GiB.</summary>

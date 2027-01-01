@@ -169,10 +169,17 @@ internal static unsafe partial class CostCalibration
         }
     }
 
-    private static string SsdPathFor(string volume, string? directory)
+    private static string SsdPathFor(string volume, string? directory) => VolumePath("ssd", volume, directory, ".json");
+
+    /// <summary>Where the disk prefix cache keeps whether a volume is a hard disk
+    /// (<see cref="PrefixCache.VolumeProbe.IsHardDisk"/>).</summary>
+    internal static string DriveKindPathFor(string volume, string? directory) =>
+        VolumePath("drive", volume, directory, ".txt");
+
+    private static string VolumePath(string prefix, string volume, string? directory, string extension)
     {
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes("ssd | " + volume.ToUpperInvariant()));
-        return Path.Combine(CacheDirectory(directory), "ssd-" + Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + ".json");
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(prefix + " | " + volume.ToUpperInvariant()));
+        return Path.Combine(CacheDirectory(directory), prefix + "-" + Convert.ToHexString(hash, 0, 8).ToLowerInvariant() + extension);
     }
 
     /// <summary>Caches SSD rates for their volume, independently of the adapter / CPU / threads key, so every

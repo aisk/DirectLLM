@@ -26,9 +26,15 @@ internal sealed partial class DiskPrefixStore
             refusal = need > 0 ? "no room, and another process is evicting" : null;
             return need <= 0;
         }
+        // What other processes on this model's folder used since this one loaded its index is in their journals.
+        DiskIndex? shared = Journals(Folder).Any(j => j != _journalPath) ? LoadMerged(Folder) : null;
         var evicted = new List<(DiskNode Node, string Folder, bool Own)>();
         lock (_sync)
         {
+            if (shared is not null)
+            {
+                _index.MergeUses(shared);
+            }
             foreach (DiskNode n in _index.Nodes.Values.Where(n => now - n.Uses.Last > TimeSpan.FromDays(Options.MaxAgeDays) &&
                                                                 !extending.Contains(n)).ToList())
             {
@@ -50,11 +56,7 @@ internal sealed partial class DiskPrefixStore
         }
         foreach (string dir in Directory.EnumerateDirectories(Root).Where(d => !string.Equals(d, Folder, StringComparison.OrdinalIgnoreCase)))
         {
-            DiskIndex other = DiskIndex.Load(Path.Combine(dir, DiskIndex.IndexFile), out _);
-            foreach (string j in Journals(dir))
-            {
-                other.ApplyJournal(j);
-            }
+            DiskIndex other = LoadMerged(dir);
             Reconcile(other, dir, now, null);
             all.AddRange(other.Nodes.Values.Select(n => (n, dir, false)));
         }
@@ -102,6 +104,17 @@ internal sealed partial class DiskPrefixStore
         string reason = total + (enough ? bytes : 0) > BudgetBytes ? "over budget" : "low disk space";
         Delete(gone, reason);
         return enough;
+    }
+
+    /// <summary>A model folder's index with every process's journal applied.</summary>
+    private static DiskIndex LoadMerged(string folder)
+    {
+        DiskIndex index = DiskIndex.Load(Path.Combine(folder, DiskIndex.IndexFile), out _);
+        foreach (string j in Journals(folder))
+        {
+            index.ApplyJournal(j);
+        }
+        return index;
     }
 
     private void Delete(List<(DiskNode Node, string Folder, bool Own)> nodes, string reason)

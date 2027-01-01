@@ -45,6 +45,9 @@ public sealed class PrefixDiskTests : IDisposable
         HardWriteCap = true,
     };
 
+    /// <summary>A fixed time for the tests of a day's count, which the real clock would split at midnight UTC.</summary>
+    private static readonly DateTimeOffset Noon = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
+
     private static readonly PrefixChain Chain0 = new(new byte[16]);
 
     private static int[] Tokens(int seed, int count) => Enumerable.Range(0, count).Select(i => seed * 100_000 + i).ToArray();
@@ -427,6 +430,47 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Equal(2, s.Nodes.Count);
     }
 
+    /// <summary>What another process restored in the last hour is not evicted either: its journal says so.</summary>
+    [Fact]
+    public void AWriteDoesNotEvictWhatAnotherProcessUsed()
+    {
+        var clock = new ManualClock(Noon);
+        int[] a = Tokens(76, 2048), b = Tokens(77, 2048), c = Tokens(78, 2048);
+        using DiskPrefixStore s = Open(budget: 150_000); // two prefixes of 68 KiB
+        s.Time = clock;
+        Assert.True(s.Write(Job(s, a, 2048, KvOnly)) > 0);
+        Assert.True(s.Write(Job(s, b, 2048, KvOnly)) > 0);
+        using DiskPrefixStore other = Open(budget: 150_000);
+        other.Time = clock;
+        clock.Advance(TimeSpan.FromHours(3));
+        ReadBest(other, [.. a, 1], KvOnly);
+        ReadBest(other, [.. b, 1], KvOnly);
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Equal(0, s.Write(Job(s, c, 2048, KvOnly)));
+        Assert.Equal(2, s.Nodes.Count);
+        clock.Advance(TimeSpan.FromHours(1));
+        Assert.True(s.Write(Job(s, c, 2048, KvOnly)) > 0);
+    }
+
+    /// <summary>A probed drive kind is kept per volume, so the probe file is written once; an unknown one is not.</summary>
+    [Fact]
+    public void ADriveIsProbedOnce()
+    {
+        using var calibration = new TempDir();
+        int probes = 0;
+        bool? Ask(string volume, bool? answer) => VolumeProbe.Remembered(volume, calibration.Path, () =>
+        {
+            probes++;
+            return answer;
+        });
+        Assert.Null(Ask("X:", null));
+        Assert.True(Ask("X:", true));
+        Assert.True(Ask("X:", null));
+        Assert.False(Ask("Y:", false));
+        Assert.False(Ask("Y:", null));
+        Assert.Equal(3, probes);
+    }
+
     /// <summary>What a recently used file extends stays with it, and so does what the write itself extends, however long
     /// ago it was used; an unrelated old file goes instead.</summary>
     [Fact]
@@ -458,6 +502,7 @@ public sealed class PrefixDiskTests : IDisposable
     public void PastTheDaysCapOnlyStableHeadsAreWritten()
     {
         using DiskPrefixStore s = Open();
+        s.Time = new ManualClock(Noon);
         s.Options = Options with { MaxWriteBytesPerDay = 120_000, HardWriteCap = false };
         int[] a = Tokens(80, 3072), b = Tokens(81, 2048);
         Assert.True(s.Write(Job(s, a, 2048, KvOnly, DiskTriggers.Evicted)) > 0); // 68 KiB
@@ -475,12 +520,15 @@ public sealed class PrefixDiskTests : IDisposable
     [Fact]
     public void TheDaysCountSurvivesARestartAndIsShared()
     {
+        var clock = new ManualClock(Noon);
         long first;
         using (DiskPrefixStore s = Open())
         {
+            s.Time = clock;
             first = s.Write(Job(s, Tokens(82, 2048), 2048, KvOnly));
         }
         using DiskPrefixStore a = Open(), b = Open();
+        a.Time = b.Time = clock;
         a.Options = b.Options = Options with { MaxWriteBytesPerDay = 2 * first };
         Assert.Equal(first, a.Status.WrittenToday);
         Assert.True(a.Write(Job(a, Tokens(83, 2048), 2048, KvOnly)) > 0);

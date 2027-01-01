@@ -139,8 +139,10 @@ internal sealed class DiskWriteLedger(string root, Action<string> warn)
             Record r = read ?? Recount(missing, today ?? _last.Day);
             if (today is { } day && r.Day != day)
             {
-                // A later day in the file means that the clock was set back: the count stays.
-                r = r.Day > day ? r with { Day = day } : new Record(day, 0, false);
+                // The next day in the file: another writer passed midnight since this one read the clock, and the count
+                // goes on under that day. A day further ahead: the clock was set back, and the count stays under the
+                // clock's day, or the cap would bind until that day comes.
+                r = r.Day < day ? new Record(day, 0, false) : r.Day == day.AddDays(1) ? r : r with { Day = day };
             }
             if (_pending != 0 && _pendingDay == r.Day)
             {

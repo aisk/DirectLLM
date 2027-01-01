@@ -1546,6 +1546,9 @@
   <data name="Settings_DiskWritten" xml:space="preserve">
     <value>今日已写入 {0}</value>
   </data>
+  <data name="Settings_DiskWrittenOf" xml:space="preserve">
+    <value>今日已写入 {0}，上限 {1}</value>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>更改…</value>
   </data>

@@ -1674,6 +1674,10 @@ Result:
     <value>{0} written today</value>
     <comment>{0}: bytes the cache wrote since midnight UTC (such as 1.2 GiB).</comment>
   </data>
+  <data name="Settings_DiskWrittenOf" xml:space="preserve">
+    <value>{0} of {1} written today</value>
+    <comment>{0}: bytes the cache wrote since midnight UTC, {1}: the most it writes in a day (sizes such as 1.2 GiB).</comment>
+  </data>
   <data name="Settings_DownloadFolderChange.Content" xml:space="preserve">
     <value>Change…</value>
   </data>
