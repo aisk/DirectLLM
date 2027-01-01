@@ -115,6 +115,7 @@ public sealed class AppServices : IAsyncDisposable
         _disposed = true;
         await _idleTimer.DisposeAsync();
         await Server.DisposeAsync();
-        await Host.DisposeAsync();
+        // Not on the UI thread: an idle host releases its model on the calling thread, which may save conversations for a minute.
+        await Task.Run(async () => await Host.DisposeAsync());
     }
 }

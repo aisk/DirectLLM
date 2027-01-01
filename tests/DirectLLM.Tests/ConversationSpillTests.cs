@@ -788,6 +788,34 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.EndsWith("the next load can restore 0 tokens of it", warning);
     }
 
+    /// <summary>The device goes while the first of three conversations is saved: it is recorded once, and one warning names all of
+    /// them.</summary>
+    [Fact]
+    public void ALossWhileSavingIsReportedOnce()
+    {
+        using Engine engine = Load(with: o => o with { KvFirst = true, Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Unload } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        using Session x = engine.CreateSession(), y = engine.CreateSession();
+        x.SideKvRoomForTest = long.MaxValue;
+        x.Sync(LongPrompts.Random(engine, 1, 250), out _);
+        x.Sync(LongPrompts.Random(engine, 2, 150), out _);
+        Assert.Equal(250, x.HeldTokens);
+        y.Sync(LongPrompts.Random(engine, 3, 200), out _);
+        int files = 0;
+        disk.FileWrittenForTest = _ =>
+        {
+            files++;
+            throw new Gpu.DeviceRemovedException("lost by a test");
+        };
+        engine.SaveAtUnload();
+        Assert.Equal(1, files);
+        Assert.True(engine.IsDeviceLost);
+        Assert.Equal((250, 150), (x.HeldTokens, x.Kv.Length)); // as before the write
+        Assert.Single(_log, l => l.Contains("GPU device lost"));
+        string warning = Assert.Single(_log, l => l.StartsWith("warning: prefix-cache", StringComparison.Ordinal));
+        Assert.Equal("warning: prefix-cache: 3 conversations of 246, 146, 196 tokens were not saved whole (lost by a test)", warning);
+    }
+
     /// <summary>Conversations of a few seconds of prefill have 5 s at unload together: the longer one is written, and a
     /// warning names the one there was no time for.</summary>
     [Fact]
@@ -871,11 +899,16 @@ public abstract class ConversationSpillDeviceChecks(DeviceFixture fixture, strin
         GC.SuppressFinalize(this);
     }
 
-    private void Check(string path, int? gpuLayers, bool draftHead)
+    private EngineOptions Options(int? gpuLayers)
     {
         fixture.RequireAdapter();
         EngineOptions o = SpillScenarios.Options(_dir, ComputeDevice.Gpu);
-        o = o with { AdapterIndex = fixture.AdapterIndex, Debug = o.Debug with { GpuLayers = gpuLayers } };
+        return o with { AdapterIndex = fixture.AdapterIndex, Debug = o.Debug with { GpuLayers = gpuLayers } };
+    }
+
+    private void Check(string path, int? gpuLayers, bool draftHead)
+    {
+        EngineOptions o = Options(gpuLayers);
         SpillScenarios.TwoConversationsAlternate(output, _dir, path,
             draftHead ? o with { Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 } } : o);
     }

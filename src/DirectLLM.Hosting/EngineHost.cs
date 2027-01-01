@@ -320,7 +320,7 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
     }
 
     /// <summary>Releases models, which first save their conversations to the disk prefix cache
-    /// (<see cref="Engine.SaveAtUnload"/>, up to a minute): <see cref="Saving"/> says so meanwhile.</summary>
+    /// (<see cref="Engine.SaveAtUnload"/>, up to about 65 s a model): <see cref="Saving"/> says so meanwhile.</summary>
     private void Dispose(List<LoadedModel> models)
     {
         lock (_lock)

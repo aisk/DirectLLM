@@ -484,7 +484,7 @@ public sealed partial class Session
                 int tokens = s.PromptLength > 0 ? Math.Clamp(s.PromptLength - RecurrentCheckpointTail, 0, s.Kv.Length) : s.Kv.Length;
                 if (tokens > 0 && !s.NoDisk)
                 {
-                    saves.Add(new UnloadSave(tokens, s.Returned, limits => WriteAtUnload(disk, held, limits)));
+                    saves.Add(new UnloadSave(tokens, s.Returned, limits => WriteAtUnload(disk, held, limits)) { Live = true });
                 }
             }
             Add(CurrentState(), held: false);
@@ -504,26 +504,43 @@ public sealed partial class Session
             {
                 return new DiskWriteResult(0, -1, "the device was lost");
             }
-            if (!held || _held is not { } h)
+            try
+            {
+                return held && _held is { } h ? WriteHeld(disk, h, limits) : WriteConversation(disk, DiskTriggers.Unload, limits);
+            }
+            catch (Gpu.DeviceRemovedException e)
+            {
+                _engine.OnForwardFailed(e);
+                throw;
+            }
+        }
+    }
+
+    private DiskWriteResult WriteHeld(DiskPrefixStore disk, HeldState h, DiskWriteLimits limits)
+    {
+        _engine.Model.FlushDevices();
+        _spec?.SetAside();
+        HeldState side = CurrentState();
+        UseState(h);
+        try
+        {
+            _spec?.Resume();
+            try
             {
                 return WriteConversation(disk, DiskTriggers.Unload, limits);
             }
-            _engine.Model.FlushDevices();
-            _spec?.SetAside();
-            HeldState side = CurrentState();
-            UseState(h);
-            try
-            {
-                _spec?.Resume();
-                DiskWriteResult r = WriteConversation(disk, DiskTriggers.Unload, limits);
-                _engine.Model.FlushDevices();
-                _spec?.SetAside();
-                return r;
-            }
             finally
             {
-                _held = CurrentState() with { Bytes = h.Bytes, Since = h.Since };
-                UseState(side);
+                _engine.Model.FlushDevices();
+                _spec?.SetAside();
+            }
+        }
+        finally
+        {
+            _held = CurrentState() with { Bytes = h.Bytes, Since = h.Since };
+            UseState(side);
+            if (GpuOfModel is not { Device.IsLost: true })
+            {
                 _spec?.Resume();
             }
         }

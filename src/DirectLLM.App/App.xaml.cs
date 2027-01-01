@@ -182,8 +182,7 @@ public partial class App : Application
     {
         if (_quitting)
         {
-            _services?.Host.CutSaveShort(); // the app was started again: let this process end
-            return;
+            return; // started again just before this process stopped being the running one
         }
         MainWindow window = EnsureWindow();
         window.IsForeground = true;
@@ -245,9 +244,10 @@ public partial class App : Application
         _notifier?.Dispose();
         // The icon stays while the services shut down, which may save conversations for up to a minute: Quit again cuts
         // that short.
-        if (_services is not null)
+        if (_services is { } services)
         {
-            _services.Tray.IsQuitting = true;
+            services.Tray.IsQuitting = true;
+            SingleInstance.Leave(services.Host.CutSaveShort);
         }
         // Hidden, not closed, while the services shut down: continuations of work still running (the landing
         // screen's survey, a download) may update bound properties on this thread meanwhile, which must not reach a

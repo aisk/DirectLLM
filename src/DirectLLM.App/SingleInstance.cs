@@ -13,6 +13,8 @@ internal static class SingleInstance
     /// <summary>True when this process is the instance for <paramref name="dataDir"/>; then <paramref name="show"/>
     /// runs on this thread whenever another launch is redirected here. False: the activation went to the running
     /// instance and this process should exit.</summary>
+    /// <remarks>An instance that quits is no longer the running one (<see cref="Leave"/>): the next one waits here until it is
+    /// gone, as it still uses the GPU and the data folder.</remarks>
     public static bool Claim(string dataDir, Action show)
     {
         string key = "DirectLLM-" + Convert.ToHexStringLower(
@@ -25,8 +27,20 @@ internal static class SingleInstance
             Task.Run(() => instance.RedirectActivationToAsync(args).AsTask()).Wait(TimeSpan.FromSeconds(10));
             return false;
         }
+        _handover = new Services.InstanceHandover(key);
+        _handover.Take(TimeSpan.FromSeconds(15));
         DispatcherQueue queue = DispatcherQueue.GetForCurrentThread();
         instance.Activated += (_, _) => queue.TryEnqueue(() => show());
         return true;
+    }
+
+    private static Services.InstanceHandover? _handover;
+
+    /// <summary>This process quits: another launch starts the app again instead of waking this one, and runs
+    /// <paramref name="hurry"/> here meanwhile.</summary>
+    public static void Leave(Action hurry)
+    {
+        _handover?.OnHurry(hurry);
+        AppInstance.GetCurrent().UnregisterKey();
     }
 }

@@ -371,6 +371,64 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Equal(position, s.Restorable(job));
     }
 
+    /// <summary>Forty anchors, of which none or the second can be reached in time: one pass over them, and a cut ends the
+    /// write.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManyAnchorsAreWeighedOnce(bool cut)
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(5, 1400), anchors = Enumerable.Range(1, 40).Select(i => 32 * i).ToArray();
+        DiskWriteJob job = Job(s, tokens, 1400, Layouts, DiskTriggers.Unload, anchors);
+        long block = DiskFormat.Pad(DiskFormat.BlockBytes(Layouts, null));
+        long state = DiskFormat.Pad(DiskFormat.StateBytes(Layouts)) + DiskFormat.Page;
+        s.Options = s.Options with
+        {
+            MinDiskTokens = 1, SpillUnprovenSeconds = 0, MinDiskGainSeconds = double.NegativeInfinity,
+            MinDiskRestoreSeconds = double.NegativeInfinity, DiskCostShare = double.PositiveInfinity,
+        };
+        s.ReadBytesPerSecond = (block + DiskFormat.Page + 2 * state) / (cut ? 7.0 : 70.0);
+        using var cts = new CancellationTokenSource();
+        s.FileWrittenForTest = n =>
+        {
+            if (n.Kind == DiskNodeKind.Anchor)
+            {
+                cts.Cancel();
+            }
+        };
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        DiskWriteResult r = s.WriteNow(job, new DiskWriteLimits { Seconds = 7.01, AtUnload = true, Cancellation = cts.Token });
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(30));
+        Assert.Equal(cut ? (32, "cut short") : (0, r.Refusal), (r.Position, r.Refusal));
+        Assert.Equal(cut ? 2 : 0, s.Nodes.Count);
+    }
+
+    /// <summary>When the time of a close is over, the writer gives up the file at hand at its next block.</summary>
+    [Fact]
+    public void ACloseDoesNotWaitForTheFileAtHand()
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(5, 4096);
+        DiskWriteJob all = Job(s, tokens, 4096, KvOnly, DiskTriggers.Evicted);
+        using var reading = new ManualResetEventSlim();
+        Assert.True(s.Enqueue(new DiskWriteJob
+        {
+            Rows = (first, end) =>
+            {
+                reading.Set();
+                Thread.Sleep(300); // past the end of the close
+                return all.Rows(first, end);
+            },
+            Layouts = all.Layouts, Length = all.Length, Root = all.Root, Boundaries = all.Boundaries, EndHash = all.EndHash, Trigger = all.Trigger,
+            PrefillTokensPerSecond = all.PrefillTokensPerSecond,
+        }));
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(30)));
+        s.Close(TimeSpan.Zero);
+        Assert.Empty(s.Nodes);
+        Assert.Contains(_log, l => l.Contains("a conversation of 4096 tokens was not saved whole (the disk cache closes): the next load can restore 0 tokens"));
+    }
+
     /// <summary>A parked conversation still in the writer's queue when the cache closes is named too.</summary>
     [Fact]
     public void AQueuedConversationLostAtTheCloseIsNamed()

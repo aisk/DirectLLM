@@ -1,7 +1,6 @@
 using System.CommandLine;
 using DirectLLM.Hosting;
 using DirectLLM.Runtime;
-using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Server;
 
 namespace DirectLLM.Cli.Commands;
@@ -70,8 +69,7 @@ internal static class ServeCommand
             {
                 Engine = CliOptions.ToEngineOptions(r),
                 MaxQueue = options.MaxQueue,
-                Log = line => Console.Error.WriteLine(line.StartsWith(DiskPrefixStore.SavingPrefix, StringComparison.Ordinal)
-                    ? line + " (Ctrl+C cuts it short)" : line),
+                Log = line => Console.Error.WriteLine(CommandSupport.WithSavingHint(line)),
             });
             saving = engines;
             string model = r.GetValue(CliOptions.Model)!;

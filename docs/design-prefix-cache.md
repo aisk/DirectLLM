@@ -245,10 +245,10 @@ The restore still assembles the prefix in host memory before the upload. One lar
 An exit, a model switch and a reload with other settings write the conversations before the engine goes (`Engine.SaveAtUnload`), one after the other on the unloading thread, straight from the live and held caches and the parked entries:
 
 - **Order.** First those T6 would write (a request returned to them, or reading them again takes 30 s), the longest first, then the others.
-- **Time.** Each of the first kind gets a quarter of the prefill it saves, at least 5 s. The others get 5 s together (`UnloadWriteSeconds`), and all of them 60 s (`UnloadTotalSeconds`). 200K tokens of a 35B hybrid take about 10 s on a SATA SSD (*derived*).
+- **Time.** Each of the first kind gets a quarter of the prefill it saves, at least 5 s. The others get 5 s together (`UnloadWriteSeconds`), and all of them 60 s (`UnloadTotalSeconds`). What else is queued for the writer, system prompts mostly, then gets 5 s. The time is checked before every block, so an unload ends within about 65 s. 200K tokens of a 35B hybrid take about 10 s on a SATA SSD (*derived*).
 - **No useless writes.** On a hybrid model rows without an anchor after them cannot be restored. When the estimate says that the anchor at the end comes too late, the write goes up to the last earlier anchor that still saves 30 s of prefill, or does not start.
 - **What the user sees.** One line before each write ("saving a conversation of 200000 tokens to disk, about 10 s"): in the console, in the app's log, and in the app's model status during a model switch. One warning for each conversation that is not kept whole, with the reason and the tokens that the next load can restore. Conversations that are not worth a file by the rules above get a plain log line.
-- **Cut short.** A second Ctrl+C in `dllm serve`, Quit again from the app's tray menu, or starting the app again while it quits. The file at hand is given up; whole files stay. When the console window closes or Windows shuts down, which leave about 5 s, `dllm serve` cuts it after 3 s. The app saves nothing when Windows ends the session.
+- **Cut short.** A second Ctrl+C in `dllm serve`, Quit again from the app's tray menu, or starting the app again while it quits (the new one waits for the old one to end, then starts). The file at hand is given up; whole files stay. When the console window closes or Windows shuts down, which leave about 5 s, `dllm serve` cuts it after 3 s. The app saves nothing when Windows ends the session.
 
 ## Disk budget
 

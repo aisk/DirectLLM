@@ -72,6 +72,10 @@ internal static class CommandSupport
         _ => "",
     };
 
+    /// <summary>The line before a conversation is saved at the end, with how not to wait for it.</summary>
+    public static string WithSavingHint(string line) =>
+        line.StartsWith(Runtime.PrefixCache.DiskPrefixStore.SavingPrefix, StringComparison.Ordinal) ? line + " (Ctrl+C cuts it short)" : line;
+
     /// <summary>Loads the model with a "Loading …" status line on a terminal and the engine's notes dropped (warnings
     /// and memory governor actions kept), then prints a short summary: the model, where it runs, the memory it takes.
     /// <paramref name="measurement"/>: a dev measurement command (<see cref="CliOptions.ToLoadSettings"/>).</summary>
@@ -93,7 +97,7 @@ internal static class CommandSupport
                     if (line.StartsWith("warning", StringComparison.OrdinalIgnoreCase) || line.StartsWith("memory:", StringComparison.Ordinal) ||
                         line.StartsWith(Runtime.PrefixCache.DiskPrefixStore.SavingPrefix, StringComparison.Ordinal))
                     {
-                        status.Line(line);
+                        status.Line(WithSavingHint(line));
                     }
                 },
             });
@@ -115,7 +119,10 @@ internal static class CommandSupport
     {
         AutoCalibration.Ensure(CliOptions.ToEngineOptions(r), r.GetValue(CliOptions.Model), Console.Error.WriteLine);
         var sw = Stopwatch.StartNew();
-        var engine = Engine.Load(r.GetValue(CliOptions.Model)!, CliOptions.ToEngineOptions(r) with { Log = Console.Error.WriteLine });
+        var engine = Engine.Load(r.GetValue(CliOptions.Model)!, CliOptions.ToEngineOptions(r) with
+        {
+            Log = line => Console.Error.WriteLine(WithSavingHint(line)),
+        });
         foreach (string line in LoadSummary.From(engine, sw.Elapsed).Lines())
         {
             Console.Error.WriteLine(line);

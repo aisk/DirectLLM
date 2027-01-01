@@ -573,9 +573,9 @@ public sealed partial class Engine : IDisposable
     /// <summary>Trigger T5 (docs/design-prefix-cache.md, "Write triggers"): writes the conversations of the open sessions,
     /// the parked ones and those queued for the disk, the most valuable first. One that T6 would write (a request returned to
     /// it, or reading it again takes 30 s) gets a quarter of the prefill it saves, the others 5 s together, and all of them
-    /// <see cref="DiskTierOptions.UnloadTotalSeconds"/>. A warning names each that is not kept whole. A host that
-    /// disposes its sessions before the engine calls this first; <see cref="Dispose"/> calls it when nobody did. Does nothing
-    /// without a disk tier, or the second time.</summary>
+    /// <see cref="DiskTierOptions.UnloadTotalSeconds"/>; <see cref="Dispose"/> then gives what else is queued 5 s more.
+    /// A warning names each that is not kept whole. A host that disposes its sessions before the engine calls this first;
+    /// <see cref="Dispose"/> calls it when nobody did. Does nothing without a disk tier, or the second time.</summary>
     internal void SaveAtUnload()
     {
         if (DiskStore is not { } disk || _savedAtUnload)
@@ -632,6 +632,15 @@ public sealed partial class Engine : IDisposable
                     Seconds = Math.Min(seconds, o.UnloadTotalSeconds - disk.Time.GetElapsedTime(start).TotalSeconds),
                     Cancellation = _saveCut.Token, AtUnload = true,
                 });
+            }
+            catch (Gpu.DeviceRemovedException e)
+            {
+                // Recorded by the session. The other conversations in the caches went with it, those in RAM did not.
+                List<UnloadSave> gone = [next, .. left.Where(s => s.Live)];
+                left.RemoveAll(s => s.Live);
+                LogWarning(gone.Count == 1 ? DiskPrefixStore.NotSavedLine(next.Tokens, -1, e.Message)
+                    : $"prefix-cache: {gone.Count} conversations of {string.Join(", ", gone.Select(s => s.Tokens))} tokens were not saved whole ({e.Message})");
+                continue;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or OutOfMemoryException)
             {

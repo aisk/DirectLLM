@@ -24,7 +24,7 @@ internal sealed partial class DiskPrefixStore : IDisposable
     private long _queuedBytes;
     private bool _stopping, _abort, _disposed;
 
-    /// <summary>The close was cut short: the file at hand is given up.</summary>
+    /// <summary>The cache closes and its time is over: the file at hand is given up at its next block.</summary>
     private volatile bool _giveUp;
     private bool _writing;
     private bool _drainNow;
@@ -304,15 +304,14 @@ internal sealed partial class DiskPrefixStore : IDisposable
             Monitor.PulseAll(_jobs);
         }
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        TimeSpan last = timeout + TimeSpan.FromSeconds(30); // for the file at hand
+        TimeSpan last = timeout + TimeSpan.FromSeconds(30); // only a drive that hangs in a block takes that long
         while (!_writer.Join(20) && sw.Elapsed < last)
         {
-            _giveUp = cut.IsCancellationRequested;
-            if (!_abort && (_giveUp || sw.Elapsed >= timeout))
+            if (!_abort && (cut.IsCancellationRequested || sw.Elapsed >= timeout))
             {
                 lock (_jobs)
                 {
-                    _abort = true;
+                    _giveUp = _abort = true;
                     Monitor.PulseAll(_jobs);
                 }
             }

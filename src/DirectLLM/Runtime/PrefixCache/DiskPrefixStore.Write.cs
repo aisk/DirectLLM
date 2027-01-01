@@ -218,7 +218,7 @@ internal sealed partial class DiskPrefixStore
     private static string SlowDisk(double deadline) =>
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"the disk took longer than {deadline:F0} s");
 
-    /// <summary>Ends a file at the deadline of the write (<see cref="Write(DiskWriteJob, DiskWriteLimits?)"/> catches it).</summary>
+    /// <summary>Ends a file at the deadline of the write (<see cref="Write(DiskWriteJob, DiskWriteLimits?, bool)"/> catches it).</summary>
     private sealed class DeadlineException : Exception;
 
     /// <summary>Whether a request writes or waits for the writer thread to make way (tests).</summary>
@@ -253,7 +253,7 @@ internal sealed partial class DiskPrefixStore
     /// <summary>Writes a job's new extents and anchors (skipping what the folder holds), an anchor once the extents before
     /// it are there, so a write that stops leaves prefixes that can be restored. With <paramref name="limits"/> a request
     /// waits for it (<see cref="WriteNow"/>); without, refusals are logged here.</summary>
-    private DiskWriteResult Write(DiskWriteJob job, DiskWriteLimits? limits)
+    private DiskWriteResult Write(DiskWriteJob job, DiskWriteLimits? limits, bool aim = true)
     {
         long start = Time.GetTimestamp();
         DiskWriteResult Refused(string reason)
@@ -307,6 +307,14 @@ internal sealed partial class DiskPrefixStore
         {
             return new DiskWriteResult(0, job.Length, null);
         }
+        // The bytes of a write that ends at an anchor: the rows and anchors up to it that are not on disk.
+        long BytesTo(int position, UInt128 hash)
+        {
+            int rows = Has(DiskNodeKind.Extent, hash) ? 0
+                : Math.Max(0, (position + DiskFormat.BlockTokens - 1) / DiskFormat.BlockTokens - covered / DiskFormat.BlockTokens);
+            return rows * blockBytes + (rows + perExtent - 1) / perExtent * (long)DiskFormat.Page + anchors.Where(a => a.Position <= position)
+                .Sum(a => DiskFormat.Pad(a.States.Sum(s => 4L * (s?.Length ?? 0))) + DiskFormat.Page);
+        }
         int newBlocks = tailOnDisk ? 0 : blocks - covered / DiskFormat.BlockTokens;
         long need = newBlocks * blockBytes + (newBlocks + perExtent - 1) / perExtent * (long)DiskFormat.Page +
                     anchors.Sum(a => DiskFormat.Pad(a.States.Sum(s => 4L * (s?.Length ?? 0))) + DiskFormat.Page) +
@@ -321,17 +329,16 @@ internal sealed partial class DiskPrefixStore
                 // Rows without an anchor after them cannot be restored: to the last one that is worth it instead, or nothing.
                 string late = string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"writing {MiB(need)} would take about {estimated:F0} s, and there are {limits.Seconds:F0} s for it");
-                foreach (var a in job.Anchors.Where(a => a.Position < job.Length &&
-                             PrefixScore.Prefill(a.Position, job.PrefillTokensPerSecond) >= Options.SpillUnprovenSeconds)
-                             .OrderByDescending(a => a.Position))
+                long room = (long)(limits.Seconds * rate);
+                int reach = aim ? job.Anchors.Where(a => a.Position < job.Length &&
+                    PrefixScore.Prefill(a.Position, job.PrefillTokensPerSecond) >= Options.SpillUnprovenSeconds &&
+                    BytesTo(a.Position, a.Hash) <= room).Select(a => a.Position).DefaultIfEmpty(0).Max() : 0;
+                if (reach == 0)
                 {
-                    DiskWriteResult r = Write(job.Until(a.Position, a.Hash), limits);
-                    if (r.Refusal is null || r.Bytes > 0)
-                    {
-                        return r with { Refusal = r.Refusal ?? late };
-                    }
+                    return Refused(late);
                 }
-                return Refused(late);
+                DiskWriteResult r = Write(job.Until(reach, job.Anchors.First(a => a.Position == reach).Hash), limits, aim: false);
+                return r with { Refusal = r.Refusal ?? late };
             }
             deadline = limits.Seconds;
         }
@@ -399,7 +406,7 @@ internal sealed partial class DiskPrefixStore
         }
         catch (DeadlineException)
         {
-            stopped = Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : CutShort;
+            stopped = Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : StopReason(limits, start, deadline);
         }
         finally
         {

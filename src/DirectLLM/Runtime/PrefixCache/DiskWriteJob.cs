@@ -107,7 +107,11 @@ internal sealed record DiskWriteLimits
 
 /// <summary>A conversation to write at unload: the tokens its next prompt likely shares, whether a request returned to it,
 /// and its write within limits.</summary>
-internal sealed record UnloadSave(int Tokens, bool Returned, Func<DiskWriteLimits, DiskWriteResult> Write);
+internal sealed record UnloadSave(int Tokens, bool Returned, Func<DiskWriteLimits, DiskWriteResult> Write)
+{
+    /// <summary>It is in the session's caches, which a device loss takes along, not in RAM.</summary>
+    public bool Live { get; init; }
+}
 
 /// <summary>What a write did: the bytes written, the longest prefix of the conversation the folder can restore afterwards
 /// as far as the write knows, and why that is not all of it (null: it is).</summary>
