@@ -310,7 +310,7 @@ internal sealed record PlacementPlan
             : KvFirstExpertShare > 0
                 ? $", from the experts' page cache (the SSD serves {G(KvFirstExpertShare * HostExpertBytes)} of them when it is full)"
                 : ", the experts keep theirs";
-        return $"{G(PrefixCacheBytes)} of RAM for parked conversations{rest}; est. decode {SideTokensPerSecond:F1} tok/s with " +
+        return $"{G(PrefixCacheBytes)} of RAM for parked conversations ({G(off.PrefixCacheBytes)} with it off){rest}; est. decode {SideTokensPerSecond:F1} tok/s with " +
                $"the context half full ({off.SideTokensPerSecond:F1} with it off), an agent turn {SteadyTurnSeconds:F1} s ({off.SteadyTurnSeconds:F1})";
     }
 
@@ -492,7 +492,37 @@ internal sealed record PlacementPlan
     /// measured rates (<see cref="CpuClearlyBeatsGpu"/>): on the uncalibrated defaults (the RX 6800's, which say
     /// nothing about this GPU) it always stays, and a near tie (an integrated GPU on the same RAM as the CPU) must not
     /// flip with calibration noise.</summary>
-    public bool AutoUsesGpu => GpuLayers > 0 && (IsMoe ? GpuBeatsCpu : !CpuClearlyBeatsGpu);
+    public bool AutoUsesGpu => GpuLayers > 0 && (AutoUsesGpuWithoutSplit ?? (IsMoe ? GpuBeatsCpu : !CpuClearlyBeatsGpu));
+
+    /// <summary><see cref="AutoUsesGpu"/> of the plan without the RAM split of <see cref="KvFirst"/>, which does not move
+    /// that choice; null without a split.</summary>
+    public bool? AutoUsesGpuWithoutSplit { get; init; }
+
+    /// <summary>The decode estimate to show, with the plan's own beside it where the two differ: it is what a choice
+    /// read.</summary>
+    internal string SpeedText
+    {
+        get
+        {
+            string shown = $"{Shown.EstimatedTokensPerSecond:F1}", own = $"{EstimatedTokensPerSecond:F1}";
+            return shown == own ? $"{shown} tok/s" : $"{shown} tok/s ({own} with no conversation parked)";
+        }
+    }
+
+    /// <summary>Why <see cref="AutoUsesGpu"/> is not the side with the higher shown estimate; empty when it is.</summary>
+    internal string ChoiceReason
+    {
+        get
+        {
+            PlacementPlan s = Shown;
+            if (GpuLayers == 0 || AutoUsesGpu == s.EstimatedTokensPerSecond >= s.EstimatedCpuTokensPerSecond)
+            {
+                return "";
+            }
+            return IsMoe ? " (chosen without the RAM of parked conversations)"
+                : CostModel.Calibrated ? " (the CPU is not clearly faster)" : " (the cost model is not calibrated)";
+        }
+    }
 
     /// <summary>How much faster the CPU's decode estimate must be before Auto moves a dense model off the GPU.</summary>
     public const double DenseCpuMargin = 1.3;
@@ -554,9 +584,9 @@ internal sealed record PlacementPlan
 
     public string ExpertModeText => Experts.ToString();
 
-    public string Describe() => Shown.Describe(AutoUsesGpu);
+    public string Describe() => Shown.Describe((AutoUsesGpu ? "GPU" : "CPU") + ChoiceReason);
 
-    private string Describe(bool usesGpu)
+    private string Describe(string choice)
     {
         static string M(ulong b) => $"{b / (1024.0 * 1024):F0} MiB";
         var s = new StringBuilder();
@@ -655,7 +685,7 @@ internal sealed record PlacementPlan
         s.AppendLine($"Cost model: {CostModel}");
         s.Append($"Estimated decode: {EstimatedTokensPerSecond:F1} tok/s with the context half full ({EstimatedEmptyTokensPerSecond:F1} empty, " +
                  $"{EstimatedFullTokensPerSecond:F1} full; CPU only: {EstimatedCpuTokensPerSecond:F1} tok/s) -> " +
-                 (usesGpu ? "GPU" : "CPU") + (CostModel.Calibrated ? "" : " (uncalibrated estimate)"));
+                 choice + (CostModel.Calibrated ? "" : " (uncalibrated estimate)"));
         if (Speculation is { } spec)
         {
             s.AppendLine();

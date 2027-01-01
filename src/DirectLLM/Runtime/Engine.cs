@@ -755,6 +755,7 @@ public sealed partial class Engine : IDisposable
         }
         Transformer? model = null;
         PlacementPlan? placement = null;
+        _build = WithPrefixStore(_build, ramFreeNow: true);
         bool fallbackToCpu = fallback == GpuFallback.Cpu || (fallback == GpuFallback.Auto && requested == ComputeDevice.Auto);
         if (ModelBuilder.UsesGpu(requested, Options.Debug.GpuLayers))
         {
@@ -778,6 +779,7 @@ public sealed partial class Engine : IDisposable
                     }
                     placement = plan.GpuLayers > 0 ? plan : null;
                     _plannedPrefixCache ??= plan.PrefixCacheBytes;
+                    LimitPrefixStore(plan);
                 }
             }
             catch (Exception e) when (fallbackToCpu && e is not OperationCanceledException and not ArgumentException)
@@ -789,7 +791,7 @@ public sealed partial class Engine : IDisposable
         if (model is null)
         {
             // The CPU-only plan picks an automatic context, and at the first build the prefix cache's budget.
-            PlanReport? cpu = _build.AutoContext || (_plannedPrefixCache is null && _build.PrefixCacheBytes is null)
+            PlanReport? cpu = _build.AutoContext || ((_plannedPrefixCache is null || SplitsRam) && _build.PrefixCacheBytes is null)
                 ? ModelBuilder.PlanCpu(File, _build)
                 : null;
             if (_build.AutoContext)
@@ -797,9 +799,40 @@ public sealed partial class Engine : IDisposable
                 _build = _build.WithPlan(cpu!.Options, gpu: false);
             }
             _plannedPrefixCache ??= _build.PrefixCacheBytes is { } set ? (ulong)set : cpu!.Plan.PrefixCacheBytes;
+            if (cpu is not null)
+            {
+                LimitPrefixStore(cpu.Plan);
+            }
+            // CreateCpu plans again: beside the budget just planned.
+            _build = WithPrefixStore(_build, ramFreeNow: true);
             model = ModelBuilder.CreateCpu(File, Config, _build);
         }
         return (model, placement);
+    }
+
+    /// <summary>Whether plans split the RAM between a MoE model's experts and an automatic budget of parked
+    /// conversations (<see cref="EngineOptions.KvFirst"/>).</summary>
+    private bool SplitsRam => Options.KvFirst && Config.IsMoe && _build.PrefixCacheBytes is null;
+
+    /// <summary><paramref name="build"/> with the budget of parked conversations the engine has already: a plan after the
+    /// first keeps it and sizes the expert arena beside it. <paramref name="ramFreeNow"/>: the plan reads the RAM free
+    /// now, which lacks the store's bytes.</summary>
+    private ModelBuilder.Options WithPrefixStore(ModelBuilder.Options build, bool ramFreeNow) => build with
+    {
+        PrefixCacheInUse = PrefixStore is { } store ? (ulong)store.BudgetBytes : _plannedPrefixCache,
+        PrefixCacheHeld = ramFreeNow ? (ulong)(PrefixStore?.Bytes ?? 0) : 0,
+    };
+
+    /// <summary>Lowers the store's budget to that of a rebuild's <paramref name="plan"/>, where the arena's minimum left
+    /// less than the store had.</summary>
+    private void LimitPrefixStore(PlacementPlan plan)
+    {
+        if (SplitsRam && PrefixStore is { } store && plan.PrefixCacheBytes < (ulong)store.BudgetBytes)
+        {
+            store.BudgetBytes = (long)plan.PrefixCacheBytes;
+            store.ShrinkTo(store.BudgetBytes, null, EvictionReason.OverBudget, []);
+            _log($"prefix-cache: the rebuilt model leaves {plan.PrefixCacheBytes >> 20} MiB of RAM for parked conversations");
+        }
     }
 
     /// <summary>Loads a model: reads the GGUF and its tokenizer, plans the placement, builds the layers and uploads the

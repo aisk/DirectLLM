@@ -106,7 +106,7 @@ public sealed record HubCheck
 /// folders (<see cref="ModelLocations"/>: the download folder and the others, shared with <c>dllm</c>), and Hugging
 /// Face (the endpoint from the settings, else <c>HF_ENDPOINT</c>; the token from the settings, else <c>HF_TOKEN</c>).</summary>
 public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?> endpoint, Func<string?>? token = null,
-    string? catalogPath = null) : IModelService
+    string? catalogPath = null, Func<bool>? kvFirst = null) : IModelService
 {
     private Catalog? _catalog;
     private volatile MachineSurvey? _survey;
@@ -136,7 +136,7 @@ public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?>
         IReadOnlyDictionary<string, string> installed = locations.Installed(catalog, local);
         _installed = installed;
         Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
-            untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray());
+            untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray(), kvFirst: kvFirst?.Invoke() ?? true);
         HardwareInfo hw = survey.Hardware;
         string gpu = hw.GpuAvailable ? Loc.Format("Models_SurveyGpu", hw.Adapter, Format.GiB(hw.DedicatedVram)) : Loc.Get("Models_SurveyNoGpu");
         return new LandingData
@@ -205,7 +205,7 @@ public sealed class ModelService(Func<ModelLocations> locationsOf, Func<string?>
             e.Files.Select(f => f.Path).SequenceEqual(choice.Files.Select(f => f.Path), StringComparer.OrdinalIgnoreCase));
         CatalogEntry entry = listed ?? remote.ToEntry($"hf:{listing.Repo}/{choice.Name}", choice.Name, 0);
         MachineSurvey survey = await Task.Run(() => _survey ??= MachineSurvey.Probe(lib.Root), ct).ConfigureAwait(false);
-        Estimate estimate = await Task.Run(() => Recommender.Plan(entry, survey.Hardware), ct).ConfigureAwait(false);
+        Estimate estimate = await Task.Run(() => Recommender.Plan(entry, survey.Hardware, kvFirst?.Invoke() ?? true), ct).ConfigureAwait(false);
         DownloadRequest request = listed is not null ? listed.Request(lib, withMmproj: true) : remote.Request(lib);
         return new HubCheck
         {

@@ -344,7 +344,9 @@ public sealed partial class Engine
         });
         try
         {
-            PlanReport report = ModelBuilder.PlanOn(File, _build, hw, gpu: true);
+            // The free RAM is the load's, before anything was parked; on a UMA adapter it is the RAM free now.
+            bool now = loaded.Uma && s.RamAvailable > 0;
+            PlanReport report = ModelBuilder.PlanOn(File, WithPrefixStore(_build, now), hw, gpu: true);
             return (report.Plan, hw.UsableVram);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -389,7 +391,7 @@ public sealed partial class Engine
         // The cap counts what this process holds (the VRAM limit's convention), so an in-process hog stays outside it.
         ulong hog = (ulong)Math.Max(0, Options.Debug.VramHog);
         RebuildLayers(request.More, usable + hog, $"{request.Reason}; planned {candidate!.PlacedText} at " +
-            $"{candidate.EstimatedTokensPerSecond:F1} tok/s" + (measured is { } m ? $", measured {m:F1}" : ""));
+            candidate.SpeedText + (measured is { } m ? $", measured {m:F1}" : ""));
     }
 
     /// <summary>Rebuilds the model with VRAM capped at <paramref name="vramCap"/> (0 = as free), keeping every session:

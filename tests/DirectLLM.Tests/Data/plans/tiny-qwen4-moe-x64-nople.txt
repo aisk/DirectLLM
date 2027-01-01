@@ -24,6 +24,31 @@ cpu decode-miss-upload: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
 cpu speculate-auto: 0/8 head=False experts=on CPU #E82D201643CE6F28
 cpu speculate-on-mtp: 0/8 head=False experts=on CPU #E82D201643CE6F28
 cpu mtp-dml-on-16k: 0/8 head=False experts=on CPU #C735481F67686A5F
+cpu ctx4k kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu mtp kv-first-off: 0/8 head=False experts=on CPU #E82D201643CE6F28
+cpu ctx32k-b512 kv-first-off: 0/8 head=False experts=on CPU #86AEBE132B49595B
+cpu sessions3 kv-first-off: 0/8 head=False experts=on CPU #E36E6588492A672D
+cpu half-layers kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu all-layers kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu experts-cache kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu experts-cpu kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu experts-resident kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu slots64 kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu slots3 kv-first-off: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
+cpu dml-on-16k kv-first-off: 0/8 head=False experts=on CPU #5FB5791133DA64E9
+cpu dml-auto-16k kv-first-off: 0/8 head=False experts=on CPU #5FB5791133DA64E9
+cpu dml-off-16k kv-first-off: 0/8 head=False experts=on CPU #5FB5791133DA64E9
+cpu stream-on kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu stream-on-half kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu stream-off kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu arena-2g kv-first-off: 0/8 head=False experts=on CPU #546FEAF1F52968D4
+cpu source-mmap kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu prefill-miss-cpu kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu experts-cpu-miss-cpu kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu decode-miss-upload kv-first-off: 0/8 head=False experts=on CPU #7C02BEA5B2848CF5
+cpu speculate-auto kv-first-off: 0/8 head=False experts=on CPU #E82D201643CE6F28
+cpu speculate-on-mtp kv-first-off: 0/8 head=False experts=on CPU #E82D201643CE6F28
+cpu mtp-dml-on-16k kv-first-off: 0/8 head=False experts=on CPU #C735481F67686A5F
 cpu vision: 0/8 head=False experts=on CPU #D445C71FDC26F0F3
 cpu vision-mtp: 0/8 head=False experts=on CPU #D49CF61D2D65FAD6
 cpu batch: 512
@@ -280,6 +305,31 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU #8B9D12917BCA9005
 8G-ram8 speculate-auto: 8/8 head=False experts=on CPU #71EB56077BCE30F9
 8G-ram8 speculate-on-mtp: 8/8 head=False experts=on CPU #BC9C92E6D9385948
 8G-ram8 mtp-dml-on-16k: 8/8 head=False experts=on CPU #2EAB6082BE1D24E6
+8G-ram8 ctx4k kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 mtp kv-first-off: 8/8 head=False experts=on CPU #BC9C92E6D9385948
+8G-ram8 ctx32k-b512 kv-first-off: 8/8 head=False experts=on CPU #086EFC38FF5CDF3E
+8G-ram8 sessions3 kv-first-off: 8/8 head=False experts=on CPU #7EE22BF2F01E9203
+8G-ram8 half-layers kv-first-off: 4/8 head=False experts=on CPU #7C58D4B7089BCD0F
+8G-ram8 all-layers kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 experts-cache kv-first-off: throws NotSupportedException: experts=cache: the GPU expert kernels do not cover this model's expert weight types (they cover Q8_0, Q4_0, Q4_K, Q5_K and Q6_K); use experts=cpu or auto
+8G-ram8 experts-cpu kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 experts-resident kv-first-off: throws NotSupportedException: experts=resident: the GPU expert kernels do not cover this model's expert weight types (they cover Q8_0, Q4_0, Q4_K, Q5_K and Q6_K); use experts=cpu or auto
+8G-ram8 slots64 kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 slots3 kv-first-off: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
+8G-ram8 dml-on-16k kv-first-off: 8/8 head=False experts=on CPU #0D69618E81EC6ACD
+8G-ram8 dml-auto-16k kv-first-off: 8/8 head=False experts=on CPU #D766EA76F2E05B91
+8G-ram8 dml-off-16k kv-first-off: 8/8 head=False experts=on CPU #D766EA76F2E05B91
+8G-ram8 stream-on kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 stream-on-half kv-first-off: 4/8 head=False experts=on CPU #7C58D4B7089BCD0F
+8G-ram8 stream-off kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 arena-2g kv-first-off: 8/8 head=False experts=on CPU #D2ECD0A05999A8FA
+8G-ram8 source-mmap kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 prefill-miss-cpu kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 experts-cpu-miss-cpu kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 decode-miss-upload kv-first-off: 8/8 head=False experts=on CPU #A33731AF6E79FC24
+8G-ram8 speculate-auto kv-first-off: 8/8 head=False experts=on CPU #71EB56077BCE30F9
+8G-ram8 speculate-on-mtp kv-first-off: 8/8 head=False experts=on CPU #BC9C92E6D9385948
+8G-ram8 mtp-dml-on-16k kv-first-off: 8/8 head=False experts=on CPU #2EAB6082BE1D24E6
 8G-ram8 vision: 8/8 head=False experts=on CPU #9A74910F8407BDE9
 8G-ram8 vision-mtp: 8/8 head=False experts=on CPU #D33A63A718BAD78C
 8G-ram8 batch: 512
@@ -472,6 +522,31 @@ cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU #8B9D12917BCA9005
 10G-sata speculate-auto: 8/8 head=False experts=on CPU #904B0173378063AB
 10G-sata speculate-on-mtp: 8/8 head=False experts=on CPU #227B38C7B6DE8B9A
 10G-sata mtp-dml-on-16k: 8/8 head=False experts=on CPU #0B9996FFDC1575CD
+10G-sata ctx4k kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata mtp kv-first-off: 8/8 head=False experts=on CPU #227B38C7B6DE8B9A
+10G-sata ctx32k-b512 kv-first-off: 8/8 head=False experts=on CPU #94CC74FE1D476CF8
+10G-sata sessions3 kv-first-off: 8/8 head=False experts=on CPU #77B9C549EEC408B2
+10G-sata half-layers kv-first-off: 4/8 head=False experts=on CPU #C53E867F80286EF8
+10G-sata all-layers kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata experts-cache kv-first-off: throws NotSupportedException: experts=cache: the GPU expert kernels do not cover this model's expert weight types (they cover Q8_0, Q4_0, Q4_K, Q5_K and Q6_K); use experts=cpu or auto
+10G-sata experts-cpu kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata experts-resident kv-first-off: throws NotSupportedException: experts=resident: the GPU expert kernels do not cover this model's expert weight types (they cover Q8_0, Q4_0, Q4_K, Q5_K and Q6_K); use experts=cpu or auto
+10G-sata slots64 kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata slots3 kv-first-off: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
+10G-sata dml-on-16k kv-first-off: 8/8 head=False experts=on CPU #A3AEE4D2869A751C
+10G-sata dml-auto-16k kv-first-off: 8/8 head=False experts=on CPU #7497061CCF01486D
+10G-sata dml-off-16k kv-first-off: 8/8 head=False experts=on CPU #7497061CCF01486D
+10G-sata stream-on kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata stream-on-half kv-first-off: 4/8 head=False experts=on CPU #C53E867F80286EF8
+10G-sata stream-off kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata arena-2g kv-first-off: 8/8 head=False experts=on CPU #1861F49C3842492C
+10G-sata source-mmap kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata prefill-miss-cpu kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata experts-cpu-miss-cpu kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata decode-miss-upload kv-first-off: 8/8 head=False experts=on CPU #50A5B4E024581FBC
+10G-sata speculate-auto kv-first-off: 8/8 head=False experts=on CPU #904B0173378063AB
+10G-sata speculate-on-mtp kv-first-off: 8/8 head=False experts=on CPU #227B38C7B6DE8B9A
+10G-sata mtp-dml-on-16k kv-first-off: 8/8 head=False experts=on CPU #0B9996FFDC1575CD
 10G-sata vision: 8/8 head=False experts=on CPU #89EE5335FB34C13E
 10G-sata vision-mtp: 8/8 head=False experts=on CPU #209BFDBA3AABB833
 10G-sata batch: 512

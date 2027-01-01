@@ -147,7 +147,7 @@ internal static class ModelCommands
     {
         var all = new Option<bool>("--all") { Description = "List every catalog entry, including those too slow here" };
         var cmd = new Command("recommend", "Recommend models for this PC from the catalog, with estimated speeds")
-            { all, CliOptions.Threads };
+            { all, CliOptions.Threads, CliOptions.KvFirst };
         cmd.SetAction(r =>
         {
             ModelLocations locations = CliOptions.Locations(r);
@@ -156,7 +156,8 @@ internal static class ModelCommands
             IReadOnlyList<LocalModel> local = locations.Scan(catalog);
             IReadOnlyDictionary<string, string> installed = locations.Installed(catalog, local);
             Recommendation rec = Recommender.Recommend(catalog.Entries, survey, e => installed.ContainsKey(e.Id),
-                untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray());
+                untracked: local.Where(m => m.Entry is null && LocalModels.Supported(m)).ToArray(),
+                kvFirst: r.GetValue(CliOptions.KvFirst) != "off");
             foreach (string line in Describe(survey, rec, r.GetValue(all), installed))
             {
                 Console.WriteLine(line);

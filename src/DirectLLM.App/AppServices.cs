@@ -31,7 +31,7 @@ public sealed class AppServices : IAsyncDisposable
         // The request log watches the server's requests (docs/design-app.md, "Server page").
         Server = new HostedServer(Host, Shell.Requests);
         Models = new ModelService(() => Locations, () => Shell.Settings.HuggingFaceEndpoint,
-            () => Shell.Settings.HuggingFaceToken is { } t ? Secrets.Unprotect(t) : null, Paths.CatalogOverride);
+            () => Shell.Settings.HuggingFaceToken is { } t ? Secrets.Unprotect(t) : null, Paths.CatalogOverride, () => Shell.Settings.Load.KvFirst ?? true);
         Shell.Names.Match = Models.EntryOf;
         Shell.RefreshChoices();
         Sessions = new SessionsViewModel(new ConversationStore(Paths.ConversationsDir), Host, Shell, Dialogs, models: Models);

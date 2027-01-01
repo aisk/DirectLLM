@@ -203,7 +203,7 @@ internal sealed record MemoryPolicy
             }
         }
         return measured is { } m && candidate.EstimatedTokensPerSecond <= m
-            ? $"its estimate {candidate.EstimatedTokensPerSecond:F1} tok/s does not beat the measured {m:F1}"
+            ? $"its estimate {candidate.SpeedText} does not beat the measured {m:F1}"
             : null;
     }
 

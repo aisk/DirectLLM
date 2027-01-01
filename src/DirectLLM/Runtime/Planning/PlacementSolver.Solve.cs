@@ -667,14 +667,27 @@ internal static partial class PlacementSolver
             ulong budget = off.PrefixCacheBytes;
             off = off with { BudgetEstimates = new BudgetEstimates(() => BuildPlan(d, less, budget)) };
         }
-        if (!o.KvFirst || o.PrefixCacheBytes is not null || off.HostExpertBytes == 0 || o.Debug.ExpertArena > 0)
+        if (!o.KvFirst)
         {
-            return off with { KvFirst = o.KvFirst };
+            return off;
+        }
+        string? without = off.HostExpertBytes == 0 ? "the model has no experts in RAM"
+            : o.PrefixCacheBytes == 0 ? "the prefix cache is off"
+            : o.PrefixCacheBytes is not null ? "--prefix-cache sets the conversations' RAM"
+            : o.Debug.ExpertArena > 0 ? "expert-arena sets the experts' RAM" : null;
+        if (without is not null)
+        {
+            return off with { KvFirst = true, KvFirstNote = $"the RAM split does not apply: {without}" };
+        }
+        ulong shared = SharedRam(d.Count > 0 ? d.HostHw(off.TotalBytes) : d.Hw, HostFixedBytes(d, d.Count, d.HeadOnGpu), o);
+        PlacementPlan With(HostTier host, ulong bytes) => BuildPlan(d, host, bytes);
+        if (o.PrefixCacheInUse is { } inUse)
+        {
+            return KvFirstKeep(d.C, HostTierOf(d), shared, inUse, off, With) with { KvFirst = true };
         }
         ulong longest = Math.Max(d.Inv.SnapshotBytes(o.ContextSize, o.Speculation is not null || o.Mtp),
             PrefixCachePageCacheEntries * off.PrefixEntryBytes);
-        return KvFirstSplit(d.C, d.Count > 0 ? d.HostHw(off.TotalBytes) : d.Hw, HostTierOf(d), HostFixedBytes(d), longest, off,
-            (host, bytes) => BuildPlan(d, host, bytes)) with { KvFirst = true };
+        return KvFirstSplit(d.C, HostTierOf(d), shared, longest, off, With) with { KvFirst = true };
     }
 
     /// <summary>The host tier of the side the draft decodes on, before any RAM split.</summary>
@@ -683,11 +696,11 @@ internal static partial class PlacementSolver
 
     /// <summary>The host's memory besides the experts: the dense weights the CPU reads, the CPU layers' KV, the vision
     /// encoder and the LoRA pairs.</summary>
-    private static ulong HostFixedBytes(PlanDraft d)
+    private static ulong HostFixedBytes(PlanDraft d, int count, bool headOnGpu)
     {
         ModelInventory inv = d.Inv;
-        ulong bytes = inv.EmbeddingBytes + (d.HeadOnGpu ? 0 : inv.HeadTensorBytes) + inv.VisionBytes + inv.LoraBytes;
-        for (int i = d.Count; i < d.Layers; i++)
+        ulong bytes = inv.EmbeddingBytes + (headOnGpu ? 0 : inv.HeadTensorBytes) + inv.VisionBytes + inv.LoraBytes;
+        for (int i = count; i < d.Layers; i++)
         {
             bytes += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] +
                      inv.SessionBytes(i, d.O.ContextSize) * (ulong)Math.Max(1, d.O.Sessions);
@@ -720,9 +733,10 @@ internal static partial class PlacementSolver
 
         // CPU only: every expert on the host, with the RAM the same source would have.
         HostTier cpuTier = count == 0 && split is { } cpuSplit ? cpuSplit : PlanHostTier(inv, hw, o, 0, false, ExpertMode.Cpu);
-        if (count > 0 && split is { Source: ExpertSource.Mmap })
+        if (count > 0 && split is not null)
         {
-            cpuTier = cpuTier.Source == ExpertSource.Mmap ? cpuTier.Less(splitBytes) : cpuTier;
+            // The CPU alone would have the same conversations beside it: both sides on one basis.
+            cpuTier = cpuTier.Beside(c, splitBytes, SharedRam(hw, HostFixedBytes(d, 0, false), o));
         }
         DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Debug.DecodeMissPolicy, null,
             cpuTier.RamExpertBytes, o.DecodeKeys);
@@ -785,7 +799,7 @@ internal static partial class PlacementSolver
         // CPU layers' KV, the expert arena, the vision encoder and the LoRA pairs; experts read through the mmap live in
         // the page cache, which a parked conversation may displace (PrefixCacheAuto).
         HostTier hostTier = count > 0 ? tier : cpuTier;
-        ulong hostItems = HostFixedBytes(d) +
+        ulong hostItems = HostFixedBytes(d, count, headOnGpu) +
                           (hostTier.Source == ExpertSource.Arena ? (ulong)hostTier.ArenaSlots * hostTier.SlotBytes : 0);
         ulong entryBytes = inv.SnapshotBytes(Math.Min(PlacementPlan.PrefixCacheExampleTokens, o.ContextSize),
             o.Speculation is not null || o.Mtp);

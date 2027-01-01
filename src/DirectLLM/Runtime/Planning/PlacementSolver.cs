@@ -120,59 +120,86 @@ internal static partial class PlacementSolver
 
     private const ulong KvFirstStep = 256UL << 20;
 
+    /// <summary>The RAM that conversations and host experts share: free after <paramref name="fixedBytes"/> (the other
+    /// host items) and the reserve, within a RAM limit. At a rebuild the store's bytes, which the free RAM lacks, are
+    /// part of it.</summary>
+    private static ulong SharedRam(HardwareInfo hw, ulong fixedBytes, PlanOptions o)
+    {
+        ulong taken = fixedBytes + HostReserveBytes, free = hw.RamAvailable == 0 ? 0 : hw.RamAvailable + o.PrefixCacheHeld;
+        ulong shared = free > taken ? free - taken : 0;
+        return hw.RamLimit == 0 ? shared : Math.Min(shared, hw.RamLimit > fixedBytes ? hw.RamLimit - fixedBytes : 0);
+    }
+
     /// <summary>The RAM split of <see cref="PlanOptions.KvFirst"/> (docs/design-prefix-cache.md, "Host memory"): the
     /// plan with the largest budget for parked conversations, in steps of <see cref="KvFirstStep"/>, that keeps every
     /// speed of an agent's turn within <see cref="KvFirstTolerance"/> of <paramref name="off"/>, the plan without the
-    /// option (the estimates of <see cref="PlacementPlan.Shown"/>); that plan, with the reason, when no larger budget than its own does. Conversations and host experts
-    /// share the RAM left after <paramref name="fixedBytes"/> (the other host items) and the reserve. The
-    /// conversations ask for <paramref name="longest"/>, at most <see cref="PrefixCacheCap"/>.
-    /// <paramref name="with"/> builds the plan of a host tier and a budget.</summary>
-    internal static PlacementPlan KvFirstSplit(ModelConfig c, HardwareInfo hw, HostTier host, ulong fixedBytes,
-        ulong longest, PlacementPlan off, Func<HostTier, ulong, PlacementPlan> with)
+    /// option (the estimates of <see cref="PlacementPlan.Shown"/>); that plan, with the reason, when no larger budget
+    /// than its own does. The conversations ask for <paramref name="longest"/> of the <paramref name="shared"/> RAM
+    /// (<see cref="SharedRam"/>), at most <see cref="PrefixCacheCap"/>. <paramref name="with"/> builds the plan of a host
+    /// tier and a budget.</summary>
+    internal static PlacementPlan KvFirstSplit(ModelConfig c, HostTier host, ulong shared, ulong longest, PlacementPlan off,
+        Func<HostTier, ulong, PlacementPlan> with)
     {
-        ulong shared = hw.RamAvailable > fixedBytes + HostReserveBytes ? hw.RamAvailable - fixedBytes - HostReserveBytes : 0;
-        if (hw.RamLimit > 0)
-        {
-            shared = Math.Min(shared, hw.RamLimit > fixedBytes ? hw.RamLimit - fixedBytes : 0);
-        }
         ulong today = off.PrefixCacheBytes, ask = Math.Min(Math.Min(PrefixCacheCap, shared), longest);
         PlacementPlan against = off.Shown;
-        string? reason = null;
+        string reason = shared == 0 ? "no free RAM is left to share"
+            : today > 0 && ask <= today ? "the conversations' budget without it is as large as they ask for"
+            : longest < PrefixCacheMin ? $"a conversation of the whole context takes {longest >> 20} MiB, and a budget starts at {PrefixCacheMin >> 20} MiB"
+            : $"{shared >> 20} MiB of RAM are left to share, and a budget starts at {PrefixCacheMin >> 20} MiB";
         for (ulong bytes = ask; bytes >= PrefixCacheMin && bytes > today; bytes = (bytes - 1) / KvFirstStep * KvFirstStep)
         {
-            HostTier less = host.Less(bytes);
-            if (host.Source == ExpertSource.Arena)
+            if (host.Source == ExpertSource.Arena && (shared - bytes) / host.SlotBytes < (ulong)ExpertStore.MinSlots(c))
             {
-                int slots = (int)Math.Min((ulong)host.ArenaSlots, (shared - bytes) / host.SlotBytes);
-                if (slots < ExpertStore.MinSlots(c))
-                {
-                    reason = $"a budget of {bytes >> 20} MiB would leave the RAM expert arena too small";
-                    continue;
-                }
-                less = host with { ArenaSlots = slots, RamExpertBytes = (double)slots * host.SlotBytes };
+                reason = $"a budget of {bytes >> 20} MiB would leave the RAM expert arena too small";
+                continue;
             }
-            PlacementPlan plan = with(less, bytes);
+            PlacementPlan plan = with(host.Beside(c, bytes, shared), bytes);
             (double loss, string what) = KvFirstLoss(against, plan);
             if (loss <= KvFirstTolerance)
             {
-                string note = plan.KvFirstSplitText(against);
-                // The page cache gives way only as conversations are parked: beside the mmap the plan is the one without
-                // the option with a larger budget, whose cost the shown estimates count.
-                return host.Source == ExpertSource.Arena ? plan with { KvFirstNote = note } : off with
-                {
-                    PrefixCacheBytes = bytes, PrefixCacheNote = plan.PrefixCacheNote, KvFirstNote = note,
-                    BudgetEstimates = new BudgetEstimates(() => plan),
-                };
+                return KvFirstPlan(host, bytes, off, plan) with { KvFirstNote = plan.KvFirstSplitText(against) };
             }
             reason = $"a budget of {bytes >> 20} MiB would slow {what} by an estimated {loss * 100:F0}%";
         }
-        return reason is null ? off : off with
+        return off with
         {
             KvFirstNote = today > 0 ? $"the RAM split is the same as with it off: {reason}"
                 : $"no RAM for parked conversations: {reason}. Long conversations are kept by the hold in VRAM " +
                   "beside a short request and by the disk cache, if it is on",
         };
     }
+
+    /// <summary>The plan of a rebuild: the store keeps its budget (<paramref name="inUse"/>) and the arena takes what is
+    /// left of the <paramref name="shared"/> RAM, whatever it costs. Where that is less than the arena's minimum, the
+    /// budget gives way (<see cref="PlacementPlan.PrefixCacheBytes"/>).</summary>
+    internal static PlacementPlan KvFirstKeep(ModelConfig c, HostTier host, ulong shared, ulong inUse, PlacementPlan off,
+        Func<HostTier, ulong, PlacementPlan> with)
+    {
+        const string Kept = "the RAM split of the first build stays";
+        if (inUse == 0)
+        {
+            return off with { PrefixCacheBytes = 0, PrefixCacheNote = "off since the load", BudgetEstimates = null, KvFirstNote = Kept };
+        }
+        HostTier beside = host.Beside(c, inUse, shared);
+        if (host.Source == ExpertSource.Arena)
+        {
+            ulong arena = (ulong)beside.ArenaSlots * beside.SlotBytes;
+            inUse = Math.Min(inUse, shared > arena ? shared - arena : 0);
+        }
+        PlacementPlan plan = with(beside, inUse);
+        return KvFirstPlan(host, inUse, off, plan) with { KvFirstNote = Kept };
+    }
+
+    /// <summary>The plan with a budget of <paramref name="bytes"/>. An arena is smaller from the start:
+    /// <paramref name="plan"/>, on the side that <paramref name="off"/> chose. The page cache gives way only as
+    /// conversations are parked: <paramref name="off"/> with the budget, whose cost the shown estimates count.</summary>
+    private static PlacementPlan KvFirstPlan(HostTier host, ulong bytes, PlacementPlan off, PlacementPlan plan) =>
+        host.Source == ExpertSource.Arena
+            ? plan with { AutoUsesGpuWithoutSplit = off.AutoUsesGpu }
+            : off with
+            {
+                PrefixCacheBytes = bytes, PrefixCacheNote = plan.PrefixCacheNote, BudgetEstimates = new BudgetEstimates(() => plan),
+            };
 
     /// <summary>The worst relative loss of <paramref name="on"/> against <paramref name="off"/> among decode with the
     /// context half full and full, a steady agent turn and a cold first request (<see cref="AgentTurn"/>), and which
@@ -210,6 +237,19 @@ internal static partial class PlacementSolver
     {
         /// <summary>The tier with <paramref name="bytes"/> less RAM for the page cache of its experts.</summary>
         public HostTier Less(ulong bytes) => this with { RamExpertBytes = Math.Max(0, RamExpertBytes - bytes) };
+
+        /// <summary>The tier beside <paramref name="bytes"/> of parked conversations: an arena of what they leave of the
+        /// <paramref name="shared"/> RAM (never under its minimum), or that much less page cache.</summary>
+        public HostTier Beside(ModelConfig c, ulong bytes, ulong shared)
+        {
+            if (Source != ExpertSource.Arena)
+            {
+                return Less(bytes);
+            }
+            ulong left = shared > bytes ? (shared - bytes) / SlotBytes : 0;
+            int slots = Math.Min(ArenaSlots, Math.Max(ExpertStore.MinSlots(c), (int)Math.Min(left, int.MaxValue)));
+            return this with { ArenaSlots = slots, RamExpertBytes = (double)slots * SlotBytes };
+        }
     }
 
     /// <summary>Picks the host expert source and sizes the arena. Explicit: <paramref name="o"/>.ExpertSource, or a

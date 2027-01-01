@@ -219,7 +219,7 @@ internal static partial class ModelBuilder
         }
         if (onlyIfFaster && !placement.AutoUsesGpu)
         {
-            log($"GPU: estimated {placement.EstimatedTokensPerSecond:F1} tok/s vs {placement.EstimatedCpuTokensPerSecond:F1} on the CPU " +
+            log($"GPU: estimated {placement.SpeedText} vs {placement.Shown.EstimatedCpuTokensPerSecond:F1} on the CPU{placement.ChoiceReason} " +
                 $"({(placement.CostModel.Calibrated ? "calibrated" : "uncalibrated")} cost model); using the CPU");
             return false;
         }

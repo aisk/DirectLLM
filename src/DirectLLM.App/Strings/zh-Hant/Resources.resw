@@ -1637,7 +1637,7 @@
     <value>關閉視窗後繼續在系統匣中執行（伺服器開啟或正在下載時）</value>
   </data>
   <data name="Settings_KvFirstHint.Text" xml:space="preserve">
-    <value>處理短要求時保留長對話，隨時可以繼續；在對速度影響很小時，為對話分配更多記憶體。建議程式碼代理使用</value>
+    <value>處理短要求時保留長對話，隨時可以繼續；在對速度影響很小時，為對話分配更多記憶體。建議程式碼 Agent 使用</value>
   </data>
   <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
     <value>對話優先</value>

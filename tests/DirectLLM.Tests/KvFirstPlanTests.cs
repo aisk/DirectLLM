@@ -48,9 +48,8 @@ public class KvFirstPlanTests
         ModelInventory inv = Moe30B();
         PlacementPlan off = PlacementSolver.Solve(inv, Machine(6, 18, SataSsd), Off) with { PrefixCacheBytes = 0 };
         var host = new PlacementSolver.HostTier(ExpertSource.Arena, 16384, 1 << 20, 18 * G, 16.0 * G, null);
-        HardwareInfo hw = Machine(6, 20, SataSsd);
         var tried = new List<ulong>();
-        PlacementPlan Split(ulong longest, double lossPerGiB, PlacementPlan plain) => PlacementSolver.KvFirstSplit(inv.Config, hw, host, 0,
+        PlacementPlan Split(ulong longest, double lossPerGiB, PlacementPlan plain) => PlacementSolver.KvFirstSplit(inv.Config, host, 16 * G,
             longest, plain, (h, bytes) =>
             {
                 tried.Add(bytes);
@@ -91,7 +90,7 @@ public class KvFirstPlanTests
             EstimatedFullTokensPerSecond = solved.EstimatedFullTokensPerSecond * (1 - 0.08 * bytes / G),
         };
         PlacementPlan off = solved with { PrefixCacheBytes = G, BudgetEstimates = new BudgetEstimates(() => With(G)) };
-        PlacementPlan on = PlacementSolver.KvFirstSplit(inv.Config, Machine(14, 20, Measured), host, 0, 2 * G, off, (h, bytes) =>
+        PlacementPlan on = PlacementSolver.KvFirstSplit(inv.Config, host, 16 * G, 2 * G, off, (h, bytes) =>
         {
             Assert.Equal(16.0 * G - bytes, h.RamExpertBytes);
             return With(bytes);
@@ -144,6 +143,100 @@ public class KvFirstPlanTests
                 (on.ArenaSlots, on.PrefixCacheBytes, on.EstimatedTokensPerSecond));
         }
         Assert.Equal(PlacementSolver.Solve(Dense8B(), hw, Off).PrefixCacheBytes, PlacementSolver.Solve(Dense8B(), hw, On).PrefixCacheBytes);
+    }
+
+    /// <summary>A plan that takes RAM from an arena: 18 GiB of experts, and RAM for most of them on a fast SSD.</summary>
+    private static HardwareInfo ArenaMachine(CostModel cost, double ram = 20, double vram = 6) => Machine(vram, ram, cost);
+
+    /// <summary>The GPU or the CPU: the same with the option on and off, also where the smaller arena brings the GPU's
+    /// estimate under the CPU's, and then the plan says why.</summary>
+    [Fact]
+    public void TheSplitNeverMovesTheChoiceOfTheSide()
+    {
+        int splits = 0;
+        foreach (CostModel ssd in new[] { Measured, SataSsd, Measured with { SsdRandomBandwidth = 7e9, SsdSequentialBandwidth = 7e9 } })
+        {
+            foreach (double vram in new[] { 1, 2, 4, 6, 10 })
+            {
+                foreach (double scale in new[] { 1, 1.5, 2, 3, 4 })
+                {
+                    HardwareInfo hw = ArenaMachine(ssd with { CpuBandwidth = ssd.CpuBandwidth * scale }, 20, vram);
+                    (PlacementPlan on, PlacementPlan off) = Plans(hw);
+                    Assert.Equal(off.AutoUsesGpu, on.AutoUsesGpu);
+                    splits += on.ExpertSource == ExpertSource.Arena && on.PrefixCacheBytes > 0 ? 1 : 0;
+                }
+            }
+        }
+        Assert.True(splits > 0);
+
+        PlacementPlan plan = Plans(ArenaMachine(Measured)).Off with { EstimatedTokensPerSecond = 9.5, EstimatedCpuTokensPerSecond = 10 };
+        Assert.False(plan.AutoUsesGpu);
+        PlacementPlan kept = plan with { AutoUsesGpuWithoutSplit = true };
+        Assert.True(kept.AutoUsesGpu);
+        Assert.Contains("-> GPU (chosen without the RAM of parked conversations)", kept.Describe());
+    }
+
+    /// <summary>Arena and budget stay within the RAM they share, in the first plan, in a rebuild with fewer layers that
+    /// keeps the store's budget, and under a RAM limit.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(14)]
+    public void TheArenaAndTheStoreFitTheRamAfterARebuild(int limitGiB)
+    {
+        ModelInventory inv = Moe30B();
+        HardwareInfo hw = ArenaMachine(Measured with { SsdRandomBandwidth = 7e9 }) with { RamLimit = (ulong)limitGiB * G };
+        PlanOptions arena = On with { Debug = On.Debug with { ExpertSource = ExpertSource.Arena } };
+        // The dense weights, the CPU layers' KV and the reserve come first.
+        ulong Shared(PlacementPlan p)
+        {
+            ulong taken = inv.EmbeddingBytes + (p.HeadOnGpu ? 0 : inv.HeadTensorBytes);
+            for (int i = p.GpuLayers; i < inv.Layers; i++)
+            {
+                taken += inv.AttentionBytes[i] + inv.FfnBytes[i] + inv.MoeSharedBytes[i] + inv.SessionBytes(i, arena.ContextSize);
+            }
+            return Math.Min(hw.RamAvailable - taken - PlacementSolver.HostReserveBytes, limitGiB == 0 ? ulong.MaxValue : hw.RamLimit - taken);
+        }
+        foreach (ulong inUse in new[] { G, 2 * G, 6 * G })
+        {
+            foreach (int layers in new[] { inv.Layers, inv.Layers / 2, 0 })
+            {
+                // The store holds half of its budget, which the free RAM lacks.
+                PlacementPlan p = PlacementSolver.Solve(inv, hw with { RamAvailable = hw.RamAvailable - inUse / 2 }, arena with
+                {
+                    PrefixCacheInUse = inUse, PrefixCacheHeld = inUse / 2, Debug = arena.Debug with { GpuLayers = layers },
+                });
+                Assert.Equal((ExpertSource.Arena, inUse), (p.ExpertSource, p.PrefixCacheBytes));
+                Assert.InRange(p.ArenaBytes + p.PrefixCacheBytes, 1UL, Shared(p));
+            }
+        }
+        // No store since the load: the arena has all of it.
+        PlacementPlan none = PlacementSolver.Solve(inv, hw, arena with { PrefixCacheInUse = 0 });
+        PlacementPlan off = PlacementSolver.Solve(inv, hw, arena with { KvFirst = false });
+        Assert.Equal((0UL, off.ArenaSlots), (none.PrefixCacheBytes, none.ArenaSlots));
+        // Where the arena's minimum leaves less than the store has, the store gives way.
+        var host = new PlacementSolver.HostTier(ExpertSource.Arena, 16384, 1 << 20, 18 * G, 16.0 * G, null);
+        ulong min = (ulong)DirectLLM.Storage.ExpertStore.MinSlots(inv.Config) << 20;
+        PlacementPlan tight = PlacementSolver.KvFirstKeep(inv.Config, host, min + G, 2 * G, off,
+            (h, bytes) => off with { ArenaSlots = h.ArenaSlots, PrefixCacheBytes = bytes });
+        Assert.Equal((min >> 20, G), ((ulong)tight.ArenaSlots, tight.PrefixCacheBytes));
+    }
+
+    /// <summary>The plan's line says why there is no split.</summary>
+    [Fact]
+    public void TheLineSaysWhyTheSplitDoesNotApply()
+    {
+        HardwareInfo hw = ArenaMachine(SataSsd);
+        string Text(ModelInventory inv, HardwareInfo h, PlanOptions o) => PlacementSolver.Solve(inv, h, o).KvFirstText;
+        Assert.Contains("does not apply: the model has no experts in RAM", Text(Dense8B(), hw, On));
+        Assert.Contains("does not apply: --prefix-cache sets", Text(Moe30B(), hw, On with { PrefixCacheBytes = 1L << 30 }));
+        Assert.Contains("does not apply: the prefix cache is off", Text(Moe30B(), hw, On with { PrefixCacheBytes = 0 }));
+        PlacementPlan unknown = PlacementSolver.Solve(Moe30B(), hw with { RamAvailable = 0 }, On);
+        Assert.Equal(0UL, unknown.PrefixCacheBytes);
+        Assert.Contains("no free RAM is left to share", unknown.KvFirstText);
+        PlacementPlan off = Plans(hw).Off with { PrefixCacheBytes = 0, BudgetEstimates = null };
+        var host = new PlacementSolver.HostTier(ExpertSource.Arena, 16384, 1 << 20, 18 * G, 16.0 * G, null);
+        Assert.Contains("a conversation of the whole context takes 300 MiB",
+            PlacementSolver.KvFirstSplit(Moe30B().Config, host, 16 * G, 300UL << 20, off, (_, _) => off).KvFirstNote);
     }
 
     /// <summary>The split follows the choice of the context and the batch; it does not move them.</summary>

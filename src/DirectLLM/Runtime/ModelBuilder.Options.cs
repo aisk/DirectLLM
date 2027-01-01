@@ -48,6 +48,10 @@ internal static partial class ModelBuilder
         /// and the debug key prefix-cache).</summary>
         public long? PrefixCacheBytes { get; init; }
 
+        /// <summary>The engine's store of parked conversations at a rebuild (<see cref="Runtime.PlanOptions.PrefixCacheInUse"/>).</summary>
+        public ulong? PrefixCacheInUse { get; init; }
+        public ulong PrefixCacheHeld { get; init; }
+
         /// <summary>Conversations come before expert speed (<see cref="EngineOptions.KvFirst"/>).</summary>
         public bool KvFirst { get; init; } = true;
 
@@ -228,7 +232,8 @@ internal static partial class ModelBuilder
         public PlanOptions PlanOptions => new()
         {
             Debug = Debug, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
-            PrefixCacheBytes = PrefixCacheBytes, KvFirst = KvFirst, AgentTarget = AgentTarget, AgentFit = AgentFit, AgentCost = AgentCost,
+            PrefixCacheBytes = PrefixCacheBytes, PrefixCacheInUse = PrefixCacheInUse, PrefixCacheHeld = PrefixCacheHeld,
+            KvFirst = KvFirst, AgentTarget = AgentTarget, AgentFit = AgentFit, AgentCost = AgentCost,
         };
 
         /// <summary>The solver's inputs for a CPU-only model: only the host expert tier is planned.</summary>
@@ -245,6 +250,8 @@ internal static partial class ModelBuilder
             MaxBatch = MaxBatch,
             Sessions = Sessions,
             PrefixCacheBytes = PrefixCacheBytes,
+            PrefixCacheInUse = PrefixCacheInUse,
+            PrefixCacheHeld = PrefixCacheHeld,
             KvFirst = KvFirst,
             AgentTarget = AgentTarget,
             AgentFit = AgentFit,

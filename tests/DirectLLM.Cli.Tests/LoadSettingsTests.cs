@@ -127,6 +127,11 @@ public class LoadSettingsTests
             Assert.False(CliOptions.ToEngineOptions(Program.BuildRoot().Parse(command + " --kv-first off")).KvFirst);
         }
         Assert.NotEmpty(Program.BuildRoot().Parse("serve -m model.gguf --kv-first maybe").Errors);
+        Assert.Empty(Program.BuildRoot().Parse("recommend --kv-first off").Errors);
+        // The dev measurement commands are off unless asked, so that their numbers compare with older ones.
+        const string bench = "dev ctxbench -m model.gguf --text docs";
+        Assert.False(CliOptions.ToEngineOptions(Program.BuildRoot().Parse(bench), measurement: true).KvFirst);
+        Assert.True(CliOptions.ToEngineOptions(Program.BuildRoot().Parse(bench + " --kv-first on"), measurement: true).KvFirst);
         Assert.False(JsonSerializer.Deserialize<LoadSettings>("""{ "kvFirst": false }""")!.ToEngineOptions().KvFirst);
     }
 

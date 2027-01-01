@@ -24,6 +24,31 @@ cpu decode-miss-upload: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
 cpu speculate-auto: 0/8 head=False experts=on CPU #107E4A58EEE507D6
 cpu speculate-on-mtp: 0/8 head=False experts=on CPU #107E4A58EEE507D6
 cpu mtp-dml-on-16k: 0/8 head=False experts=on CPU #22ED306AAB5E5379
+cpu ctx4k kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu mtp kv-first-off: 0/8 head=False experts=on CPU #107E4A58EEE507D6
+cpu ctx32k-b512 kv-first-off: 0/8 head=False experts=on CPU #17BDD216C63005BD
+cpu sessions3 kv-first-off: 0/8 head=False experts=on CPU #0D57F514C7C3EECC
+cpu half-layers kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu all-layers kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu experts-cache kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu experts-cpu kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu experts-resident kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu slots64 kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu slots3 kv-first-off: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
+cpu dml-on-16k kv-first-off: 0/8 head=False experts=on CPU #D465D714D36F23ED
+cpu dml-auto-16k kv-first-off: 0/8 head=False experts=on CPU #D465D714D36F23ED
+cpu dml-off-16k kv-first-off: 0/8 head=False experts=on CPU #D465D714D36F23ED
+cpu stream-on kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu stream-on-half kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu stream-off kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu arena-2g kv-first-off: 0/8 head=False experts=on CPU #2032E3035AFDA57A
+cpu source-mmap kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu prefill-miss-cpu kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu experts-cpu-miss-cpu kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu decode-miss-upload kv-first-off: 0/8 head=False experts=on CPU #B39D5F19CC2D14AA
+cpu speculate-auto kv-first-off: 0/8 head=False experts=on CPU #107E4A58EEE507D6
+cpu speculate-on-mtp kv-first-off: 0/8 head=False experts=on CPU #107E4A58EEE507D6
+cpu mtp-dml-on-16k kv-first-off: 0/8 head=False experts=on CPU #22ED306AAB5E5379
 cpu vision: 0/8 head=False experts=on CPU #0630CC9465BC93A9
 cpu vision-mtp: 0/8 head=False experts=on CPU #4B7B5DF30C2C8292
 cpu batch: 512
@@ -280,6 +305,31 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 8G-ram8 speculate-auto: 8/8 head=True experts=resident #77BAF5AB487F59EE
 8G-ram8 speculate-on-mtp: 8/8 head=True experts=resident #64FC63D60E8AFF8D
 8G-ram8 mtp-dml-on-16k: 8/8 head=True experts=resident #2792E4A9407F676B
+8G-ram8 ctx4k kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 mtp kv-first-off: 8/8 head=True experts=resident #64FC63D60E8AFF8D
+8G-ram8 ctx32k-b512 kv-first-off: 8/8 head=True experts=resident #D40445D3A257724D
+8G-ram8 sessions3 kv-first-off: 8/8 head=True experts=resident #723BAEDE2B0D122A
+8G-ram8 half-layers kv-first-off: 4/8 head=False experts=resident #D072BC7224E8BA41
+8G-ram8 all-layers kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 experts-cache kv-first-off: 8/8 head=True experts=cached (256 slots) #9F7291D6D0A07438
+8G-ram8 experts-cpu kv-first-off: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) #CCB6AAE1E5342053
+8G-ram8 experts-resident kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 slots64 kv-first-off: 8/8 head=True experts=cached (64 slots) #9028A5AFF392D204
+8G-ram8 slots3 kv-first-off: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
+8G-ram8 dml-on-16k kv-first-off: 8/8 head=True experts=resident #DC598807A43C7A3B
+8G-ram8 dml-auto-16k kv-first-off: 8/8 head=True experts=resident #4CE64FA2247DCADD
+8G-ram8 dml-off-16k kv-first-off: 8/8 head=True experts=resident #4CE64FA2247DCADD
+8G-ram8 stream-on kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 stream-on-half kv-first-off: 4/8 head=False experts=resident #D072BC7224E8BA41
+8G-ram8 stream-off kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 arena-2g kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 source-mmap kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 prefill-miss-cpu kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 experts-cpu-miss-cpu kv-first-off: 8/8 head=True experts=on CPU #4A56FAE9464D5444
+8G-ram8 decode-miss-upload kv-first-off: 8/8 head=True experts=resident #6497548DA7B8FAB4
+8G-ram8 speculate-auto kv-first-off: 8/8 head=True experts=resident #77BAF5AB487F59EE
+8G-ram8 speculate-on-mtp kv-first-off: 8/8 head=True experts=resident #64FC63D60E8AFF8D
+8G-ram8 mtp-dml-on-16k kv-first-off: 8/8 head=True experts=resident #2792E4A9407F676B
 8G-ram8 vision: 8/8 head=True experts=resident #A03AF4B4A397F3A8
 8G-ram8 vision-mtp: 8/8 head=True experts=resident #5C93E3BD0574ABFB
 8G-ram8 batch: 512
@@ -472,6 +522,31 @@ cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #C4C89A70FE0CBEEA
 10G-sata speculate-auto: 8/8 head=True experts=resident #01A7482EEFC869D5
 10G-sata speculate-on-mtp: 8/8 head=True experts=resident #7C99B18790309D61
 10G-sata mtp-dml-on-16k: 8/8 head=True experts=resident #41C04D892754BE5D
+10G-sata ctx4k kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata mtp kv-first-off: 8/8 head=True experts=resident #7C99B18790309D61
+10G-sata ctx32k-b512 kv-first-off: 8/8 head=True experts=resident #D0B57531C416F5B2
+10G-sata sessions3 kv-first-off: 8/8 head=True experts=resident #04D9B1E4CA1346B5
+10G-sata half-layers kv-first-off: 4/8 head=False experts=resident #B2D51B5F72659289
+10G-sata all-layers kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata experts-cache kv-first-off: 8/8 head=True experts=cached (256 slots) #1B1CEB83F71FCD42
+10G-sata experts-cpu kv-first-off: 8/8 head=True experts=on CPU (prefill: 256 VRAM slots) #6324702ECF269000
+10G-sata experts-resident kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata slots64 kv-first-off: 8/8 head=True experts=cached (64 slots) #DE14E79B5C8427BA
+10G-sata slots3 kv-first-off: throws ArgumentOutOfRangeException: expert-slots=3 is below the smallest useful expert cache (16 slots, two tokens' worth of top-8 experts); use 0 (as many as fit), at least 16, or experts=cpu to compute the experts on the CPU (Parameter 'o') Actual value was 3.
+10G-sata dml-on-16k kv-first-off: 8/8 head=True experts=resident #338849A4ACCB8E35
+10G-sata dml-auto-16k kv-first-off: 8/8 head=True experts=resident #2B8616001F126693
+10G-sata dml-off-16k kv-first-off: 8/8 head=True experts=resident #2B8616001F126693
+10G-sata stream-on kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata stream-on-half kv-first-off: 4/8 head=False experts=resident #B2D51B5F72659289
+10G-sata stream-off kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata arena-2g kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata source-mmap kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata prefill-miss-cpu kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata experts-cpu-miss-cpu kv-first-off: 8/8 head=True experts=on CPU #AA3E7234AB677475
+10G-sata decode-miss-upload kv-first-off: 8/8 head=True experts=resident #FCB3CF9EF18398C6
+10G-sata speculate-auto kv-first-off: 8/8 head=True experts=resident #01A7482EEFC869D5
+10G-sata speculate-on-mtp kv-first-off: 8/8 head=True experts=resident #7C99B18790309D61
+10G-sata mtp-dml-on-16k kv-first-off: 8/8 head=True experts=resident #41C04D892754BE5D
 10G-sata vision: 8/8 head=True experts=resident #E02FBA433C478F99
 10G-sata vision-mtp: 8/8 head=True experts=resident #42A6FB286EA8ABF0
 10G-sata batch: 512
