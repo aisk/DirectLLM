@@ -36,6 +36,9 @@ internal sealed record DiskTierOptions
     /// <see cref="SpillCostShare"/> of the prefill it saves within it.</summary>
     public double UnloadTotalSeconds { get; init; } = 60;
 
+    /// <summary>A write of this many bytes or more counts in <see cref="DiskPrefixStore.WriteBytesPerSecond"/>.</summary>
+    public long WriteRateSampleBytes { get; init; } = 16L << 20;
+
     /// <summary>Host memory the queued jobs may hold whatever the RAM tier's budget is (a larger budget allows more). A
     /// conversation above it is written straight from the live cache.</summary>
     public long MaxQueuedBytes { get; init; } = 1L << 30;

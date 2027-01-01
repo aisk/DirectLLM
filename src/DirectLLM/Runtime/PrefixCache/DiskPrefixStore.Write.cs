@@ -431,6 +431,7 @@ internal sealed partial class DiskPrefixStore
             return Refused(share < 1 ? $"{refusal}; the rest is for conversations that came back" : refusal!);
         }
         long written = 0, spent = 0;
+        double lastFile = 0; // when the last whole file was there
         int files = 0, previousPosition = 0;
         int reached = tailOnDisk ? job.Length : covered; // the end of the rows on disk
         string? stopped = null;
@@ -472,6 +473,7 @@ internal sealed partial class DiskPrefixStore
                     break;
                 }
                 files++;
+                lastFile = Time.GetElapsedTime(start).TotalSeconds;
             }
         }
         catch (StopException e)
@@ -491,7 +493,7 @@ internal sealed partial class DiskPrefixStore
         double elapsed = Time.GetElapsedTime(start).TotalSeconds;
         if (limits is not null)
         {
-            RecordWriteRate(spent, elapsed);
+            RecordWriteRate(written, lastFile); // not the file that was given up
         }
         int position = stopped is null ? job.Length
             : !job.Layouts.Any(l => l.Kind == KvLayerKind.Recurrent) ? reached

@@ -1241,6 +1241,41 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Contains($"not written to disk ({PrefixAnchor.MinPosition} tokens)", refused[worth ? 1 : 0]);
     }
 
+    /// <summary>A conversation is held aside before its long system prompt was written: that goes to disk from the held cache, at
+    /// the next idle moment or at the unload. The day's cap refuses it here, which the log shows, and it stays held.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALongSystemPromptIsWrittenFromTheHeldCache(bool unload)
+    {
+        using Engine engine = Load(with: o => o with { KvFirst = true, Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Heads } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = 0, MaxWriteBytesPerDay = 1, HardWriteCap = true };
+        int[] prompt = [.. LongPrompts.SystemBlock(engine, 1, PrefixAnchor.MinPosition + 50), .. LongPrompts.Random(engine, 2, 20)];
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue;
+        using (engine.Gate.Enter()) // no idle moment
+        {
+            HeldScenarios.Generate(s, prompt, 1);
+            s.Sync(LongPrompts.Random(engine, 3, 100), out _);
+            int held = s.HeldTokens;
+            Assert.InRange(held, prompt.Length, prompt.Length + 1);
+            Assert.DoesNotContain(_log, l => l.Contains("write cap"));
+            if (unload)
+            {
+                engine.SaveAtUnload();
+            }
+            else
+            {
+                Assert.False(s.WriteWhenIdle(default));
+            }
+            Assert.Contains($"not written to disk ({PrefixAnchor.MinPosition} tokens)", Assert.Single(_log, l => l.Contains("write cap")));
+            Assert.Equal((held, 100), (s.HeldTokens, s.Kv.Length));
+            Assert.False(s.WriteWhenIdle(default));
+            Assert.Single(_log, l => l.Contains("write cap"));
+        }
+    }
+
     /// <summary>Without RAM for parked conversations the disk keeps a system prompt (T1) and the live conversation at unload
     /// (T5), from the cache itself when a host copy would take too much RAM: the system prompt when the engine is idle, not
     /// before the request ends, and again when a request interrupted it.</summary>

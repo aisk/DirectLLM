@@ -90,23 +90,34 @@ internal sealed partial class DiskPrefixStore : IDisposable
 
     /// <summary>The rate of this folder's own writes that a request or an unload waited for, the reading back from VRAM
     /// included: a moving average (0.7 old, 0.3 new), kept in <see cref="WriteRateFile"/> for the next load. Null before the
-    /// first one of 16 MiB. Used under the gate or at unload only.</summary>
+    /// first one of <see cref="DiskTierOptions.WriteRateSampleBytes"/>. Used under the gate or at unload only.</summary>
     public double? WriteBytesPerSecond { get; private set; }
 
     /// <summary>What a write is estimated with: <see cref="WriteBytesPerSecond"/>, else the read rate, else 0.2 GB/s (a slow
-    /// SATA SSD; a drive's rates are not measured before it is used).</summary>
-    private double WriteRateEstimate => WriteBytesPerSecond ?? ReadBytesPerSecond ?? SlowBytesPerSecond;
+    /// SATA SSD; a drive's rates are not measured before it is used). At least half of what it is without own writes: a
+    /// refused write measures nothing, so a few slow ones (another process on the drive) would refuse all later ones.</summary>
+    internal double WriteRateEstimate
+    {
+        get
+        {
+            double unmeasured = ReadBytesPerSecond ?? SlowBytesPerSecond;
+            return WriteBytesPerSecond is { } rate ? Math.Max(rate, unmeasured / 2) : unmeasured;
+        }
+    }
 
     private const double SlowBytesPerSecond = 0.2e9;
+
+    /// <summary>The write rates taken as real; others are moved to the nearer end.</summary>
+    internal const double LeastWriteRate = 20e6, MostWriteRate = 10e9;
 
     /// <summary>Counts a write in <see cref="WriteBytesPerSecond"/>; a small one says little about the drive.</summary>
     internal void RecordWriteRate(long bytes, double seconds)
     {
-        if (bytes < 16L << 20 || seconds <= 0)
+        if (bytes < Options.WriteRateSampleBytes || seconds <= 0)
         {
             return;
         }
-        double rate = bytes / seconds;
+        double rate = Math.Clamp(bytes / seconds, LeastWriteRate, MostWriteRate);
         rate = WriteBytesPerSecond is { } old ? 0.7 * old + 0.3 * rate : rate;
         WriteBytesPerSecond = rate;
         try
@@ -123,10 +134,11 @@ internal sealed partial class DiskPrefixStore : IDisposable
     {
         try
         {
-            if (double.TryParse(File.ReadAllText(Path.Combine(Root, WriteRateFile)), NumberStyles.None, CultureInfo.InvariantCulture,
-                    out double rate) && rate > 0)
+            var file = new FileInfo(Path.Combine(Root, WriteRateFile));
+            if (file is { Exists: true, Length: <= 32 } && double.TryParse(File.ReadAllText(file.FullName), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out double rate) && double.IsFinite(rate))
             {
-                WriteBytesPerSecond = rate;
+                WriteBytesPerSecond = Math.Clamp(rate, LeastWriteRate, MostWriteRate);
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

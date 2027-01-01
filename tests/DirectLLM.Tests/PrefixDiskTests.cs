@@ -491,6 +491,7 @@ public sealed class PrefixDiskTests : IDisposable
         var clock = new ManualClock(Noon);
         s.Time = clock;
         s.ReadBytesPerSecond = 4 * DiskFormat.Pad(DiskFormat.BlockBytes(KvOnly, null));
+        s.Options = s.Options with { WriteRateSampleBytes = 1 };
         DiskWriteJob all = Job(s, Tokens(5, 1024), 1024, KvOnly, DiskTriggers.Replaced);
         var job = new DiskWriteJob
         {
@@ -504,30 +505,65 @@ public sealed class PrefixDiskTests : IDisposable
         };
         DiskWriteResult r = s.WriteNow(job, Patient with { CostShare = 0.25 });
         Assert.Equal((refusal is null ? 1024 : 0, refusal), (r.Position, r.Refusal));
+        Assert.Equal(refusal is null, s.WriteBytesPerSecond is not null); // a file given up is no sample
     }
 
     /// <summary>Writes are estimated with the rate of the folder's own earlier ones, also after a restart, and before the first
-    /// with the read rate.</summary>
+    /// with the read rate. However slow the samples, never at less than half of that, so writes still run and are
+    /// measured.</summary>
     [Fact]
     public void TheEstimateFollowsTheMeasuredWrites()
     {
-        long block = DiskFormat.Pad(DiskFormat.BlockBytes(KvOnly, null));
-        DiskWriteResult Write(DiskPrefixStore s) =>
-            s.WriteNow(Job(s, Tokens(5, 1024), 1024, KvOnly, DiskTriggers.Replaced), Patient with { CostShare = 0.25 }); // 2.56 s
+        const long Sample = 16 << 20;
         using (DiskPrefixStore s = Open())
         {
+            Assert.Equal(2e9, s.WriteRateEstimate);
+            s.RecordWriteRate(Sample - 1, 1); // too small to count
             Assert.Null(s.WriteBytesPerSecond);
-            s.RecordWriteRate(1 << 20, 100); // too small to count
-            Assert.Null(s.WriteBytesPerSecond);
-            s.RecordWriteRate(16 << 20, (16 << 20) / (double)block);
-            Assert.Equal(block, s.WriteBytesPerSecond!.Value, 3);
-            Assert.Contains("would take 4.", Write(s).Refusal);
+            s.RecordWriteRate(Sample, Sample / 1.5e9);
+            Assert.Equal(1.5e9, s.WriteRateEstimate, 1e3);
+            s.RecordWriteRate(Sample, Sample / 1e9);
+            Assert.Equal(1.35e9, s.WriteRateEstimate, 1e3);
         }
         using DiskPrefixStore again = Open();
-        Assert.Contains("would take 4.", Write(again).Refusal);
-        again.RecordWriteRate(16 << 20, (16 << 20) / (11.0 * block));
-        Assert.Equal(4 * block, again.WriteBytesPerSecond!.Value, 3);
-        Assert.Null(Write(again).Refusal);
+        Assert.Equal(1.35e9, again.WriteRateEstimate, 1e3);
+        for (int i = 0; i < 20; i++)
+        {
+            again.RecordWriteRate(Sample, 1000);
+        }
+        Assert.InRange(again.WriteBytesPerSecond!.Value, DiskPrefixStore.LeastWriteRate, 30e6);
+        Assert.Equal(1e9, again.WriteRateEstimate);
+        again.ReadBytesPerSecond = null;
+        Assert.Equal(0.1e9, again.WriteRateEstimate);
+
+        // The refusal by the cost goes by it.
+        DiskWriteJob job = Job(again, Tokens(5, 1024), 1024, KvOnly, DiskTriggers.Replaced);
+        double seconds = 4 * DiskFormat.Pad(DiskFormat.BlockBytes(KvOnly, null)) / again.WriteRateEstimate;
+        Assert.Contains("prefill", again.WriteNow(job, Patient with { CostShare = 0.75 * seconds / 10.24 }).Refusal);
+        Assert.Equal(0, again.BytesWritten);
+    }
+
+    /// <summary>What <c>write-rate.txt</c> may hold, and what it then says.</summary>
+    [Theory]
+    [InlineData("337000000", 337e6)]
+    [InlineData("1", DiskPrefixStore.LeastWriteRate)]
+    [InlineData("99999999999999999999", DiskPrefixStore.MostWriteRate)]
+    [InlineData("Infinity", null)]
+    [InlineData("NaN", null)]
+    [InlineData("-5", null)]
+    [InlineData("", null)]
+    [InlineData("0000000000000000000000000000337000000", null)]
+    public void ADamagedWriteRateIsNotUsed(string text, double? rate)
+    {
+        Directory.CreateDirectory(_root);
+        string path = Path.Combine(_root, DiskPrefixStore.WriteRateFile);
+        File.WriteAllText(path, text);
+        using DiskPrefixStore s = Open();
+        Assert.Equal(rate, s.WriteBytesPerSecond);
+        s.RecordWriteRate(long.MaxValue, 1e-300);
+        Assert.InRange(s.WriteBytesPerSecond!.Value, DiskPrefixStore.LeastWriteRate, DiskPrefixStore.MostWriteRate);
+        Assert.InRange(double.Parse(File.ReadAllText(path), System.Globalization.CultureInfo.InvariantCulture),
+            DiskPrefixStore.LeastWriteRate, DiskPrefixStore.MostWriteRate);
     }
 
     /// <summary>The client leaves while a file is written: a request gives it up before the next block, other writes finish

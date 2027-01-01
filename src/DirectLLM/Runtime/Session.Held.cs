@@ -22,6 +22,9 @@ public sealed partial class Session
         public bool Displaced { get; init; }
         public bool Returned { get; init; }
 
+        /// <summary><see cref="_idleWrite"/>.</summary>
+        public (int Length, UInt128 Hash, DiskTriggers Why)? IdleWrite { get; init; }
+
         /// <summary>When it was set aside, or last found no place outside VRAM (a timestamp of the store's clock).</summary>
         public long Since { get; init; }
     }
@@ -211,13 +214,16 @@ public sealed partial class Session
     /// <summary>The session's fields of its current state. A shared logits buffer is copied: the next decode step writes
     /// it.</summary>
     private HeldState CurrentState() => new(_kv, _spec, _anchors, _livePromptLength, _liveNoDisk,
-        _lastLogitsShared ? (float[]?)_lastLogits?.Clone() : _lastLogits) { Displaced = _displaced, Returned = _returned };
+        _lastLogitsShared ? (float[]?)_lastLogits?.Clone() : _lastLogits)
+    {
+        Displaced = _displaced, Returned = _returned, IdleWrite = _idleWrite,
+    };
 
     private void UseState(HeldState s)
     {
         (_kv, _spec, _anchors) = (s.Kv, s.Spec, s.Anchors);
         (_livePromptLength, _liveNoDisk) = (s.PromptLength, s.NoDisk);
-        (_displaced, _returned) = (s.Displaced, s.Returned);
+        (_displaced, _returned, _idleWrite) = (s.Displaced, s.Returned, s.IdleWrite);
         (_lastLogits, _lastLogitsShared) = (s.LastLogits, false);
     }
 

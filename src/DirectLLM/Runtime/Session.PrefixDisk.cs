@@ -304,21 +304,45 @@ public sealed partial class Session
         }
     }
 
-    /// <summary>The prefix (its length, chain hash and trigger) to write from the live cache when the engine is idle.</summary>
+    /// <summary>The prefix of the current state (its length, chain hash and trigger) to write from its cache when the engine is
+    /// idle.</summary>
     private (int Length, UInt128 Hash, DiskTriggers Why)? _idleWrite;
 
-    /// <summary>Under the gate: writes the prefix <see cref="QueueTurnWrites"/> left for now, if the live cache still holds it,
-    /// for at most <paramref name="seconds"/> at unload (null: a spill's limits). True when it has to go on later, from the files written: a reply is under way,
-    /// or <paramref name="ct"/> ended it (a request arrived).</summary>
+    /// <summary>Under the gate: writes the prefixes <see cref="QueueTurnWrites"/> left for now, if the live cache still holds
+    /// them, and the one of the conversation held beside it, for at most <paramref name="seconds"/> together at unload (null: a
+    /// spill's limits). True when it has to go on later, from the files written: a reply is under way, or <paramref name="ct"/>
+    /// ended it (a request arrived).</summary>
     internal bool WriteWhenIdle(CancellationToken ct, double? seconds = null)
     {
-        if (_idleWrite is not { } w)
+        if (_idleWrite is null && _held?.IdleWrite is null)
         {
             return false;
         }
         if (_inTurn)
         {
             return true;
+        }
+        var waits = new DiskWaits();
+        bool again = WriteIdlePrefix(ct, seconds, waits);
+        if (_held is { IdleWrite: not null } held && !_disposed && _generation == _engine.Generation)
+        {
+            try
+            {
+                again |= WithHeld(held, () => WriteIdlePrefix(ct, seconds, waits));
+            }
+            catch (Gpu.DeviceRemovedException e)
+            {
+                _engine.OnForwardFailed(e);
+            }
+        }
+        return again;
+    }
+
+    private bool WriteIdlePrefix(CancellationToken ct, double? seconds, DiskWaits waits)
+    {
+        if (_idleWrite is not { } w)
+        {
+            return false;
         }
         if (_disposed || _liveNoDisk || _generation != _engine.Generation || _engine.DiskStore is not { } disk || !Writable(w.Length) ||
             disk.Chain.At(_kv.History(w.Length), _kv.HasMedia ? _kv.MediaKey : null, [w.Length])[0] != w.Hash)
@@ -329,7 +353,10 @@ public sealed partial class Session
         try
         {
             DiskWriteLimits limits = Waiting(disk, ct);
-            DiskWriteResult r = WriteLive(disk, w.Length, w.Why, limits with { Seconds = seconds ?? limits.Seconds, CancelInFile = true });
+            DiskWriteResult r = WriteLive(disk, w.Length, w.Why, limits with
+            {
+                Waits = waits, Seconds = seconds ?? limits.Seconds, CancelInFile = true,
+            });
             if (r.Refusal is not null && seconds is null && ct.IsCancellationRequested)
             {
                 return true;
@@ -584,7 +611,8 @@ public sealed partial class Session
             }
             try
             {
-                return held && _held is { } h ? WriteHeld(disk, h, limits) : WriteConversation(disk, DiskTriggers.Unload, limits);
+                return held && _held is { } h ? WithHeld(h, () => WriteConversation(disk, DiskTriggers.Unload, limits))
+                    : WriteConversation(disk, DiskTriggers.Unload, limits);
             }
             catch (Gpu.DeviceRemovedException e)
             {
@@ -594,18 +622,20 @@ public sealed partial class Session
         }
     }
 
-    private DiskWriteResult WriteHeld(DiskPrefixStore disk, HeldState h, DiskWriteLimits limits)
+    /// <summary>Under the gate, outside a turn: runs <paramref name="write"/> with the held conversation as the current
+    /// state.</summary>
+    private T WithHeld<T>(HeldState held, Func<T> write)
     {
         _engine.Model.FlushDevices();
         _spec?.SetAside();
         HeldState side = CurrentState();
-        UseState(h);
+        UseState(held);
         try
         {
             _spec?.Resume();
             try
             {
-                return WriteConversation(disk, DiskTriggers.Unload, limits);
+                return write();
             }
             finally
             {
@@ -615,7 +645,7 @@ public sealed partial class Session
         }
         finally
         {
-            _held = CurrentState() with { Bytes = h.Bytes, Since = h.Since };
+            _held = CurrentState() with { Bytes = held.Bytes, Since = held.Since };
             UseState(side);
             if (GpuOfModel is not { Device.IsLost: true })
             {
