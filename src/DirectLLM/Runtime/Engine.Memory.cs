@@ -114,8 +114,7 @@ public sealed partial class Engine
         if (freed > 0)
         {
             Session.ReleaseHostMemory();
-            _log($"prefix-cache: evicted {evicted.Count} {(evicted.Count == 1 ? "entry" : "entries")} " +
-                 $"({evicted.Sum(e => e.Tokens)} tokens, {freed >> 20} MiB): RAM pressure");
+            LogEvictions(evicted, freed, "RAM pressure");
         }
         return (ulong)freed;
     }
@@ -344,9 +343,7 @@ public sealed partial class Engine
         });
         try
         {
-            // The free RAM is the load's, before anything was parked; on a UMA adapter it is the RAM free now.
-            bool now = loaded.Uma && s.RamAvailable > 0;
-            PlanReport report = ModelBuilder.PlanOn(File, WithPrefixStore(_build, now), hw, gpu: true);
+            PlanReport report = ModelBuilder.PlanOn(File, WithPrefixStore(_build), hw, gpu: true);
             return (report.Plan, hw.UsableVram);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -412,7 +409,15 @@ public sealed partial class Engine
         Model.FlushDevices();
         var states = sessions.Select(x => (Session: x, State: x.SaveForRebuild())).ToList();
         long moved = states.Sum(p => p.State?.Bytes ?? 0);
-        SwapModel("a layer rebuild", vramCap, previous, inheritMemory: true);
+        _rebuildCopies = moved;
+        try
+        {
+            SwapModel("a layer rebuild", vramCap, previous, inheritMemory: true);
+        }
+        finally
+        {
+            _rebuildCopies = 0;
+        }
         foreach ((Session session, PrefixCache.SessionSnapshot? state) in states)
         {
             try

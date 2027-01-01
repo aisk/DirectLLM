@@ -65,7 +65,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     public PrefixCacheOptions Options { get; } = options;
 
     /// <summary>The most bytes the entries and anchors may hold (a ceiling, not a reservation). Lowering it does not
-    /// evict; <see cref="ShrinkTo"/> does.</summary>
+    /// evict; <see cref="ShrinkTo"/> and <see cref="Resize"/> do.</summary>
     public long BudgetBytes { get; set; } = budgetBytes;
 
     /// <summary>What the anchors may hold when the budget is smaller. The disk tier sets it: it writes a hybrid
@@ -283,6 +283,17 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         long before = Bytes;
         Trim(bytes, Options.MaxEntries, keep, null, coveredByLive, reason, evicted);
         return before - Bytes;
+    }
+
+    /// <summary>Sets the budget to <paramref name="bytes"/> and evicts what is over it, the newest entry only when it
+    /// alone is. The evictions come first: what they hand to the disk is bounded by the budget they had. Returns the
+    /// bytes freed.</summary>
+    public long Resize(long bytes, List<Eviction> evicted)
+    {
+        PrefixEntry? keep = Newest is { } newest && newest.Snapshot.Bytes <= bytes ? newest : null;
+        long freed = ShrinkTo(bytes, keep, EvictionReason.OverBudget, evicted);
+        BudgetBytes = bytes;
+        return freed;
     }
 
     /// <summary>The newest entry (the most recently parked or restored), or null.</summary>

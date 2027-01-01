@@ -755,7 +755,7 @@ public sealed partial class Engine : IDisposable
         }
         Transformer? model = null;
         PlacementPlan? placement = null;
-        _build = WithPrefixStore(_build, ramFreeNow: true);
+        _build = WithPrefixStore(_build);
         bool fallbackToCpu = fallback == GpuFallback.Cpu || (fallback == GpuFallback.Auto && requested == ComputeDevice.Auto);
         if (ModelBuilder.UsesGpu(requested, Options.Debug.GpuLayers))
         {
@@ -779,7 +779,7 @@ public sealed partial class Engine : IDisposable
                     }
                     placement = plan.GpuLayers > 0 ? plan : null;
                     _plannedPrefixCache ??= plan.PrefixCacheBytes;
-                    LimitPrefixStore(plan);
+                    FitPrefixStore(plan);
                 }
             }
             catch (Exception e) when (fallbackToCpu && e is not OperationCanceledException and not ArgumentException)
@@ -801,10 +801,10 @@ public sealed partial class Engine : IDisposable
             _plannedPrefixCache ??= _build.PrefixCacheBytes is { } set ? (ulong)set : cpu!.Plan.PrefixCacheBytes;
             if (cpu is not null)
             {
-                LimitPrefixStore(cpu.Plan);
+                FitPrefixStore(cpu.Plan);
             }
             // CreateCpu plans again: beside the budget just planned.
-            _build = WithPrefixStore(_build, ramFreeNow: true);
+            _build = WithPrefixStore(_build);
             model = ModelBuilder.CreateCpu(File, Config, _build);
         }
         return (model, placement);
@@ -814,26 +814,40 @@ public sealed partial class Engine : IDisposable
     /// conversations (<see cref="EngineOptions.KvFirst"/>).</summary>
     private bool SplitsRam => Options.KvFirst && Config.IsMoe && _build.PrefixCacheBytes is null;
 
-    /// <summary><paramref name="build"/> with the budget of parked conversations the engine has already: a plan after the
-    /// first keeps it and sizes the expert arena beside it. <paramref name="ramFreeNow"/>: the plan reads the RAM free
-    /// now, which lacks the store's bytes.</summary>
-    private ModelBuilder.Options WithPrefixStore(ModelBuilder.Options build, bool ramFreeNow) => build with
+    /// <summary>Host bytes of the sessions' states while <see cref="RebuildLayers"/> replaces the model.</summary>
+    private long _rebuildCopies;
+
+    /// <summary><paramref name="build"/> with what a plan after the first needs: the load's budget of parked
+    /// conversations, which it keeps and sizes the expert arena beside, and, at a rebuild, the host bytes the engine
+    /// holds, so that they and the model's mapped pages do not read as RAM that is gone.</summary>
+    private ModelBuilder.Options WithPrefixStore(ModelBuilder.Options build) => build with
     {
-        PrefixCacheInUse = PrefixStore is { } store ? (ulong)store.BudgetBytes : _plannedPrefixCache,
-        PrefixCacheHeld = ramFreeNow ? (ulong)(PrefixStore?.Bytes ?? 0) : 0,
+        PrefixCacheAtLoad = _plannedPrefixCache,
+        RebuildHeld = Generation > 0 ? (ulong)((PrefixStore?.Bytes ?? 0) + _rebuildCopies) : null,
     };
 
-    /// <summary>Lowers the store's budget to that of a rebuild's <paramref name="plan"/>, where the arena's minimum left
-    /// less than the store had.</summary>
-    private void LimitPrefixStore(PlacementPlan plan)
+    /// <summary>Gives the store the budget of a rebuild's <paramref name="plan"/>: less than the load's where the
+    /// arena's minimum leaves less, and the load's again once the RAM is back.</summary>
+    private void FitPrefixStore(PlacementPlan plan)
     {
-        if (SplitsRam && PrefixStore is { } store && plan.PrefixCacheBytes < (ulong)store.BudgetBytes)
+        if (!SplitsRam || PrefixStore is not { } store || (long)plan.PrefixCacheBytes == store.BudgetBytes)
         {
-            store.BudgetBytes = (long)plan.PrefixCacheBytes;
-            store.ShrinkTo(store.BudgetBytes, null, EvictionReason.OverBudget, []);
-            _log($"prefix-cache: the rebuilt model leaves {plan.PrefixCacheBytes >> 20} MiB of RAM for parked conversations");
+            return;
+        }
+        _log($"prefix-cache: the rebuilt model leaves {plan.PrefixCacheBytes >> 20} MiB of RAM for parked conversations " +
+             $"(was {store.BudgetBytes >> 20} MiB, {_plannedPrefixCache >> 20} MiB at the load)");
+        var evicted = new List<Eviction>();
+        long freed = store.Resize((long)plan.PrefixCacheBytes, evicted);
+        if (freed > 0)
+        {
+            Session.ReleaseHostMemory();
+            LogEvictions(evicted, freed, "over budget");
         }
     }
+
+    private void LogEvictions(List<Eviction> evicted, long freed, string reason) =>
+        _log($"prefix-cache: evicted {evicted.Count} {(evicted.Count == 1 ? "entry" : "entries")} " +
+             $"({evicted.Sum(e => e.Tokens)} tokens, {freed >> 20} MiB): {reason}");
 
     /// <summary>Loads a model: reads the GGUF and its tokenizer, plans the placement, builds the layers and uploads the
     /// GPU layers' weights, then loads the vision encoder. Synchronous; <paramref name="ct"/> cancels it between layers,

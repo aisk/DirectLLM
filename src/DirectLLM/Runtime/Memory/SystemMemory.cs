@@ -12,6 +12,13 @@ internal static class SystemMemory
         /// <summary>The shared part of this process's working set: mostly the model file's mapped pages, clean pages
         /// the OS takes back first when RAM runs out (0 when the private working set is unknown).</summary>
         public ulong SharedWorkingSet => PrivateWorkingSet > 0 && WorkingSet > PrivateWorkingSet ? WorkingSet - PrivateWorkingSet : 0;
+
+        /// <summary>The RAM a plan may count on when this process replaces its model: what is free, the mapped pages of
+        /// the model file (<see cref="SharedWorkingSet"/>), and <paramref name="held"/> bytes of host copies the plan
+        /// places itself or that are gone after the rebuild. The three do not overlap: free pages are in no working set,
+        /// and the copies are private memory, counted only as far as they are in RAM. 0 when not known.</summary>
+        public ulong AvailableForRebuild(ulong held) => Available == 0 && Total == 0 ? 0
+            : Math.Min(Total, Available + SharedWorkingSet + (PrivateWorkingSet > 0 ? Math.Min(held, PrivateWorkingSet) : held));
     }
 
     public static Info Query()

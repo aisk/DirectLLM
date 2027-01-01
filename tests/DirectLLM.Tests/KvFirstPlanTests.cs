@@ -1,5 +1,8 @@
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Memory;
+using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Storage;
+using DirectLLM.TestSupport;
 using static DirectLLM.TestSupport.PlannerInputs;
 
 namespace DirectLLM.Tests;
@@ -200,17 +203,16 @@ public class KvFirstPlanTests
         {
             foreach (int layers in new[] { inv.Layers, inv.Layers / 2, 0 })
             {
-                // The store holds half of its budget, which the free RAM lacks.
-                PlacementPlan p = PlacementSolver.Solve(inv, hw with { RamAvailable = hw.RamAvailable - inUse / 2 }, arena with
+                PlacementPlan p = PlacementSolver.Solve(inv, hw, arena with
                 {
-                    PrefixCacheInUse = inUse, PrefixCacheHeld = inUse / 2, Debug = arena.Debug with { GpuLayers = layers },
+                    PrefixCacheAtLoad = inUse, Debug = arena.Debug with { GpuLayers = layers },
                 });
                 Assert.Equal((ExpertSource.Arena, inUse), (p.ExpertSource, p.PrefixCacheBytes));
                 Assert.InRange(p.ArenaBytes + p.PrefixCacheBytes, 1UL, Shared(p));
             }
         }
         // No store since the load: the arena has all of it.
-        PlacementPlan none = PlacementSolver.Solve(inv, hw, arena with { PrefixCacheInUse = 0 });
+        PlacementPlan none = PlacementSolver.Solve(inv, hw, arena with { PrefixCacheAtLoad = 0 });
         PlacementPlan off = PlacementSolver.Solve(inv, hw, arena with { KvFirst = false });
         Assert.Equal((0UL, off.ArenaSlots), (none.PrefixCacheBytes, none.ArenaSlots));
         // Where the arena's minimum leaves less than the store has, the store gives way.
@@ -219,6 +221,89 @@ public class KvFirstPlanTests
         PlacementPlan tight = PlacementSolver.KvFirstKeep(inv.Config, host, min + G, 2 * G, off,
             (h, bytes) => off with { ArenaSlots = h.ArenaSlots, PrefixCacheBytes = bytes });
         Assert.Equal((min >> 20, G), ((ulong)tight.ArenaSlots, tight.PrefixCacheBytes));
+    }
+
+    /// <summary>A rebuild while the model's own mapped pages, the parked conversations and the sessions' copies fill the
+    /// RAM: they count as free, so the experts stay in the page cache and the conversations keep their budget.</summary>
+    [Fact]
+    public void ARebuildCountsTheRamThisProcessHolds()
+    {
+        ModelInventory inv = Moe30B();
+        HardwareInfo hw = Machine(10, 28, SataSsd);
+        PlacementPlan load = PlacementSolver.Solve(inv, hw, On);
+        Assert.Equal(ExpertSource.Mmap, load.ExpertSource);
+        Assert.True(load.PrefixCacheBytes > 0);
+        const ulong Copies = 9 * G;
+        var full = new SystemMemory.Info(Available: G / 2, Total: 32 * G, CommitAvailable: 8 * G, CommitLimit: 48 * G,
+            WorkingSet: 28 * G, PrivateBytes: 11 * G, PrivateWorkingSet: 10 * G);
+        Assert.Equal(18 * G, full.SharedWorkingSet);
+        PlacementPlan Rebuild(ulong ram) => PlacementSolver.Solve(inv, hw with { RamAvailable = ram },
+            On with { PrefixCacheAtLoad = load.PrefixCacheBytes });
+        PlacementPlan blind = Rebuild(full.Available), rebuilt = Rebuild(full.AvailableForRebuild(Copies));
+        Assert.Equal((ExpertSource.Arena, 0UL), (blind.ExpertSource, blind.PrefixCacheBytes));
+        Assert.Equal((ExpertSource.Mmap, load.PrefixCacheBytes), (rebuilt.ExpertSource, rebuilt.PrefixCacheBytes));
+
+        // Free, mapped and held RAM each once; copies that were paged out are not in RAM; never more than there is.
+        Assert.Equal(G / 2 + 18 * G + Copies, full.AvailableForRebuild(Copies));
+        Assert.Equal(G / 2 + 18 * G + 10 * G, full.AvailableForRebuild(12 * G));
+        Assert.Equal(32 * G, (full with { Available = 8 * G }).AvailableForRebuild(Copies));
+        Assert.Equal(0UL, default(SystemMemory.Info).AvailableForRebuild(Copies));
+    }
+
+    /// <summary>The engine over rebuilds (on the CPU): RAM that only its own mapping fills costs no conversation, a real
+    /// shortage evicts with the log lines and the disk trigger, and the budget of the load comes back with the
+    /// RAM.</summary>
+    [Fact]
+    public void TheStoreFollowsTheRamOverRebuilds()
+    {
+        static SystemMemory.Info Ram(ulong available, ulong mapped) => new(available, 32 * G, 20 * G, 64 * G, mapped + G, G, G);
+        var log = new List<string>();
+        HardwareInfo.RamForTest.Value = () => Ram(20 * G, 0);
+        try
+        {
+            using Engine engine = Engine.Load(SyntheticModels.Qwen3Moe, new EngineOptions
+            {
+                Context = 256, Device = ComputeDevice.Cpu, Threads = 2, PrefixCacheDiskBytes = 0,
+                Log = s => { lock (log) { log.Add(s); } },
+            });
+            long atLoad = engine.PrefixStore!.BudgetBytes;
+            Assert.True(atLoad >= (long)PlacementSolver.PrefixCacheMin);
+            using IDisposable small = PrefixCacheScenarios.SmallStore(engine);
+            PrefixStore store = engine.PrefixStore!;
+            store.BudgetBytes = atLoad;
+            int toDisk = 0;
+            store.OnBudgetEviction = _ => toDisk++;
+            using Session s = engine.CreateSession();
+            foreach (int first in new[] { 10, 60, 110 })
+            {
+                s.Sync(Enumerable.Range(first, 40).ToArray(), out _);
+            }
+            Assert.Equal(2, store.Count);
+
+            void Rebuild(ulong available, ulong mapped)
+            {
+                log.Clear();
+                HardwareInfo.RamForTest.Value = () => Ram(available, mapped);
+                engine.RebuildLayers(more: false, 0, "test");
+            }
+            Rebuild(1 << 20, 18 * G);
+            Assert.Equal((atLoad, 2), (store.BudgetBytes, store.Count));
+            Assert.DoesNotContain(log, l => l.Contains("evicted"));
+
+            Rebuild(1 << 20, 0);
+            Assert.Equal((0L, 0, 2), (store.BudgetBytes, store.Count, toDisk));
+            Assert.Contains(log, l => l.Contains("leaves 0 MiB of RAM for parked conversations"));
+            Assert.Contains(log, l => l.Contains("evicted 2 entries (80 tokens"));
+
+            Rebuild(20 * G, 0);
+            Assert.Equal(atLoad, store.BudgetBytes);
+            s.Sync(Enumerable.Range(10, 40).ToArray(), out _);
+            Assert.Equal(1, store.Count);
+        }
+        finally
+        {
+            HardwareInfo.RamForTest.Value = null;
+        }
     }
 
     /// <summary>The plan's line says why there is no split.</summary>

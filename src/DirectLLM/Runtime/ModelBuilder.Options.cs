@@ -48,9 +48,12 @@ internal static partial class ModelBuilder
         /// and the debug key prefix-cache).</summary>
         public long? PrefixCacheBytes { get; init; }
 
-        /// <summary>The engine's store of parked conversations at a rebuild (<see cref="Runtime.PlanOptions.PrefixCacheInUse"/>).</summary>
-        public ulong? PrefixCacheInUse { get; init; }
-        public ulong PrefixCacheHeld { get; init; }
+        /// <summary>At a rebuild, the budget of parked conversations of the load (<see cref="Runtime.PlanOptions.PrefixCacheAtLoad"/>).</summary>
+        public ulong? PrefixCacheAtLoad { get; init; }
+
+        /// <summary>At a rebuild, the host bytes of parked conversations and of the sessions' copies, which the probe
+        /// counts as free RAM (<see cref="HardwareInfo.Probe"/>); null at the load.</summary>
+        public ulong? RebuildHeld { get; init; }
 
         /// <summary>Conversations come before expert speed (<see cref="EngineOptions.KvFirst"/>).</summary>
         public bool KvFirst { get; init; } = true;
@@ -232,7 +235,7 @@ internal static partial class ModelBuilder
         public PlanOptions PlanOptions => new()
         {
             Debug = Debug, ContextSize = ContextSize, ContextNote = ContextNote, MaxBatch = MaxBatch, Sessions = Sessions,
-            PrefixCacheBytes = PrefixCacheBytes, PrefixCacheInUse = PrefixCacheInUse, PrefixCacheHeld = PrefixCacheHeld,
+            PrefixCacheBytes = PrefixCacheBytes, PrefixCacheAtLoad = PrefixCacheAtLoad,
             KvFirst = KvFirst, AgentTarget = AgentTarget, AgentFit = AgentFit, AgentCost = AgentCost,
         };
 
@@ -250,8 +253,7 @@ internal static partial class ModelBuilder
             MaxBatch = MaxBatch,
             Sessions = Sessions,
             PrefixCacheBytes = PrefixCacheBytes,
-            PrefixCacheInUse = PrefixCacheInUse,
-            PrefixCacheHeld = PrefixCacheHeld,
+            PrefixCacheAtLoad = PrefixCacheAtLoad,
             KvFirst = KvFirst,
             AgentTarget = AgentTarget,
             AgentFit = AgentFit,

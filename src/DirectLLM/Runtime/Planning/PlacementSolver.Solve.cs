@@ -679,11 +679,11 @@ internal static partial class PlacementSolver
         {
             return off with { KvFirst = true, KvFirstNote = $"the RAM split does not apply: {without}" };
         }
-        ulong shared = SharedRam(d.Count > 0 ? d.HostHw(off.TotalBytes) : d.Hw, HostFixedBytes(d, d.Count, d.HeadOnGpu), o);
+        ulong shared = SharedRam(d.Count > 0 ? d.HostHw(off.TotalBytes) : d.Hw, HostFixedBytes(d, d.Count, d.HeadOnGpu));
         PlacementPlan With(HostTier host, ulong bytes) => BuildPlan(d, host, bytes);
-        if (o.PrefixCacheInUse is { } inUse)
+        if (o.PrefixCacheAtLoad is { } atLoad)
         {
-            return KvFirstKeep(d.C, HostTierOf(d), shared, inUse, off, With) with { KvFirst = true };
+            return KvFirstKeep(d.C, HostTierOf(d), shared, atLoad, off, With) with { KvFirst = true };
         }
         ulong longest = Math.Max(d.Inv.SnapshotBytes(o.ContextSize, o.Speculation is not null || o.Mtp),
             PrefixCachePageCacheEntries * off.PrefixEntryBytes);
@@ -736,7 +736,7 @@ internal static partial class PlacementSolver
         if (count > 0 && split is not null)
         {
             // The CPU alone would have the same conversations beside it: both sides on one basis.
-            cpuTier = cpuTier.Beside(c, splitBytes, SharedRam(hw, HostFixedBytes(d, 0, false), o));
+            cpuTier = cpuTier.Beside(c, splitBytes, SharedRam(hw, HostFixedBytes(d, 0, false)));
         }
         DecodeEstimate cpuOnly = Estimate(inv, cost, 0, false, ExpertMode.Cpu, 0, o.Debug.DecodeMissPolicy, null,
             cpuTier.RamExpertBytes, o.DecodeKeys);

@@ -35,7 +35,8 @@ internal static partial class ModelBuilder
             // The DirectML GEMMs' descriptors where a GEMM path chose DirectML, before the probe counts the free VRAM.
             device.ReserveDmlDescriptors(options.DmlDescriptors(inventory.Config, kernels.Paths));
         }
-        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Debug.Kmt, options.CalibrationDirectory);
+        HardwareInfo hw = HardwareInfo.Probe(device, threads, file.Path, options.Debug.Kmt, options.CalibrationDirectory,
+            options.RebuildHeld);
         hw = hw with
         {
             // The prefill GEMM rate of the paths this load runs.
@@ -115,7 +116,8 @@ internal static partial class ModelBuilder
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
     internal static PlanReport PlanCpu(GgufFile file, Options options)
     {
-        HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path, calibrationDirectory: options.CalibrationDirectory));
+        HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path, calibrationDirectory: options.CalibrationDirectory,
+            rebuildHeld: options.RebuildHeld));
         return PlanCpu(options.Inventory(file), options, hw);
     }
 

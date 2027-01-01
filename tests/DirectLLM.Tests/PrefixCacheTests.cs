@@ -260,6 +260,27 @@ public class PrefixStoreTests
     }
 
     [Fact]
+    public void ASmallerBudgetEvictsTheNewestLast()
+    {
+        var store = Store(1024);
+        var evicted = new List<Eviction>();
+        store.Add(Snap(Tokens(0, 600), 40), null, evicted);
+        store.Add(Snap(Tokens(10_000, 600), 40), null, evicted);
+        PrefixEntry newest = store.Add(Snap(Tokens(20_000, 600), 60), null, evicted);
+        long budgetSeen = 0;
+        store.OnBudgetEviction = _ => budgetSeen = store.BudgetBytes;
+        Assert.True(store.Resize(70L * Mib, evicted) >= 80L * Mib);
+        Assert.Equal(newest, Assert.Single(store.Entries));
+        // The disk queue is bounded by the budget the evicted had.
+        Assert.Equal((1024L * Mib, 70L * Mib), (budgetSeen, store.BudgetBytes));
+        store.Resize(0, evicted);
+        Assert.Empty(store.Entries);
+        Assert.Equal(3, evicted.Count);
+        Assert.Equal(0, store.Resize(1024L * Mib, evicted));
+        Assert.Equal(1024L * Mib, store.BudgetBytes);
+    }
+
+    [Fact]
     public void AnEvictedConversationIsRecognizedByItsPrompt()
     {
         var store = Store(50);

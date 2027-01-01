@@ -45,12 +45,9 @@ internal sealed record PlanOptions
     /// (<see cref="PlacementSolver.PrefixCacheAuto"/>), 0 = off, else the bytes.</summary>
     public long? PrefixCacheBytes { get; init; }
 
-    /// <summary>A rebuild: the budget the engine's store of parked conversations has already, which the plan keeps
-    /// instead of splitting the RAM again (<see cref="PlacementSolver.KvFirstKeep"/>); null for a first build.</summary>
-    public ulong? PrefixCacheInUse { get; init; }
-
-    /// <summary>Bytes of that store the free RAM of the plan's hardware already lacks.</summary>
-    public ulong PrefixCacheHeld { get; init; }
+    /// <summary>A rebuild: the budget of parked conversations the load planned, which the plan keeps instead of
+    /// splitting the RAM again (<see cref="PlacementSolver.KvFirstKeep"/>); null for a first build.</summary>
+    public ulong? PrefixCacheAtLoad { get; init; }
 
     /// <summary>Conversations come before expert speed (<see cref="EngineOptions.KvFirst"/>): an automatic
     /// prefix cache budget may take RAM from the host experts (<see cref="PlacementSolver.KvFirstSplit"/>).</summary>

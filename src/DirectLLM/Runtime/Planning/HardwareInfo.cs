@@ -182,15 +182,21 @@ internal sealed record HardwareInfo
         return $"VRAM budget {G(VramBudget)} (used {G(VramUsage)}){physical}; usable {G(UsableVram)}{dml}, bound by {bound}";
     }
 
+    /// <summary>Tests: replaces the RAM reading of <see cref="Probe"/> (in this async flow).</summary>
+    internal static readonly AsyncLocal<Func<SystemMemory.Info>?> RamForTest = new();
+
     /// <summary>Probes RAM, and VRAM through <paramref name="device"/> (after any hog it holds), and loads the cached
     /// calibration for this device and <paramref name="threads"/> CPU threads (0 = default), if any, with the SSD
     /// rates of the volume holding <paramref name="modelPath"/> (when measured there), from
-    /// <paramref name="calibrationDirectory"/> (null: the process's, <see cref="CachePaths.Default"/>).</summary>
+    /// <paramref name="calibrationDirectory"/> (null: the process's, <see cref="CachePaths.Default"/>).
+    /// <paramref name="rebuildHeld"/>: a rebuild, with the bytes of parked conversations and of the sessions' copies the
+    /// engine holds; the free RAM then counts them and the model's mapped pages
+    /// (<see cref="SystemMemory.Info.AvailableForRebuild"/>).</summary>
     public static HardwareInfo Probe(GpuDevice? device, int threads = 0, string? modelPath = null, bool kmt = true,
-        string? calibrationDirectory = null)
+        string? calibrationDirectory = null, ulong? rebuildHeld = null)
     {
-        SystemMemory.Info ram = SystemMemory.Query();
-        (ulong avail, ulong total) = (ram.Available, ram.Total);
+        SystemMemory.Info ram = RamForTest.Value?.Invoke() ?? SystemMemory.Query();
+        (ulong avail, ulong total) = (rebuildHeld is { } held ? ram.AvailableForRebuild(held) : ram.Available, ram.Total);
         CostModel cost = CostCalibration.WithSsdOf(
             CostCalibration.LoadOrDefault(device, threads > 0 ? threads : Cpu.CpuThreadPool.DefaultThreads,
                 calibrationDirectory), modelPath, calibrationDirectory);

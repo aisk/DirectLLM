@@ -121,12 +121,11 @@ internal static partial class PlacementSolver
     private const ulong KvFirstStep = 256UL << 20;
 
     /// <summary>The RAM that conversations and host experts share: free after <paramref name="fixedBytes"/> (the other
-    /// host items) and the reserve, within a RAM limit. At a rebuild the store's bytes, which the free RAM lacks, are
-    /// part of it.</summary>
-    private static ulong SharedRam(HardwareInfo hw, ulong fixedBytes, PlanOptions o)
+    /// host items) and the reserve, within a RAM limit.</summary>
+    private static ulong SharedRam(HardwareInfo hw, ulong fixedBytes)
     {
-        ulong taken = fixedBytes + HostReserveBytes, free = hw.RamAvailable == 0 ? 0 : hw.RamAvailable + o.PrefixCacheHeld;
-        ulong shared = free > taken ? free - taken : 0;
+        ulong taken = fixedBytes + HostReserveBytes;
+        ulong shared = hw.RamAvailable > taken ? hw.RamAvailable - taken : 0;
         return hw.RamLimit == 0 ? shared : Math.Min(shared, hw.RamLimit > fixedBytes ? hw.RamLimit - fixedBytes : 0);
     }
 
@@ -169,25 +168,27 @@ internal static partial class PlacementSolver
         };
     }
 
-    /// <summary>The plan of a rebuild: the store keeps its budget (<paramref name="inUse"/>) and the arena takes what is
-    /// left of the <paramref name="shared"/> RAM, whatever it costs. Where that is less than the arena's minimum, the
-    /// budget gives way (<see cref="PlacementPlan.PrefixCacheBytes"/>).</summary>
-    internal static PlacementPlan KvFirstKeep(ModelConfig c, HostTier host, ulong shared, ulong inUse, PlacementPlan off,
+    /// <summary>The plan of a rebuild: the store keeps the budget of the load (<paramref name="atLoad"/>) and the arena
+    /// takes what is left of the <paramref name="shared"/> RAM, whatever it costs. Where that is less than the arena's
+    /// minimum, the budget gives way (<see cref="PlacementPlan.PrefixCacheBytes"/>) until a rebuild finds the RAM
+    /// again.</summary>
+    internal static PlacementPlan KvFirstKeep(ModelConfig c, HostTier host, ulong shared, ulong atLoad, PlacementPlan off,
         Func<HostTier, ulong, PlacementPlan> with)
     {
         const string Kept = "the RAM split of the first build stays";
-        if (inUse == 0)
+        if (atLoad == 0)
         {
             return off with { PrefixCacheBytes = 0, PrefixCacheNote = "off since the load", BudgetEstimates = null, KvFirstNote = Kept };
         }
-        HostTier beside = host.Beside(c, inUse, shared);
+        ulong bytes = atLoad;
+        HostTier beside = host.Beside(c, bytes, shared);
         if (host.Source == ExpertSource.Arena)
         {
             ulong arena = (ulong)beside.ArenaSlots * beside.SlotBytes;
-            inUse = Math.Min(inUse, shared > arena ? shared - arena : 0);
+            bytes = Math.Min(bytes, shared > arena ? shared - arena : 0);
         }
-        PlacementPlan plan = with(beside, inUse);
-        return KvFirstPlan(host, inUse, off, plan) with { KvFirstNote = Kept };
+        PlacementPlan plan = with(beside, bytes);
+        return KvFirstPlan(host, bytes, off, plan) with { KvFirstNote = Kept };
     }
 
     /// <summary>The plan with a budget of <paramref name="bytes"/>. An arena is smaller from the start:
