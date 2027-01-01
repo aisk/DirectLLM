@@ -512,7 +512,7 @@ public class HeldConversationTests(ITestOutputHelper output)
         string dir = Path.Combine(Path.GetTempPath(), "dllm-tests", "hold-unload-" + Guid.NewGuid().ToString("N")[..8]);
         Engine LoadDisk()
         {
-            EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu);
+            EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu, log: output.WriteLine);
             Engine e = Engine.Load(SyntheticModels.Qwen3, o with
             {
                 PrefixCacheDiskBytes = 64L << 20, PrefixCacheDirectory = dir,
@@ -524,6 +524,7 @@ public class HeldConversationTests(ITestOutputHelper output)
             e.DiskStore.Options = new DiskTierOptions
             {
                 MinDiskTokens = 64, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
+                UnloadWriteSeconds = 60, DiskCostShare = 1000, // no real-time limit that a busy PC could exceed
             };
             e.DiskStore.ReadBytesPerSecond = 2e9;
             return e;

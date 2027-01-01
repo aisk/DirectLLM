@@ -327,9 +327,14 @@ public sealed class PrefixDiskTests : IDisposable
         {
             if (++files == (hybrid ? 3 : 1)) // the first extent, and the anchors within it
             {
-                cts.CancelAfter(cancel ? 0 : Timeout.Infinite);
-                Assert.True(!cancel || cts.Token.WaitHandle.WaitOne(10_000));
-                clock.Advance(TimeSpan.FromSeconds(cancel ? 0 : 2));
+                if (cancel)
+                {
+                    cts.Cancel();
+                }
+                else
+                {
+                    clock.Advance(TimeSpan.FromSeconds(2));
+                }
             }
         };
         DiskWriteResult r = s.WriteNow(job, Patient with { Cancellation = cts.Token });
