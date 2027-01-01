@@ -201,6 +201,10 @@ internal sealed record DebugOptions
     /// wanted positions, so a hybrid model resumes a shared prefix (docs/design-prefix-cache.md, "Anchors").</summary>
     public bool PrefixAnchors { get; init; } = true;
 
+    /// <summary>A long conversation may stay in VRAM while a short request runs beside it
+    /// (<see cref="EngineOptions.KvFirst"/>); off parks it in RAM. Nothing reads it yet.</summary>
+    public bool PrefixHold { get; init; } = true;
+
     /// <summary>The prefix cache's disk tier (<see cref="EngineOptions.PrefixCacheDiskBytes"/>); off overrides any
     /// budget.</summary>
     public bool PrefixDisk { get; init; } = true;

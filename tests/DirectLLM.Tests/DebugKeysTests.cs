@@ -1,5 +1,6 @@
 using DirectLLM.Gpu;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.Storage;
 
 namespace DirectLLM.Tests;
@@ -17,7 +18,7 @@ public class DebugKeysTests
             "ssd-prefetch=off", "cpu-warm=off", "cpu-pin=off", "dml-attention-min-keys=64", "prefill-stream=off",
             "prefill-stream-min-tokens=32", "prefill-batch=512", "super-batch=2048", "gpu-frames=4", "gpu-frame-spin-us=0",
             "gpu-layers-per-submit=2", "gpu-compute-units=72", "profile=cpu", "trace", "show-top=5",
-            "memory-governor=off", "kmt=off", "vram-budget-share=0.95",
+            "memory-governor=off", "prefix-hold=off", "prefix-disk-write=T5+T6", "kmt=off", "vram-budget-share=0.95",
         ]);
         Assert.Equal(12, t.GpuLayers);
         Assert.Equal(8L << 30, t.VramHog);
@@ -44,6 +45,8 @@ public class DebugKeysTests
         Assert.True(t.Trace);
         Assert.Equal(5, t.ShowTop);
         Assert.False(t.MemoryGovernor);
+        Assert.False(t.PrefixHold);
+        Assert.Equal(DiskTriggers.Unload | DiskTriggers.Replaced, t.PrefixDiskWrite);
         Assert.False(t.Kmt);
         Assert.Equal(0.95, t.VramBudgetShare);
     }

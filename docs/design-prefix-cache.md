@@ -286,7 +286,7 @@ The app and `dllm`, or two servers, may share a folder:
 
 - `GenerationStats.PrefixSource` is `None`, `Live`, `Restored` (from RAM) or `Disk`. `ReusedTokens` counts the tokens not evaluated, whatever the source, and is what the APIs report as cached. `SwapSeconds` (with the disk read) is not part of `PrefillSeconds`, so the prefill rate stays a rate.
 - The engine log has a `prefix-cache:` line per event, the request log says where cached tokens came from, and `/health` has `prefix_cache` with the RAM and disk figures ([reference.md](reference.md)). `dllm plan` prints both budgets and the folder; `dllm cache stat|clear|bench` work on the folder.
-- Debug keys: `prefix-cache`, `prefix-anchors`, `prefix-disk`, `prefix-disk-write`.
+- Debug keys: `prefix-cache`, `prefix-anchors`, `prefix-hold`, `prefix-disk`, `prefix-disk-write`.
 
 ## Tests
 

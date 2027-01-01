@@ -22,11 +22,15 @@ internal enum DiskTriggers
     /// <summary>T5, unload: the live conversation and the unwritten parked ones, at a graceful unload or exit.</summary>
     Unload = 16,
 
+    /// <summary>T6, replaced: the live conversation a request replaces when neither VRAM nor the RAM budget can keep
+    /// it (<see cref="Session.Displace"/>; nothing writes for it yet).</summary>
+    Replaced = 32,
+
     /// <summary>System prompts and tools only.</summary>
     Heads = StableHead | SeenTwice,
 
     /// <summary>Conversations too (the default).</summary>
-    All = Heads | ReturnedTo | Evicted | Unload,
+    All = Heads | ReturnedTo | Evicted | Unload | Replaced,
 }
 
 /// <summary>What the disk tier keeps (the app's "Keep on disk" setting,
@@ -41,7 +45,7 @@ public enum PrefixDiskScope
 }
 
 /// <summary>Parses the <c>prefix-disk-write</c> debug key: <c>all</c>, <c>none</c>, or triggers <c>T1</c> to
-/// <c>T5</c> separated by <c>+</c> or <c>,</c>.</summary>
+/// <c>T6</c> separated by <c>+</c> or <c>,</c>.</summary>
 internal static class DiskTriggersParser
 {
     public static DiskTriggers Parse(string value)
@@ -65,7 +69,8 @@ internal static class DiskTriggersParser
                 "t3" => DiskTriggers.ReturnedTo,
                 "t4" => DiskTriggers.Evicted,
                 "t5" => DiskTriggers.Unload,
-                _ => throw new ArgumentException($"'{part}' is not a disk write trigger (T1 to T5, all or none)"),
+                "t6" => DiskTriggers.Replaced,
+                _ => throw new ArgumentException($"'{part}' is not a disk write trigger (T1 to T6, all or none)"),
             };
         }
         return t;

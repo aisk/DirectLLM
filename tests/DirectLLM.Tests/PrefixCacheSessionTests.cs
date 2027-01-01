@@ -314,3 +314,34 @@ public class PrefixCacheKvGpuTests(ITestOutputHelper output)
         }
     }
 }
+
+/// <summary>What a request does with the conversation it replaces (<see cref="Session.Displace"/>), on a synthetic
+/// model.</summary>
+public class PrefixCacheDisplaceTests
+{
+    /// <summary>A conversation under the RAM budget is parked; one over it is dropped, and one log line says why.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AReplacedConversationIsParkedOrDroppedWithTheReason(bool overBudget)
+    {
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using Engine engine = Engine.Load(SyntheticModels.MuseGlimmer, new EngineOptions
+        {
+            Context = 1024, Device = ComputeDevice.Cpu, PrefixCacheBytes = 1L << 30, Log = log.Enqueue,
+        });
+        using IDisposable store = PrefixCacheScenarios.SmallStore(engine);
+        if (overBudget)
+        {
+            engine.PrefixStore!.BudgetBytes = 1024;
+        }
+        using Session s = engine.CreateSession();
+        s.Sync(LongPrompts.Random(engine, 1, 200), out _);
+        s.Sync(LongPrompts.Random(engine, 2, 40), out int reused);
+        Assert.Equal(0, reused);
+        Assert.Equal(overBudget ? 0 : 1, engine.PrefixStore!.Count);
+        string line = Assert.Single(log, l => l.Contains("parked"));
+        Assert.Contains(overBudget ? "not parked (" : "parked 200 tokens", line);
+        Assert.Equal(overBudget, line.Contains("is over the"));
+    }
+}

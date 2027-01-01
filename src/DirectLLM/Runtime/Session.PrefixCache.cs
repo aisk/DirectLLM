@@ -87,13 +87,9 @@ public sealed partial class Session
         var evicted = new List<Eviction>();
         var ev = new PrefixEvent();
         var sw = Stopwatch.StartNew();
-        if (d.ParkLive)
+        if (d.ParkLive || d.NotParked == "over budget")
         {
-            ev = ParkLive(store, bytes, target, evicted, ev);
-        }
-        else if (d.NotParked == "over budget")
-        {
-            _engine.Log($"prefix-cache: not parked ({Gib(live.Bytes)} is over the {Gib(store.BudgetBytes)} budget)");
+            ev = Displace(store, d, bytes, target, evicted, ev);
         }
         if (target is not null)
         {
@@ -179,6 +175,20 @@ public sealed partial class Session
 
     /// <summary>The length of the last restored entry (for its log line).</summary>
     private int _restoreLength;
+
+    /// <summary>The request makes the live state lose a conversation worth keeping: the first step that can keep it
+    /// does, and when none can it is dropped with the reason in the log. Today the only step is parking it in RAM;
+    /// holding it in VRAM comes before that and writing it to disk (<see cref="DiskTriggers.Replaced"/>) after.</summary>
+    private PrefixEvent Displace(PrefixStore store, PrefixDecision d, long bytes, PrefixEntry? target,
+        List<Eviction> evicted, PrefixEvent ev)
+    {
+        if (d.ParkLive)
+        {
+            return ParkLive(store, bytes, target, evicted, ev);
+        }
+        _engine.Log($"prefix-cache: not parked ({Gib(bytes)} is over the {Gib(store.BudgetBytes)} budget)");
+        return ev;
+    }
 
     /// <summary>Parks the live state as the newest entry, after making room for it in RAM (<see cref="MakeRoom"/>);
     /// <paramref name="target"/> (the entry about to be restored) is not evicted.</summary>
