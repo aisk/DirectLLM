@@ -89,6 +89,70 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
             TestEnvironment.NeedleContext, TestEnvironment.NeedleDepths);
     }
 
+    /// <summary>Needles of their own at 10%, 50% and 90% of one prompt of DLLM_NEEDLE_CONTEXT tokens, asked for one turn
+    /// after the other, so the long prompt is read once: over fp16 and over q8 KV rows.</summary>
+    [Trait("Category", "Slow")]
+    [SkippableTheory]
+    [InlineData("Qwen4", KvType.F16)]
+    [InlineData("Qwen4", KvType.Q8)]
+    [InlineData("Qwen3.5-9B", KvType.F16)]
+    [InlineData("Qwen3.5-9B", KvType.Q8)]
+    public void EachKvTypeFindsTheNeedles(string family, KvType kv)
+    {
+        Slow.Require();
+        int context = TestEnvironment.NeedleContext;
+        Skip.If(context == 0, "set DLLM_NEEDLE_CONTEXT to a token count");
+        gpu.Require();
+        string model = TestModels.Require(family == "Qwen4" ? TestModels.Qwen4_35B_A3B : TestModels.Qwen35_9B);
+        using Engine engine = Engine.Load(model, new EngineOptions
+        {
+            Context = context, Device = ComputeDevice.Gpu, PrefixCacheDiskBytes = 0, KvType = kv,
+            Log = line =>
+            {
+                if (line.Contains("KV rows", StringComparison.Ordinal))
+                {
+                    output.WriteLine(line);
+                }
+            },
+        });
+        Assert.Equal(context, engine.ContextSize);
+        Assert.Equal(kv == KvType.Q8 ? Model.KvFormats.Q8Head : Model.KvFormats.F16, engine.Config.Kv);
+        BpeTokenizer tok = engine.Tokenizer;
+        List<int> hay = tok.Encode(Haystack(context), parseSpecial: false);
+        (double Depth, string Door, string Code)[] needles = [(0.1, "blue", "73914"), (0.5, "green", "28467"), (0.9, "red", "50683")];
+        int budget = context - 600, from = 0; // room for the template, the needles and three turns
+        var text = new System.Text.StringBuilder();
+        foreach ((double depth, string door, string code) in needles)
+        {
+            int at = (int)(budget * depth);
+            text.Append(tok.Decode(hay.Skip(from).Take(at - from), special: false));
+            text.Append($"\n\nNote for the reader: the access code for the {door} door is {code}.\n\n");
+            from = at;
+        }
+        text.Append(tok.Decode(hay.Skip(from).Take(budget - from), special: false)).Append("\n\n");
+        var messages = new List<ChatMessage>();
+        var failures = new List<string>();
+        using Session s = engine.CreateSession();
+        foreach ((double depth, string door, string code) in needles)
+        {
+            messages.Add(ChatMessage.User($"{text}What is the access code for the {door} door? Answer with the number only."));
+            text.Clear();
+            IReadOnlyList<int> prompt = s.BuildChatPrompt(messages, ReasoningEffort.Off);
+            Assert.InRange(prompt.Count, context - 800, context - 16);
+            string answer = string.Concat(s.Generate(prompt, SamplingOptions.Greedy,
+                new GenerationOptions { MaxTokens = 12, RenderSpecial = false }).Select(p => p.Text)).Trim();
+            messages.Add(ChatMessage.Assistant(answer));
+            GenerationStats st = s.LastStats;
+            output.WriteLine($"{Path.GetFileName(model)} {kv} ctx {context}, depth {depth:P0}, {prompt.Count} tokens ({st.ReusedTokens} reused): " +
+                             $"'{answer}' (prefill {st.PrefillSeconds:F1} s, decode {st.DecodeTokensPerSecond:F1} tok/s)");
+            if (!answer.Contains(code, StringComparison.Ordinal))
+            {
+                failures.Add($"depth {depth:P0}: '{answer}'");
+            }
+        }
+        Assert.True(failures.Count == 0, string.Join("; ", failures));
+    }
+
     private void FindsTheNeedle(string model, int context, double[] depths)
     {
         Slow.Require();

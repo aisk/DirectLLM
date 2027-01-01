@@ -1061,7 +1061,16 @@ The rule, set before the run: per 32 wins a model with at most 0.6 times the fli
 
 **What q8 saves, and where it goes.** It halves the KV rows (58 of 112 KiB a token on Qwen3-0.6B), not the fixed states of the hybrids, nor Qwen4's indexer keys: at 16K Qwen3.5-9B goes from 0.89 to 0.65 GiB and Qwen4-35B-A3B from 0.85 to 0.70, at 128K the latter from 3.38 to 2.15. At short contexts the planner spends the gain on a larger prefill batch, not on experts: Qwen4-35B-A3B at 16K takes batches of 2048 instead of 1024, whose scratch (1047 against 624 MiB) leaves 3053 expert slots against fp16's 3189. At 64K and 128K it gets more expert memory than with fp16 (9323 against 9223 MiB, and 9158 against 8993). That is the planner's usual trade, and it stays.
 
-**Not run of the quality gate (2027-01-02).** With the built kernels: the needle at 64K, the MTP acceptance over a long run, and the recorded agent tasks. So `f16` stays the default.
+**The needle at 64K (2027-01-02).** Three codes at 10%, 50% and 90% of one prompt of the docs, asked for in three turns, greedy and without thinking (`LongContextTests.EachKvTypeFindsTheNeedles`, RX 6800, disk cache off). Each came back exactly:
+
+| Model | Prompt | fp16 | q8 |
+|---|---|---|---|
+| Qwen4-35B-A3B Q4_K_M | 65,041 tokens | 3/3 | 3/3 |
+| Qwen3.5-9B Q4_K_M | 65,030 tokens | 3/3 | 3/3 |
+
+With the model file in the page cache the 35B read the prompt in 45 s with either type. Two other q8 runs took 63 s (the second load in one process) and 98 s (after the 9B's runs); a cold file cache is the likely reason, not checked. The test shows that q8 keeps a fact in reach, not that it answers as well as fp16.
+
+**Not run of the quality gate (2027-01-02).** With the built kernels: the MTP acceptance over a long run, and the recorded agent tasks. So `f16` stays the default.
 
 **The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions). Since 2027-01-02 `attn_group.hlsl` reads q8 rows itself: `attnq8` times the engine's kernels, rotations included, and the draft kernel the table above was measured with (`attn_group_q8.hlsl`, scales in buffers of their own, no rotation) is gone. If q8 KV is dropped, they go, and the tables above stay as its record.
 
@@ -1439,6 +1448,7 @@ Reserved tiled buffers or pages bound as separate buffers were weighed; whole bu
 **Evidence** (RX 6800):
 - `LongContextTests.Qwen3FindsTheNeedle` (slow, 2026-12-10): Qwen3-0.6B, a fact at 10%, 50% and 90% of a 16K and a 32K prompt of the docs, answers at all six (32K: 2.5 minutes with DirectML attention, 8.5 with the per-head kernel).
 - `LongContextTests.Qwen4FindsTheNeedleAtTheAutoCeiling` (slow, 2026-12-12): Qwen4-35B-A3B at 131072, the fact in the middle of a 130,975-token prompt, answers (6.3-6.8 minutes alone).
+- `LongContextTests.EachKvTypeFindsTheNeedles` (slow, needs `DLLM_NEEDLE_CONTEXT`, 2027-01-02): Qwen4-35B-A3B and Qwen3.5-9B at 65536, three facts in one prompt, over fp16 and q8 KV, answers at all twelve ([table](#kv-cache-as-int8-measured-not-built-yet)).
 - `DmlAttentionTests.MatchesOwnKernelAtLongContext` (2026-12-10): relative error 1.0e-3 at 16K, 1.6e-3 at 32K and 2.0e-3 at 40K keys with near-flat scores (the worst case for an fp16 sum), against 3-4.5e-4 for one fp16 rounding: growing slowly, no breakdown up to Qwen3's trained length. The test allows 3e-3.
 
 **What would change it.** A failing needle at a length auto picks, or DirectML attention past 40K keys.
