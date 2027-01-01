@@ -106,6 +106,63 @@ internal static class SpillScenarios
     }
 }
 
+/// <summary>An unload while a conversation is held in VRAM: that one and the current one are both written, each from its own
+/// caches, and a new engine goes on with either as if it had never left.</summary>
+internal static class UnloadScenarios
+{
+    public static void BothConversationsComeBack(ITestOutputHelper output, PrefixDiskDir dir, string path, EngineOptions options)
+    {
+        var log = new ConcurrentQueue<string>();
+        options = options with
+        {
+            KvFirst = true, Log = log.Enqueue, Debug = options.Debug with { PrefixDiskWrite = DiskTriggers.Unload },
+        };
+        int[][] first, next;
+        var expected = new float[2][];
+        using (Engine engine = Engine.Load(path, options))
+        {
+            DiskPrefixStore disk = SpillScenarios.Disk(dir, engine);
+            first = [LongPrompts.Random(engine, 1, 260), LongPrompts.Random(engine, 2, 150)];
+            next = first.Select((p, i) => (int[])[.. p[..^Session.RecurrentCheckpointTail], .. LongPrompts.Random(engine, 3 + i, 40)]).ToArray();
+            for (int i = 0; i < 2; i++)
+            {
+                using Session alone = engine.CreateSession();
+                alone.Sync(first[i], out _);
+                expected[i] = (float[])alone.Sync(next[i], out int kept).Clone();
+                Assert.Equal(first[i].Length - Session.RecurrentCheckpointTail, kept);
+            }
+            using Session s = engine.CreateSession();
+            s.SideKvRoomForTest = long.MaxValue;
+            s.Sync(first[0], out _);
+            s.Sync(first[1], out _);
+            Assert.Equal((first[0].Length, first[1].Length), (s.HeldTokens, s.Kv.Length));
+            if (options.Device == ComputeDevice.Gpu)
+            {
+                Assert.InRange(s.Kv.VramBytes, 1UL, (ulong)s.Kv.Bytes);
+                Assert.Equal(options.Debug.GpuLayers is not null, s.Kv.VramBytes < (ulong)s.Kv.Bytes);
+            }
+            Assert.Equal(0, disk.BytesWritten);
+            engine.SaveAtUnload();
+            output.WriteLine($"{Path.GetFileName(path)}: {disk.BytesWritten >> 10} KiB");
+        }
+        foreach (string line in log.Where(l => l.Contains("prefix-cache:")))
+        {
+            output.WriteLine(line);
+        }
+        Assert.Equal(2, log.Count(l => l.StartsWith(DiskPrefixStore.SavingPrefix, StringComparison.Ordinal)));
+        Assert.DoesNotContain(log, l => l.Contains("not saved whole"));
+        using Engine again = Engine.Load(path, options);
+        SpillScenarios.Disk(dir, again);
+        for (int i = 0; i < 2; i++)
+        {
+            using Session s = again.CreateSession();
+            float[] actual = s.Sync(next[i], out int reused);
+            Assert.Equal((PrefixSource.Disk, first[i].Length - Session.RecurrentCheckpointTail), (s.LastPrefixSource, reused));
+            Assert.Equal(expected[i], actual);
+        }
+    }
+}
+
 /// <summary><see cref="SpillScenarios"/> on synthetic models on the CPU, and the cases in which the disk does not take the
 /// conversation. A few hundred KB of writes each.</summary>
 public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposable
@@ -920,6 +977,14 @@ public abstract class ConversationSpillDeviceChecks(DeviceFixture fixture, strin
     [InlineData("qwen35moe", null)]
     [InlineData("qwen35moe", 2)]
     public void TwoConversationsAlternateBitForBit(string model, int? gpuLayers) => Check(SyntheticModels.All[model](), gpuLayers, draftHead: false);
+
+    [SkippableTheory]
+    [InlineData("qwen3", null)]
+    [InlineData("qwen3", 1)]
+    [InlineData("qwen35moe", null)]
+    [InlineData("qwen35moe", 2)]
+    public void AnUnloadDuringAHoldSavesBothConversations(string model, int? gpuLayers) =>
+        UnloadScenarios.BothConversationsComeBack(output, _dir, SyntheticModels.All[model](), Options(gpuLayers));
 
     /// <summary>QSA layers, recurrent ones and the draft head's rows.</summary>
     [SkippableTheory]
