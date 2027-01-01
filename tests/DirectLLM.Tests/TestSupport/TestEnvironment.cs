@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace DirectLLM.TestSupport;
 
 /// <summary>The environment variables only the tests read (the engine reads none of them).
@@ -13,6 +15,8 @@ namespace DirectLLM.TestSupport;
 /// | DLLM_MODELS_DIR | path | d:\downloads | directory of the GGUF test models |
 /// | DLLM_MMPROJ_DIR | path | DLLM_MODELS_DIR\mmproj | directory of the vision encoders (mmproj GGUFs) |
 /// | DLLM_LLAMA_BIN | path | llama.cpp build/bin next to the repo | llama.cpp binaries for reference logits |
+/// | DLLM_NEEDLE_CONTEXT | int | 0 | context in tokens of the needle test on the 35B hybrids; 0 skips it |
+/// | DLLM_NEEDLE_DEPTHS | comma-separated numbers | 0.5 | where that test plants the needle, as fractions of the context |
 /// | DLLM_REQUIRE | generated, small or all | none | fail instead of skip when a test model of that tier is missing (<see cref="ModelTier"/>) |
 /// | DLLM_REQUIRE_TEST_MODELS | flag (=1) | off | the same as DLLM_REQUIRE=generated |
 /// </summary>
@@ -46,6 +50,13 @@ public static class TestEnvironment
 
     /// <summary>DLLM_LLAMA_BIN (null = the default directory).</summary>
     public static string? LlamaBin { get; } = Get("DLLM_LLAMA_BIN");
+
+    /// <summary>DLLM_NEEDLE_CONTEXT (0 = skip the test).</summary>
+    public static int NeedleContext { get; } = int.Parse(Get("DLLM_NEEDLE_CONTEXT") ?? "0", CultureInfo.InvariantCulture);
+
+    /// <summary>DLLM_NEEDLE_DEPTHS.</summary>
+    public static double[] NeedleDepths { get; } = (Get("DLLM_NEEDLE_DEPTHS") ?? "0.5").Split(',')
+        .Select(d => double.Parse(d, CultureInfo.InvariantCulture)).ToArray();
 
     /// <summary>The raw DLLM_REQUIRE value (null when unset).</summary>
     public static string? Require { get; } = Get("DLLM_REQUIRE");

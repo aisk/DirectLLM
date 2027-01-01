@@ -47,14 +47,15 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
     private const string Question = "What is the access code for the blue door? Answer with the number only.";
 
     /// <summary>The repository's docs in path order (real prose and tables), repeated until the text is surely longer
-    /// than 128K tokens, so the docs can shrink without the needle tests running out of haystack.</summary>
-    private static string Haystack()
+    /// than 128K tokens, or than <paramref name="tokens"/>, so the docs can shrink without the needle tests running out
+    /// of haystack.</summary>
+    private static string Haystack(int tokens)
     {
         string docs = Path.Combine(TestModels.RepoRoot(), "docs");
         string once = string.Concat(Directory.EnumerateFiles(docs, "*.md", SearchOption.AllDirectories)
             .Order(StringComparer.Ordinal).Select(f => File.ReadAllText(f) + "\n\n"));
         var text = new System.Text.StringBuilder(once);
-        while (text.Length < 1_200_000)
+        while (text.Length < Math.Max(1_200_000L, 6L * tokens))
         {
             text.Append(once);
         }
@@ -74,6 +75,20 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
     public void Qwen4FindsTheNeedleAtTheAutoCeiling() =>
         FindsTheNeedle(TestModels.Qwen4_35B_A3B, ContextSize.AutoCeiling, [0.5]);
 
+    /// <summary>A 35B hybrid at DLLM_NEEDLE_CONTEXT tokens (262144 to check contexts past the auto ceiling), the needle
+    /// at the fractions in DLLM_NEEDLE_DEPTHS (default 0.5). Each depth prefills the whole context, 5 to 20 minutes at
+    /// 256K on the RX 6800, so the test skips, in every chunk, unless the variable is set.</summary>
+    [Trait("Category", "Slow")]
+    [SkippableTheory]
+    [InlineData("Qwen4")]
+    [InlineData("Qwen3.5")]
+    public void HybridMoeFindsTheNeedleAtAGivenContext(string family)
+    {
+        Skip.If(TestEnvironment.NeedleContext == 0, "set DLLM_NEEDLE_CONTEXT to a token count");
+        FindsTheNeedle(family == "Qwen4" ? TestModels.Qwen4_35B_A3B : TestModels.Qwen35_35B_A3B,
+            TestEnvironment.NeedleContext, TestEnvironment.NeedleDepths);
+    }
+
     private void FindsTheNeedle(string model, int context, double[] depths)
     {
         Slow.Require();
@@ -82,13 +97,13 @@ public class LongContextTests(GpuFixture gpu, ITestOutputHelper output)
         using Engine engine = Engine.Load(model,
             new EngineOptions
             {
-                Context = context, Device = ComputeDevice.Gpu, Log = _ => { },
+                Context = context, Device = ComputeDevice.Gpu, Log = _ => { }, PrefixCacheDiskBytes = 0,
                 // DLLM_DEBUG as the CLI reads it: the same needles with a mechanism forced (super-batch=4096, ...).
                 Debug = DebugKeys.Apply(DebugKeys.Split(Environment.GetEnvironmentVariable("DLLM_DEBUG"))),
             });
         Assert.Equal(context, engine.ContextSize);
         BpeTokenizer tok = engine.Tokenizer;
-        List<int> hay = tok.Encode(Haystack(), parseSpecial: false);
+        List<int> hay = tok.Encode(Haystack(context), parseSpecial: false);
         // Room for the template, the needle, the question and the answer.
         int budget = context - 160;
         var failures = new List<string>();

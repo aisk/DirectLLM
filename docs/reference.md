@@ -403,6 +403,8 @@ Tests only (most in `tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 | `DLLM_MMPROJ_DIR` | `DLLM_MODELS_DIR\mmproj` | directory of the vision encoders (mmproj GGUFs) of the vision tests |
 | `DLLM_PARITY_DIR` | `%TEMP%\dllm-parity` | where the parity tests keep llama.cpp's reference logits (up to 1.2 GB a file) |
 | `DLLM_LLAMA_BIN` | (dev machine) | llama.cpp binaries for reference logits (else `llama.cpp\build\bin` next to the repository or a parent folder) |
+| `DLLM_NEEDLE_CONTEXT` | `0` | context in tokens (such as `262144`) of the needle test on the 35B hybrids, `LongContextTests.HybridMoeFindsTheNeedleAtAGivenContext`; also needs `DLLM_SLOW_TESTS=1`. `0` skips it, in every chunk: one depth at 256K takes 5 to 20 minutes |
+| `DLLM_NEEDLE_DEPTHS` | `0.5` | where that test plants the needle, as comma-separated fractions of the context |
 | `DLLM_REQUIRE` | none | `generated`, `small` or `all`: fail instead of skip when a test model of that tier is missing (see [Tests](#tests)) |
 | `DLLM_REQUIRE_TEST_MODELS` | off | `1`: the same as `DLLM_REQUIRE=generated` |
 | `DLLM_SYNTHETIC_DIR` | `%TEMP%\dllm-synthetic` | parent folder of the synthetic models the tests write |
