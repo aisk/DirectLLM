@@ -229,7 +229,7 @@ public sealed partial class Session
 
     /// <summary>Before a forward pass of <paramref name="tokens"/> tokens: when the temporary KV cannot grow for it (a reply
     /// past what it was sized for), the held conversation gives way (<see cref="GiveWay"/>), so the request never fails for
-    /// a hold.</summary>
+    /// a hold. The time of that is no prefill time.</summary>
     private void GrowBesideHeld(int tokens, CancellationToken ct)
     {
         if (_held is null)
@@ -251,9 +251,14 @@ public sealed partial class Session
         {
             var evicted = new List<Eviction>();
             var ev = new PrefixEvent();
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
             using Engine.WriteScope wait = WaitForWrites(ct);
             GiveWay(positions, e.Message, evicted, ref ev, ct);
             LogEvictions(evicted);
+            _lastPrefix = _lastPrefix with
+            {
+                SwapSeconds = _lastPrefix.SwapSeconds + System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds,
+            };
         }
     }
 

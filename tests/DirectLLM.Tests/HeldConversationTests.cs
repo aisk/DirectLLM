@@ -442,6 +442,44 @@ public class HeldConversationTests(ITestOutputHelper output)
         Assert.Equal((0, PrefixSource.None), (reused, s.LastPrefixSource));
     }
 
+    /// <summary>A prompt that outgrows the temporary KV: the time in which the held conversation gives way is swap time, not
+    /// prefill time.</summary>
+    [Fact]
+    public void AHeldConversationThatGivesWayTakesNoPrefillTime()
+    {
+        int dropped = 0;
+        using Engine engine = LoadWithoutRam(auto: false, l =>
+        {
+            if (l.Contains("dropped"))
+            {
+                dropped++;
+                Thread.Sleep(500);
+            }
+        });
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue;
+        s.Sync(LongPrompts.Random(engine, 1, 2200), out _);
+        s.FailSideGrowthAtForTest = 50;
+        HeldScenarios.Generate(s, LongPrompts.Random(engine, 2, 100), 1);
+        Assert.Equal((1, 2200, 0), (dropped, s.LastStats.HeldTokens, s.HeldTokens));
+        Assert.InRange(s.LastStats.SwapSeconds, 0.45, double.MaxValue);
+    }
+
+    /// <summary>A short read, as after going back in a conversation, says nothing about the prefill rate.</summary>
+    [Fact]
+    public void ShortPrefillsAreNoRateSamples()
+    {
+        using Engine engine = Load();
+        double rate = engine.PrefixRates.PrefillTokensPerSecond;
+        engine.RecordPrefill(4, 1);
+        engine.RecordPrefill(1023, 1000);
+        Assert.Equal(rate, engine.PrefixRates.PrefillTokensPerSecond);
+        engine.RecordPrefill(1024, 2);
+        Assert.Equal(512, engine.PrefixRates.PrefillTokensPerSecond);
+        engine.RecordPrefill(4, 1);
+        Assert.Equal(512, engine.PrefixRates.PrefillTokensPerSecond);
+    }
+
     /// <summary>When nothing can be parked, only a conversation that loses 2048 tokens is held (4096 when the temporary KV takes
     /// VRAM from an expert cache), and not when the request
     /// reuses more of it than it drops: in a temporary KV it would read more again than the hold saves.</summary>

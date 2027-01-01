@@ -422,6 +422,7 @@ Drives of the dev machine: two SATA SSDs read 547 and 552 MB/s (`dllm cache benc
 - The sightings that T2 records are kept in the index and not read by any rule: one divergence of 2048 tokens or more is enough to write.
 - A request that shares a parked prompt counts as a return to it when the last message there is shorter than `ContinuationSlack` (64 tokens). Sub-agents with very short tasks can therefore write such an entry; the write is small, and the daily cap holds.
 - A long system prompt that waits for an idle moment (T1, T2) is lost when its conversation is replaced before one comes and is not kept itself, as with the scope "System prompts and tools only". The next request that reads it again queues it again.
+- The prefill rate (`PrefixRates`) is measured by the clock: with two sessions of one engine in use at once, the wait for the other one counts, and prompts look slower to read than they are. The app and the server run one request at a time.
 - Files of a model that is no longer loaded leave by score when the budget is needed, not by age.
 - opencode's title request thinks for 64 to 294 s before the first main request. That is a queueing cost, not an eviction; the launch configuration turns the title off.
 
