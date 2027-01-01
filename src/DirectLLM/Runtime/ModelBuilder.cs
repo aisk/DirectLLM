@@ -605,14 +605,10 @@ internal static partial class ModelBuilder
                 return null;
             }
             GpuBackend gpu = Gpu;
-            // Only the layers GpuBackend.KvHeldBytes counts: a recurrent state is allocated whole with its session.
             ulong planned = placement.MtpKvBytes;
             for (int i = 0; i < placement.GpuLayers; i++)
             {
-                if (config.Linear?.IsRecurrent(i) != true)
-                {
-                    planned += report.Inventory.SessionBytes(i, placement.ContextSize) * (ulong)Math.Max(1, sessions);
-                }
+                planned += report.Inventory.SessionBytes(i, placement.ContextSize) * (ulong)Math.Max(1, sessions);
             }
             return bytes => gpu.KvHeldBytes + bytes <= planned;
         }

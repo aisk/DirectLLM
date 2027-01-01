@@ -653,14 +653,15 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
     /// <summary>The bytes the other side of <see cref="KvShareBytes"/> (the expert cache) holds now.</summary>
     public Func<ulong>? KvShareOthers { get; set; }
 
-    /// <summary>Bytes the growable KV layers hold (<see cref="TakeKv"/> less <see cref="GiveKv"/>).</summary>
+    /// <summary>Bytes the sessions' caches hold, KV rows and recurrent states (<see cref="TakeKv"/> less
+    /// <see cref="GiveKv"/>).</summary>
     public ulong KvHeldBytes => (ulong)Interlocked.Read(ref _kvHeld);
 
     /// <summary>Whether <paramref name="bytes"/> more fit in <see cref="KvShareBytes"/>.</summary>
     public bool KvShareFits(ulong bytes) =>
         KvShareBytes == 0 || KvHeldBytes + (KvShareOthers?.Invoke() ?? 0) + bytes <= KvShareBytes;
 
-    /// <summary>A growable KV layer allocates <paramref name="bytes"/>: checks <see cref="KvShareBytes"/> and the
+    /// <summary>A cache layer allocates <paramref name="bytes"/>: checks <see cref="KvShareBytes"/> and the
     /// budget (<see cref="CheckKvBudget"/>), then counts them.</summary>
     public void TakeKv(ulong bytes)
     {
@@ -675,7 +676,7 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
         Interlocked.Add(ref _kvHeld, (long)bytes);
     }
 
-    /// <summary>A growable KV layer released <paramref name="bytes"/> it took.</summary>
+    /// <summary>A cache layer released <paramref name="bytes"/> it took.</summary>
     public void GiveKv(ulong bytes) => Interlocked.Add(ref _kvHeld, -(long)bytes);
 
     /// <summary>Throws <see cref="OutOfVideoMemoryException"/> when <paramref name="bytes"/> more (one layer of a

@@ -175,11 +175,8 @@ internal sealed class GpuDeltaNetBody : IGpuAttentionBody
     public static ulong SessionBytes(ModelConfig c, long extraStateFloats = 0) =>
         GpuDeltaNetStateLayer.TotalBytesFor(c.Linear!, extraStateFloats);
 
-    public IKvLayer CreateKvLayer(int capacity)
-    {
-        _b.CheckKvBudget(GpuDeltaNetStateLayer.TotalBytesFor(_lc, _extraStateFloats));
-        return new GpuDeltaNetStateLayer(_b, Layer, capacity, _lc, _extraStateFloats);
-    }
+    public IKvLayer CreateKvLayer(int capacity) =>
+        new GpuDeltaNetStateLayer(_b, Layer, capacity, _lc, _extraStateFloats);
 
     /// <summary>Checks that the state holds exactly the tokens before the batch and opens it for the update.</summary>
     public void Begin(int n, in BlockContext ctx)

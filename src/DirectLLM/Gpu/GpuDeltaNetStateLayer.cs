@@ -9,8 +9,8 @@ namespace DirectLLM.Gpu;
 /// <see cref="Position"/> tokens and can return to 0, to its position and to its snapshots. Snapshots and restores
 /// are GPU copies recorded in order with the forward passes (a restore between two passes runs before the next one).
 ///
-/// The snapshot buffers are allocated with the layer (the planner reserves them, and the KV budget check covers
-/// them), so taking a snapshot never allocates VRAM. Recorded work that is discarded instead of submitted
+/// The snapshot buffers are allocated with the layer (the planner reserves them, and the layer takes their bytes like
+/// the rows of a KV layer, <see cref="GpuBackend.TakeKv"/>), so taking a snapshot never allocates VRAM. Recorded work that is discarded instead of submitted
 /// (<see cref="GpuDevice.WorkDiscarded"/>) never ran: snapshots recorded in that list are dropped, and if the live
 /// state was written in it, the layer can only return to an older snapshot or 0 (<see cref="RestorableLength"/>);
 /// the session truncates to such a length before its next forward pass.</summary>
@@ -69,6 +69,7 @@ internal sealed class GpuDeltaNetStateLayer : IKvLayer
         _convBytes = (ulong)config.ConvStateFloats * 4;
         _stateBytes = (ulong)config.StateFloats * 4;
         _bytes = BytesFor(config, extraFloats);
+        backend.TakeKv((ulong)Bytes);
         var owned = new List<GpuBuffer>();
         try
         {
@@ -89,6 +90,7 @@ internal sealed class GpuDeltaNetStateLayer : IKvLayer
             {
                 b.Dispose();
             }
+            backend.GiveKv((ulong)Bytes);
             throw;
         }
         TouchLive();
@@ -302,5 +304,6 @@ internal sealed class GpuDeltaNetStateLayer : IKvLayer
             b.Dispose();
         }
         _ring.Reset();
+        _b.GiveKv((ulong)Bytes);
     }
 }
