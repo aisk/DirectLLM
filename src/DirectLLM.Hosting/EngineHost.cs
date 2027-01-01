@@ -502,7 +502,7 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
                     _model = model;
                     _modelPath = path;
                     _summary = summary;
-                    _lastContext = (path, GoalOf(options), engine.ContextSize);
+                    _lastContext = (path, GoalOf(options), engine.ContextSize, engine.Config.Kv.Name);
                 }
                 else
                 {
@@ -539,27 +539,29 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
         {
             EngineOptions options = EngineOptionsOf(path) with { Log = null };
             PlanSummary plan = PlanSummary.Plan(path, options);
-            Remember(path, GoalOf(options), plan.ContextSize);
+            Remember(path, GoalOf(options), plan.ContextSize, plan.KvName);
             return plan;
         }, ct);
 
-    /// <summary>The last context a plan or a load gave: the path, the goal it was chosen by and the token count.</summary>
-    private (string Path, (string, bool) Goal, int Size)? _lastContext;
+    /// <summary>The last context a plan or a load gave: the path, the goal it was chosen by, the token count and the
+    /// KV type of the model.</summary>
+    private (string Path, (string, bool, KvType) Goal, int Size, string Kv)? _lastContext;
 
-    /// <summary>What a context was chosen by: the goal, and whether conversations come first, which moves the goals for
-    /// agents.</summary>
-    private static (string, bool) GoalOf(EngineOptions options) => (options.Context.ToString(), options.KvFirst);
+    /// <summary>What a context was chosen by: the goal, whether conversations come first, which moves the goals for
+    /// agents, and the KV type asked for, whose rows decide what fits.</summary>
+    private static (string, bool, KvType) GoalOf(EngineOptions options) =>
+        (options.Context.ToString(), options.KvFirst, options.KvType);
 
-    private void Remember(string path, (string, bool) goal, int size)
+    private void Remember(string path, (string, bool, KvType) goal, int size, string kv)
     {
         lock (_lock)
         {
-            _lastContext = (path, goal, size);
+            _lastContext = (path, goal, size, kv);
         }
     }
 
-    /// <summary>The loaded model's context, else the last plan's or load's for the model in use while its goal is still
-    /// the one the load options give (<see cref="ServerContext.Planned"/>).</summary>
+    /// <summary>The loaded model's context, else the last plan's or load's for the model in use while its goal and KV
+    /// type are still the ones the load options give (<see cref="ServerContext.Planned"/>).</summary>
     public ServerContext? Context
     {
         get
@@ -573,11 +575,12 @@ internal sealed class EngineHost : IEngineHost, IEngineSource, IAsyncDisposable
             string goal = options.Context.ToString();
             if (Current is { } m)
             {
-                return new ServerContext(m.Engine.ContextSize, goal, Planned: false);
+                return new ServerContext(m.Engine.ContextSize, goal, Planned: false, m.Engine.Config.Kv.Name);
             }
             lock (_lock)
             {
-                return _lastContext is { } last && last.Path == path && last.Goal == GoalOf(options) ? new ServerContext(last.Size, goal, Planned: true) : null;
+                return _lastContext is { } last && last.Path == path && last.Goal == GoalOf(options)
+                    ? new ServerContext(last.Size, goal, Planned: true, last.Kv) : null;
             }
         }
     }

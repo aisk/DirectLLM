@@ -80,7 +80,8 @@ public class SpeculationTests(ITestOutputHelper output)
             Device = ComputeDevice.Cpu,
             Log = _ => { },
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On },
-            Debug = new DebugOptions { PrefillBatch = 512, Kv = q8 ? KvFormats.Q8Head : KvFormats.F16 },
+            KvType = q8 ? KvType.Q8 : KvType.F16,
+            Debug = new DebugOptions { PrefillBatch = 512 },
         });
         IMtpHead head = Assert.IsAssignableFrom<IMtpHead>(engine.Model.Mtp);
         Assert.Equal("cpu", head.Device);

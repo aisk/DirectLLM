@@ -89,8 +89,8 @@ internal static class PrefixDiskCache
         }
     }
 
-    /// <summary>Deletes every model's files, or those of <paramref name="modelPath"/> (its identity with no adapters and
-    /// no vision encoder), under the folder's lock; returns the bytes freed. A running engine on the folder sees misses
+    /// <summary>Deletes every model's files, or those of <paramref name="modelPath"/> (its identities with no adapters
+    /// and no vision encoder, every KV type's), under the folder's lock; returns the bytes freed. A running engine on the folder sees misses
     /// from then on.</summary>
     public static long Clear(string? directory, string? modelPath = null)
     {
@@ -100,12 +100,12 @@ internal static class PrefixDiskCache
             return 0;
         }
         long before = DiskPrefixStore.FolderBytes(root);
-        string? only = modelPath is null ? null : IdentityKey(modelPath);
+        IReadOnlySet<string>? only = modelPath is null ? null : IdentityKeys(modelPath);
         using (GcLock.Take(root, TimeSpan.FromSeconds(10)))
         {
             foreach (string dir in Directory.EnumerateDirectories(root))
             {
-                if (only is null || string.Equals(Path.GetFileName(dir), only, StringComparison.OrdinalIgnoreCase))
+                if (only is null || only.Contains(Path.GetFileName(dir)))
                 {
                     foreach (string sub in new[] { "kv", "an" })
                     {
@@ -126,12 +126,16 @@ internal static class PrefixDiskCache
         return Math.Max(0, before - DiskPrefixStore.FolderBytes(root));
     }
 
-    /// <summary>The identity key the disk tier files <paramref name="modelPath"/>'s states under (no adapters, no
-    /// vision encoder, fp16 KV rows).</summary>
-    public static string IdentityKey(string modelPath)
+    /// <summary>The identity keys the disk tier files <paramref name="modelPath"/>'s states under (no adapters, no
+    /// vision encoder), one per KV type.</summary>
+    public static IReadOnlySet<string> IdentityKeys(string modelPath)
     {
         using GgufFile file = GgufFile.Open(modelPath);
-        return SnapshotIdentity.Of(file, [], Model.KvFormats.F16, content: true).Key;
+        SnapshotIdentity f16 = SnapshotIdentity.Of(file, [], Model.KvFormats.F16, content: true);
+        return new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            f16.Key, (f16 with { KvFormat = Model.KvFormats.Q8Head.Id }).Key,
+        };
     }
 
     /// <summary>The sequential read rate of the folder's volume in bytes per second (<paramref name="useCache"/>: the

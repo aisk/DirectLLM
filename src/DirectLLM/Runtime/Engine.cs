@@ -24,6 +24,16 @@ public enum ComputeDevice
     Gpu,
 }
 
+/// <summary>How the KV cache stores its values (<see cref="EngineOptions.KvType"/>).</summary>
+public enum KvType
+{
+    /// <summary>fp16.</summary>
+    F16,
+
+    /// <summary>int8 with an fp16 scale per head.</summary>
+    Q8,
+}
+
 /// <summary>How to load a model: goals and limits. The planner and the calibration choose the mechanisms;
 /// <see cref="Debug"/> forces them (the debug keys).</summary>
 public sealed record EngineOptions
@@ -73,6 +83,11 @@ public sealed record EngineOptions
     /// agent's turn at most 10% slower (often nowhere, on a PC whose RAM the experts fill). Recommended for agents; on by
     /// default.</summary>
     public bool KvFirst { get; init; } = true;
+
+    /// <summary>How the KV cache stores its values. <see cref="KvType.Q8"/> takes about half the memory per token, for a
+    /// small loss of accuracy, and is slower where the model's attention shape has no kernel of its own for it. A model
+    /// whose head size is not a multiple of 64 keeps fp16, with a line in the log. fp16 by default.</summary>
+    public KvType KvType { get; init; }
 
     /// <summary>Disk for the prefix cache (docs/design-prefix-cache.md): long prefixes (an agent's system prompt
     /// and tools, conversations that were returned to) are kept in <see cref="PrefixCacheDirectory"/> across restarts
@@ -335,6 +350,14 @@ public sealed partial class Engine : IDisposable
         {
             (Architecture, Config) = ModelArchitectures.Resolve(File);
             Config = WithKv(Config, options);
+            if (KvFormats.Refusal(options.KvType, Config.HeadDim) is { } refusal)
+            {
+                log($"KV cache: f16 ({refusal})");
+            }
+            else if (Config.Kv != KvFormats.F16)
+            {
+                log("KV cache: q8 (int8 rows, a scale per head, rotated)");
+            }
             step = LoadStep.Tokenizer;
             Tokenizer = BpeTokenizer.FromGguf(File);
             ChatTemplateSource = File.GetStringOrDefault("tokenizer.chat_template");
@@ -1059,9 +1082,21 @@ public sealed partial class Engine : IDisposable
         return ModelBuilder.PlanOn(file, build, hardware, options.Device != ComputeDevice.Cpu && options.Debug.GpuLayers != 0);
     }
 
+    /// <summary>Throws when the options ask for q8 KV and for its simulation, which rewrites fp16 rows.</summary>
+    internal static void CheckKvType(KvType type, DebugOptions debug)
+    {
+        if (type == KvType.Q8 && debug.KvSimulation != Gpu.KvSimulation.None)
+        {
+            throw new ArgumentException("the debug key kv-sim simulates q8 on an f16 KV cache: it cannot be used with the KV type q8");
+        }
+    }
+
     /// <summary>The config with the KV row format of the options.</summary>
-    private static ModelConfig WithKv(ModelConfig config, EngineOptions options) =>
-        config with { Kv = KvFormats.For(options.Debug.Kv, config.HeadDim) };
+    private static ModelConfig WithKv(ModelConfig config, EngineOptions options)
+    {
+        CheckKvType(options.KvType, options.Debug);
+        return config with { Kv = KvFormats.For(options.KvType, config.HeadDim) };
+    }
 
     internal void LogWarning(string message) => _log("warning: " + message);
 

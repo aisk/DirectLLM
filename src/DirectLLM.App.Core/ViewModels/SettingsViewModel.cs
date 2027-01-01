@@ -163,6 +163,12 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool KvFirst { get; set; } = true;
 
+    /// <summary>The KV cache's type, f16 or q8 (<see cref="LoadSettings.KvType"/>, <see cref="KvTypes"/>).</summary>
+    [ObservableProperty]
+    public partial string KvType { get; set; } = "f16";
+
+    public IReadOnlyList<string> KvTypes { get; } = ["f16", "q8"];
+
     /// <summary>The hot-expert preload after a load (<see cref="LoadSettings.HotExperts"/>).</summary>
     [ObservableProperty]
     public partial bool HotExperts { get; set; } = true;
@@ -752,6 +758,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         PrefixCacheDisk = diskOff ? "auto" : load.PrefixCacheDisk ?? "auto";
         PrefixCacheDiskWrites = load.PrefixCacheDiskWrites ?? "auto";
         PrefixCacheDir = load.PrefixCacheDir ?? "";
+        KvType = load.KvType?.Trim().ToLowerInvariant() ?? "f16";
         HotExperts = load.HotExperts ?? true;
         KvFirst = load.KvFirst ?? true;
         Speculative = load.Speculative ?? "auto";
@@ -795,6 +802,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             PrefixCacheDiskWrites = Text(PrefixCacheDiskWrites),
             PrefixCacheDir = Text(PrefixCacheDir),
             KvFirst = KvFirst ? null : false,
+            KvType = KvType == "f16" ? null : KvType, // f16 is the default: stored as no value
             HotExperts = HotExperts ? null : false, // on is the default: stored as no value
             Speculative = (Text(Speculative) ?? "auto").ToLowerInvariant(),
             Debug = Runtime.DebugKeys.Split(DebugKeys).ToArray(),

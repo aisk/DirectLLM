@@ -1783,6 +1783,16 @@ Result:
   <data name="Settings_KvFirstSwitch.OnContent" xml:space="preserve">
     <value>On</value>
   </data>
+  <data name="Settings_KvTypeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Conversation memory format</value>
+  </data>
+  <data name="Settings_KvTypeHint.Text" xml:space="preserve">
+    <value>f16 (the default) or q8: q8 takes about half the memory for the same conversation length, with a small loss of accuracy, and some models answer more slowly</value>
+  </data>
+  <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
+    <value>Conversation memory format</value>
+    <comment>--kv-type: how the KV cache stores a conversation.</comment>
+  </data>
   <data name="Settings_LanguageBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>Display language</value>
   </data>

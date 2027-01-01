@@ -108,9 +108,10 @@ internal static class CliOptions
     public static readonly Option<string?> PrefixCacheDisk = new("--prefix-cache-disk") { Description = "Disk for long prompt prefixes (an agent's system prompt and tools, conversations returned to or that neither VRAM nor RAM can keep), kept across restarts: auto (min(16G, 10% of the free space), off on a hard disk), off, or a size such as 16G" };
     public static readonly Option<string?> PrefixCacheDiskWrites = new("--prefix-cache-disk-writes") { Description = "The most the disk prefix cache writes in a day (UTC), to spare the SSD: auto (twice its size) or a size such as 32G. Counted in its folder, across restarts and for every process; past it only system prompts and tools are written" };
     public static readonly Option<string?> PrefixCacheDir = new("--prefix-cache-dir") { Description = "The disk prefix cache's folder (default: %LOCALAPPDATA%\\DirectLLM\\prefix-cache); put it on your fastest drive" };
+    public static readonly Option<string?> KvType = new("--kv-type") { Description = "How the KV cache stores a conversation: f16 (the default) or q8 (int8), which takes about half the memory per token, so a longer context or more experts fit. q8 costs a small loss of accuracy, and is slower on attention shapes without a kernel of their own for it" };
     public static readonly Option<string?> HotExperts = new("--hot-experts") { Description = "on or off (default: on for run and serve, off for the dev measurement commands): after a load, upload the experts a MoE model's VRAM cache held last time while the engine is idle, so the first reply decodes at the warm speed (the lists are kept in %LOCALAPPDATA%\\DirectLLM\\hot-experts)" };
     public static readonly Option<string?> KvFirst = new("--kv-first") { Description = "on or off (default: on, off for the dev measurement commands): keep conversations before expert speed. A long conversation stays in VRAM beside a short request, the automatic context for agents goes to 256K (64K with off), and parked conversations take RAM from a MoE model's experts where the plan estimates an agent's turn at most 10% slower (often nowhere, when the experts fill the RAM; dllm plan says). Recommended for agents" };
-    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, KvFirst, PrefixCacheDisk, PrefixCacheDiskWrites, PrefixCacheDir, HotExperts, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
+    public static readonly Option[] Load = [Device, VramLimit, RamLimit, PrefixCache, KvFirst, KvType, PrefixCacheDisk, PrefixCacheDiskWrites, PrefixCacheDir, HotExperts, Speculative, SpeculativeDepth, Mmproj, ImageMinTokens, ImageMaxTokens, Lora, LoraScaled, Debug];
 
     /// <summary>The options <c>dllm plan</c> takes besides the model and context: every option
     /// <see cref="ToEngineOptions"/> reads, so the plan sees the values <c>run</c> would (the backend decides between
@@ -127,6 +128,7 @@ internal static class CliOptions
         Check(ReasoningEffort, v => LoadSettings.Default with { ReasoningEffort = v }, nameof(LoadSettings.ReasoningEffort));
         HotExperts.AcceptOnlyFromAmong("on", "off");
         KvFirst.AcceptOnlyFromAmong("on", "off");
+        KvType.AcceptOnlyFromAmong("f16", "q8");
         Check(Threads, v => LoadSettings.Default with { Threads = v }, nameof(LoadSettings.Threads));
         Check(SpeculativeDepth,v => LoadSettings.Default with { SpeculativeDepth = v }, nameof(LoadSettings.SpeculativeDepth));
         Check(Device, v => LoadSettings.Default with { Device = v }, nameof(LoadSettings.Device));
@@ -210,6 +212,7 @@ internal static class CliOptions
         RamLimit = r.GetValue(RamLimit),
         PrefixCache = r.GetValue(PrefixCache),
         KvFirst = r.GetValue(KvFirst) is { } kv ? LoadSettings.ParseSwitch(kv) : measurement ? false : null,
+        KvType = r.GetValue(KvType),
         PrefixCacheDisk = r.GetValue(PrefixCacheDisk),
         PrefixCacheDiskWrites = r.GetValue(PrefixCacheDiskWrites),
         PrefixCacheDir = r.GetValue(PrefixCacheDir),

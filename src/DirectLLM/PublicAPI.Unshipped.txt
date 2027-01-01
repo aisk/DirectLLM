@@ -5,6 +5,11 @@ DirectLLM.Runtime.EngineOptions.KvFirst.get -> bool
 DirectLLM.Runtime.EngineOptions.KvFirst.init -> void
 DirectLLM.Runtime.EngineOptions.PrefixCacheDiskWriteBytes.get -> long?
 DirectLLM.Runtime.EngineOptions.PrefixCacheDiskWriteBytes.init -> void
+DirectLLM.Runtime.EngineOptions.KvType.get -> DirectLLM.Runtime.KvType
+DirectLLM.Runtime.EngineOptions.KvType.init -> void
+DirectLLM.Runtime.KvType
+DirectLLM.Runtime.KvType.F16 = 0 -> DirectLLM.Runtime.KvType
+DirectLLM.Runtime.KvType.Q8 = 1 -> DirectLLM.Runtime.KvType
 DirectLLM.Runtime.ReasoningEffort.High = 4 -> DirectLLM.Runtime.ReasoningEffort
 DirectLLM.Runtime.ReasoningEffort.Medium = 3 -> DirectLLM.Runtime.ReasoningEffort
 DirectLLM.Runtime.ReasoningEffort.XHigh = 5 -> DirectLLM.Runtime.ReasoningEffort

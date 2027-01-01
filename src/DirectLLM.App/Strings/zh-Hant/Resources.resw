@@ -1648,6 +1648,15 @@
   <data name="Settings_KvFirstSwitch.OnContent" xml:space="preserve">
     <value>開</value>
   </data>
+  <data name="Settings_KvTypeBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>對話記憶體格式</value>
+  </data>
+  <data name="Settings_KvTypeHint.Text" xml:space="preserve">
+    <value>f16（預設）或 q8：同樣長度的對話，q8 佔用的記憶體約為一半，但準確度略有下降，部分模型回覆會變慢</value>
+  </data>
+  <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
+    <value>對話記憶體格式</value>
+  </data>
   <data name="Settings_LanguageBox.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>顯示語言</value>
   </data>

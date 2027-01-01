@@ -45,6 +45,10 @@ public sealed record LoadSettings
     /// <summary>Conversations before expert speed (<see cref="EngineOptions.KvFirst"/>, <c>--kv-first</c>); null: on.</summary>
     [JsonPropertyName("kvFirst")] public bool? KvFirst { get; init; }
 
+    /// <summary>How the KV cache stores its values: "f16" or "q8", about half the memory
+    /// (<see cref="EngineOptions.KvType"/>, <c>--kv-type</c>); null: f16.</summary>
+    [JsonPropertyName("kvType")] public string? KvType { get; init; }
+
     /// <summary>The prefix cache's disk tier: "auto", "off" or a size ("16G"); null: auto
     /// (<see cref="EngineOptions.PrefixCacheDiskBytes"/>).</summary>
     [JsonPropertyName("prefixCacheDisk")] public string? PrefixCacheDisk { get; init; }
@@ -122,6 +126,14 @@ public sealed record LoadSettings
         Check(nameof(Speculative), () => ParseSpeculative(Speculative));
         Check(nameof(SpeculativeDepth), () => ParseDepth(SpeculativeDepth));
         Check(nameof(Debug), () => ParseDebugOptions(Debug));
+        Check(nameof(KvType), () =>
+        {
+            KvType type = ParseKvType(KvType);
+            if (errors.All(e => e.Field != nameof(Debug)))
+            {
+                Engine.CheckKvType(type, ParseDebugOptions(Debug));
+            }
+        });
         Check(nameof(ImageMinTokens), () => Positive(ImageMinTokens, "image tokens", 1));
         Check(nameof(ImageMaxTokens), () => Positive(ImageMaxTokens, "image tokens", 1));
         Check(nameof(ReasoningEffort), () => ParseEffort(ReasoningEffort));
@@ -134,6 +146,9 @@ public sealed record LoadSettings
     public EngineOptions ToEngineOptions()
     {
         (ComputeDevice device, int? adapter) = ParseDevice(Device);
+        DebugOptions debug = ParseDebugOptions(Debug);
+        KvType kvType = ParseKvType(KvType);
+        Engine.CheckKvType(kvType, debug);
         string prefixFolder = Runtime.PrefixCache.PrefixDiskCache.Choose(PrefixCacheDir, out bool defaultFolder);
         return new EngineOptions
         {
@@ -145,13 +160,14 @@ public sealed record LoadSettings
             RamLimit = ParseSize(RamLimit),
             PrefixCacheBytes = ParsePrefixCache(PrefixCache),
             KvFirst = KvFirst ?? true,
+            KvType = kvType,
             PrefixCacheDiskBytes = ParsePrefixCache(PrefixCacheDisk),
             PrefixCacheDiskWriteBytes = ParseDiskWrites(PrefixCacheDiskWrites),
             PrefixCacheDirectory = prefixFolder,
             PrefixCacheDefaultFolder = defaultFolder,
             PrefixCacheDiskScope = ParseDiskScope(PrefixCacheDiskScope),
             PreloadHotExperts = HotExperts ?? true,
-            Debug = ParseDebugOptions(Debug),
+            Debug = debug,
             Speculative = new SpeculativeOptions { Mode = ParseSpeculative(Speculative), Depth = ParseDepth(SpeculativeDepth) },
             Mmproj = string.IsNullOrWhiteSpace(Mmproj) ? null : Mmproj,
             ImageTokens = ImageTokens(),
@@ -292,6 +308,15 @@ public sealed record LoadSettings
             throw new ArgumentException($"expected auto or a size above 0 such as 32G, got '{s}'");
         }
     }
+
+    /// <summary>The KV cache's type: "f16" (or blank) or "q8".</summary>
+    public static KvType ParseKvType(string? s) =>
+        (string.IsNullOrWhiteSpace(s) ? "f16" : s.Trim().ToLowerInvariant()) switch
+        {
+            "f16" => Runtime.KvType.F16,
+            "q8" => Runtime.KvType.Q8,
+            _ => throw new ArgumentException($"expected f16 or q8, got '{s}'"),
+        };
 
     /// <summary>The disk tier's scope: "conversations" (or blank) or "heads".</summary>
     public static Runtime.PrefixCache.PrefixDiskScope ParseDiskScope(string? s) =>

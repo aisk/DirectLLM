@@ -153,6 +153,33 @@ public class LoadSettingsTests
     }
 
     [Fact]
+    public void TheKvTypeMapsFromTheFlagAndTheSettings()
+    {
+        foreach (string command in new[] { "run -m model.gguf -p hi", "serve -m model.gguf", "plan -m model.gguf" })
+        {
+            Assert.Equal(KvType.F16, CliOptions.ToEngineOptions(Program.BuildRoot().Parse(command)).KvType);
+            Assert.Equal(KvType.F16, CliOptions.ToEngineOptions(Program.BuildRoot().Parse(command + " --kv-type f16")).KvType);
+            Assert.Equal(KvType.Q8, CliOptions.ToEngineOptions(Program.BuildRoot().Parse(command + " --kv-type q8")).KvType);
+        }
+        Assert.NotEmpty(Program.BuildRoot().Parse("serve -m model.gguf --kv-type q4").Errors);
+        Assert.Equal(KvType.Q8, JsonSerializer.Deserialize<LoadSettings>("""{ "kvType": "Q8" }""")!.ToEngineOptions().KvType);
+        Assert.Equal([nameof(LoadSettings.KvType)], (LoadSettings.Default with { KvType = "q4" }).Validate().Select(e => e.Field));
+    }
+
+    /// <summary>The simulation rewrites fp16 rows: together with q8 rows it is an error.</summary>
+    [Fact]
+    public void KvSimWithQ8IsAnError()
+    {
+        LoadSettings both = LoadSettings.Default with { KvType = "q8", Debug = ["kv-sim=kv-rot"] };
+        Assert.Equal([nameof(LoadSettings.KvType)], both.Validate().Select(e => e.Field));
+        Assert.Contains("kv-sim", Assert.Throws<ArgumentException>(() => both.ToEngineOptions()).Message);
+        Assert.Empty((both with { KvType = "f16" }).Validate());
+        Assert.Empty((both with { Debug = ["kv-sim=off"] }).Validate());
+        // An entry that does not parse is reported once, as its own field.
+        Assert.Equal([nameof(LoadSettings.Debug)], (both with { Debug = ["no-such-key=1"] }).Validate().Select(e => e.Field));
+    }
+
+    [Fact]
     public void ValidateNamesEveryBadField()
     {
         var bad = new LoadSettings

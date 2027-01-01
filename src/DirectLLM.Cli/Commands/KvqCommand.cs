@@ -6,8 +6,8 @@ using DirectLLM.Tokenizer;
 
 namespace DirectLLM.Cli.Commands;
 
-/// <summary><c>dllm dev kvq</c>: the quality of a simulated int8 KV cache against fp16 (docs/decisions.md,
-/// "KV cache as int8: measured, not built yet"). The model is loaded once per variant of the debug key kv-sim (fp16
+/// <summary><c>dllm dev kvq</c>: the quality of an int8 KV cache, simulated or real (<c>--kv-type q8</c>), against fp16 (docs/decisions.md,
+/// "KV cache as int8: measured, not built yet"). The model is loaded once per variant, a value of the debug key kv-sim or <c>type:q8</c> (fp16
 /// first, as the reference); each run reads the same text (the repository's docs in path order) teacher-forced and
 /// scores the windows of <c>--positions</c> tokens that end at each <c>--at</c> key count: top-1 agreement with fp16
 /// and the KL divergence of the variant from it. With <c>--needle</c> it then asks for a fact planted at 10%, 50% and
@@ -28,11 +28,11 @@ internal static class KvqCommand
         var positions = new Option<int>("--positions") { Description = "Scored positions per window", DefaultValueFactory = _ => 256 };
         var variants = new Option<string>("--variants")
         {
-            Description = "kv-sim values to compare with fp16, comma-separated",
+            Description = "What to compare with fp16, comma-separated: kv-sim values, and type:q8 for the q8 KV cache itself",
             DefaultValueFactory = _ => "kv-rot,kv,k-rot,k,v-rot,v",
         };
         var needle = new Option<bool>("--needle") { Description = "Also run the needle test at the largest key count" };
-        var cmd = new Command("kvq", "Quality of a simulated int8 KV cache against fp16: top-1, KL, needle")
+        var cmd = new Command("kvq", "Quality of an int8 KV cache, simulated or real, against fp16: top-1, KL, needle")
         {
             CliOptions.Model, at, positions, variants, needle, CliOptions.Threads,
         };
@@ -56,10 +56,12 @@ internal static class KvqCommand
                 string variant = runs[run];
                 bool isReference = run == 0;
                 EngineOptions options = CliOptions.ToEngineOptions(r, ContextSize.Tokens(longest + 64), measurement: true);
+                bool real = variant == "type:q8";
                 options = options with
                 {
+                    KvType = real ? KvType.Q8 : KvType.F16,
                     // A stored prefix of another variant must not be restored: the prefix cache is off.
-                    Debug = DebugKeys.Apply(options.Debug, $"kv-sim={variant}") with { PrefixCache = false, PrefixDisk = false },
+                    Debug = DebugKeys.Apply(options.Debug, $"kv-sim={(real ? "off" : variant)}") with { PrefixCache = false, PrefixDisk = false },
                     Log = _ => { },
                 };
                 var sw = Stopwatch.StartNew();

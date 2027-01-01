@@ -199,7 +199,7 @@ A state is valid only for the weights and numerics that produced it. The folder 
 | Vision encoder | The same fingerprint of the mmproj file, or none |
 | Adapters | Each adapter's fingerprint and scale, in order |
 | Layout version, numerics epoch | `CurrentLayout` (row formats); `CurrentNumerics`, raised when an engine change makes old states wrong, not merely rounded differently |
-| KV format | `f16`; a quantized KV cache would file beside the fp16 states instead of emptying the folder |
+| KV format | `f16` or `q8h` (`--kv-type`): the states of each file beside the other's instead of emptying the folder |
 
 Not in the key: the context size (a prefix of `p` tokens fits any context of at least `p`, and `--context auto` varies between runs), the chat template and reasoning effort (they change the tokens), sampling, and placement, batch size, DirectML and the GPU model, which change rounding only: such a restore continues like a state moved by a layer rebuild, bit-exact on the same placement and within its tolerance on another.
 

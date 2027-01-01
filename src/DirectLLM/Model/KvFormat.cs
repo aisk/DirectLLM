@@ -1,3 +1,5 @@
+using DirectLLM.Runtime;
+
 namespace DirectLLM.Model;
 
 /// <summary>How a KV cache stores the values of a row.</summary>
@@ -57,19 +59,29 @@ internal sealed record KvFormats(KvFormat K, KvFormat V)
     public static KvFormats Q8Head { get; } = new(KvFormat.Q8Head(-1), KvFormat.Q8Head(64));
 
     /// <summary>The formats of a model with heads of <paramref name="headDim"/> values that was asked for
-    /// <paramref name="wanted"/>, on every device: fp16 when one of them has no kernels (<see cref="KvFormat.HasKernels"/>).
-    /// Only this falls back; a layer given other formats refuses them (<see cref="Require"/>).</summary>
-    public static KvFormats For(KvFormats wanted, int headDim) =>
-        wanted.K.HasKernels(headDim) && wanted.V.HasKernels(headDim) ? wanted : F16;
+    /// <paramref name="type"/>, on every device: fp16 where <see cref="Refusal"/> says why. Only this falls back; a layer
+    /// given formats without kernels refuses them (<see cref="Require"/>).</summary>
+    public static KvFormats For(KvType type, int headDim) =>
+        type == KvType.Q8 && Refusal(type, headDim) is null ? Q8Head : F16;
+
+    /// <summary>Why a model with heads of <paramref name="headDim"/> values keeps fp16 although <paramref name="type"/>
+    /// was asked for (<see cref="KvFormat.HasKernels"/>); null when it does not.</summary>
+    public static string? Refusal(KvType type, int headDim) =>
+        type == KvType.Q8 && !Q8Head.HasKernels(headDim) ? $"q8 asked: head dim {headDim} is not a multiple of 64" : null;
+
+    private bool HasKernels(int headDim) => K.HasKernels(headDim) && V.HasKernels(headDim);
 
     /// <summary>Throws unless both formats have kernels for heads of <paramref name="headDim"/> values.</summary>
     public void Require(int headDim)
     {
-        if (!K.HasKernels(headDim) || !V.HasKernels(headDim))
+        if (!HasKernels(headDim))
         {
             throw new NotSupportedException($"no attention kernel reads KV rows {Id} with head_dim {headDim}");
         }
     }
+
+    /// <summary>The type as <c>--kv-type</c> writes it: "f16" or "q8".</summary>
+    public string Name => K.Coding == KvCoding.Q8 || V.Coding == KvCoding.Q8 ? "q8" : "f16";
 
     public string Id => K.Id == V.Id ? K.Id : $"{K.Id}+{V.Id}";
 }

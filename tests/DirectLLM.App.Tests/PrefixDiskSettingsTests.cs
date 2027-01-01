@@ -162,6 +162,23 @@ public class PrefixDiskSettingsTests
     }
 
     [Fact]
+    public async Task TheKvTypeIsSavedAndReadBack()
+    {
+        using var dir = new TempDir();
+        var (settings, _, _, store) = await MakeAsync(dir);
+        Assert.Equal("f16", settings.KvType);
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Null(store.Load().Load.KvType);
+
+        settings.KvType = "q8";
+        await settings.SaveCommand.ExecuteAsync(null);
+        Assert.Equal("q8", store.Load().Load.KvType);
+        Assert.Equal(Runtime.KvType.Q8, store.Load().EngineOptionsFor("m.gguf").KvType);
+        var (again, _, _, _) = await MakeAsync(dir);
+        Assert.Equal("q8", again.KvType);
+    }
+
+    [Fact]
     public async Task TheDiskSizeIsValidated()
     {
         using var dir = new TempDir();

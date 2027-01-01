@@ -455,7 +455,7 @@ public sealed class DirectLlmServer : IAsyncDisposable
             ["output"] = w.Output,
             ["input"] = w.Input,
             ["output_floor"] = ChatTurnBuilder.OutputFloor(null, c.Size),
-            ["kv"] = "f16",
+            ["kv"] = c.Kv,
             ["goal"] = c.Goal,
             ["planned"] = c.Planned,
         };

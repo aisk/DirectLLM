@@ -112,9 +112,10 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
     [Fact]
     public void HeadsThatDoNotDivideBy64KeepFp16()
     {
-        Assert.Equal(KvFormats.Q8Head, KvFormats.For(KvFormats.Q8Head, 128));
-        Assert.Equal(KvFormats.F16, KvFormats.For(KvFormats.Q8Head, 96));
-        Assert.Equal(KvFormats.F16, KvFormats.For(KOnly, 96));
+        Assert.Equal((KvFormats.Q8Head, null), (KvFormats.For(KvType.Q8, 128), KvFormats.Refusal(KvType.Q8, 128)));
+        Assert.Equal((KvFormats.F16, "q8 asked: head dim 96 is not a multiple of 64"),
+            (KvFormats.For(KvType.Q8, 96), KvFormats.Refusal(KvType.Q8, 96)));
+        Assert.Equal((KvFormats.F16, null), (KvFormats.For(KvType.F16, 96), KvFormats.Refusal(KvType.F16, 96)));
         Assert.Throws<NotSupportedException>(() => new CpuKvLayer(8, KOnly, 1, 96));
         Assert.Throws<NotSupportedException>(() => new CpuKvLayer(8, new(KvFormat.F16, new("test", KvCoding.Q8, 32, 64)), 1, 64));
     }
@@ -125,7 +126,7 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
 
     /// <summary>The CPU's engine options of the session tests.</summary>
     internal static EngineOptions Options(KvFormats kv, string? disk = null) =>
-        new()
+        new EngineOptions
         {
             Context = 1024,
             Device = ComputeDevice.Cpu,
@@ -133,8 +134,8 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
             PrefixCacheBytes = 64L << 20,
             PrefixCacheDiskBytes = disk is null ? 0 : 4L << 20,
             PrefixCacheDirectory = disk,
-            Debug = new DebugOptions { PrefillBatch = 64, Kv = kv, PrefixDiskWrite = DiskTriggers.SeenTwice },
-        };
+            Debug = new DebugOptions { PrefillBatch = 64, PrefixDiskWrite = DiskTriggers.SeenTwice },
+        }.WithKv(kv);
 
     internal static int[] Tokens(int n, int seed)
     {
@@ -155,13 +156,12 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
     /// <summary>A saved state restored into another session, and the session itself cut back to the state's length, go on
     /// with the same logits, bit for bit. The logits stay near fp16's.</summary>
     [Theory]
-    [InlineData("qwen3", "q8h")]
-    [InlineData("qwen3", "q8h+f16")]
-    [InlineData("qwen3-grouped", "q8h")]
-    [InlineData("qwen35moe", "q8h")]
-    [InlineData("muse-glimmer", "q8h")]
-    public void ResumesBitForBit(string model, string format) =>
-        CheckResume(output, $"{model} {format}", Of(format), kv => Load(model, kv));
+    [InlineData("qwen3")]
+    [InlineData("qwen3-grouped")]
+    [InlineData("qwen35moe")]
+    [InlineData("muse-glimmer")]
+    public void ResumesBitForBit(string model) =>
+        CheckResume(output, model, KvFormats.Q8Head, kv => Load(model, kv));
 
     internal static void CheckResume(ITestOutputHelper output, string what, KvFormats format, Func<KvFormats, Engine> load)
     {
@@ -263,9 +263,10 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
             using Engine engine = Engine.Load(path, new EngineOptions
             {
                 Context = 4096, Device = ComputeDevice.Cpu, Log = _ => { },
+                KvType = KvType.Q8,
                 Debug = new DebugOptions
                 {
-                    PrefillBatch = 512, Kv = KvFormats.Q8Head, Attention = new AttentionTuning { ForceDenseQsa = dense },
+                    PrefillBatch = 512, Attention = new AttentionTuning { ForceDenseQsa = dense },
                 },
             });
             vocab = engine.Config.VocabSize;
@@ -291,7 +292,8 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
         {
             Context = 512, Device = ComputeDevice.Cpu, Log = _ => { },
             Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 },
-            Debug = new DebugOptions { PrefillBatch = 64, Kv = KvFormats.Q8Head },
+            KvType = KvType.Q8,
+            Debug = new DebugOptions { PrefillBatch = 64 },
         });
         IMtpHead head = Assert.IsAssignableFrom<IMtpHead>(engine.Model.Mtp);
         using (KvCache cache = head.CreateCache(64))
@@ -323,8 +325,8 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
             using Engine engine = Engine.Load(path, new EngineOptions
             {
                 Context = 4096, Device = ComputeDevice.Cpu, Log = _ => { },
-                Debug = new DebugOptions { PrefillBatch = 512, Kv = kv },
-            });
+                Debug = new DebugOptions { PrefillBatch = 512 },
+            }.WithKv(kv));
             tokens ??= TestData.LongTokens(engine, engine.Config.Qwen4!.SparseFrom + 300);
             using Session s = engine.CreateSession();
             s.Eval(tokens.AsSpan(0, tokens.Length - 32));
@@ -356,8 +358,8 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
         {
             using Engine engine = Engine.Load(path, new EngineOptions
             {
-                Context = 4096, Device = ComputeDevice.Cpu, Log = _ => { }, Debug = new DebugOptions { Kv = kv },
-            });
+                Context = 4096, Device = ComputeDevice.Cpu, Log = _ => { },
+            }.WithKv(kv));
             int[] tokens = TestData.LongTokens(engine, prompt + scored);
             using Session s = engine.CreateSession();
             s.Eval(tokens.AsSpan(0, prompt));

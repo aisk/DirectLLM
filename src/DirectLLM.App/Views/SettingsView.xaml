@@ -106,6 +106,11 @@
                         <TextBlock x:Uid="Settings_KvFirstHint" Style="{StaticResource Hint}" />
                     </controls:WrapPanel>
                     <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
+                        <TextBlock x:Uid="Settings_KvTypeLabel" Style="{StaticResource Label}" />
+                        <ComboBox x:Uid="Settings_KvTypeBox" ItemsSource="{x:Bind Settings.KvTypes}" SelectedItem="{x:Bind Settings.KvType, Mode=TwoWay}" Width="160" />
+                        <TextBlock x:Uid="Settings_KvTypeHint" Style="{StaticResource Hint}" />
+                    </controls:WrapPanel>
+                    <controls:WrapPanel HorizontalSpacing="12" VerticalSpacing="6">
                         <TextBlock x:Uid="Settings_HotExpertsLabel" Style="{StaticResource Label}" />
                         <ToggleSwitch x:Uid="Settings_HotExpertsSwitch" IsOn="{x:Bind Settings.HotExperts, Mode=TwoWay}" MinWidth="160" />
                         <TextBlock x:Uid="Settings_HotExpertsHint" Style="{StaticResource Hint}" />

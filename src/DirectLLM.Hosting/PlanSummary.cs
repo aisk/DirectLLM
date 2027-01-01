@@ -37,6 +37,22 @@ public sealed record PlanSummary
     /// prior, forced, only candidate); empty without a GPU.</summary>
     public IReadOnlyList<string> KernelLines { get; init; } = [];
 
+    /// <summary>The KV cache's type ("f16" or "q8"), its bytes per token and at the plan's context, and what the latter
+    /// would be as fp16. The bytes per token leave recurrent layers' states out; the totals have them.</summary>
+    public string KvName { get; init; } = "f16";
+    public long KvBytesPerToken { get; init; }
+    public ulong KvBytes { get; init; }
+    public ulong KvF16Bytes { get; init; }
+
+    /// <summary>Why the KV cache is fp16 although q8 was asked for; else null.</summary>
+    public string? KvRefusal { get; init; }
+
+    /// <summary>"q8 (int8 rows, a scale per head, rotated): 33 KiB a token, 1.03 GiB at 32768 (f16: 2.00 GiB)".</summary>
+    public string KvLine =>
+        (KvName == "q8" ? "q8 (int8 rows, a scale per head, rotated)" : KvRefusal is { } why ? $"f16 ({why})" : "f16") +
+        $": {KvBytesPerToken / 1024.0:0.#} KiB a token, {Format.GiB(KvBytes, 2)} at {ContextSize}" +
+        (KvName == "q8" ? $" (f16: {Format.GiB(KvF16Bytes, 2)})" : "");
+
     /// <summary>The adapter's name; null when the plan runs on the CPU alone.</summary>
     public string? Adapter { get; init; }
 
@@ -187,8 +203,10 @@ public sealed record PlanSummary
 
     /// <summary>The summary of <paramref name="report"/>. <paramref name="goal"/>: the context goal the plan was made
     /// with (<see cref="ContextSize.ToString"/>). <paramref name="agent"/>: for a plain-auto plan, the plan the agent
-    /// goal (<c>auto:agents</c>) would make, named when it gives more than plain auto under the agent minimum.</summary>
-    internal static PlanSummary From(PlanReport report, string path, string? goal = null, PlanReport? agent = null)
+    /// goal (<c>auto:agents</c>) would make, named when it gives more than plain auto under the agent minimum.
+    /// <paramref name="kvType"/>: the KV type that was asked for.</summary>
+    internal static PlanSummary From(PlanReport report, string path, string? goal = null, PlanReport? agent = null,
+        KvType kvType = KvType.F16)
     {
         goal ??= GoalOf(report);
         PlacementPlan plan = report.Plan, shown = plan.Shown; // choices read the plan, figures are the shown ones
@@ -200,6 +218,11 @@ public sealed record PlanSummary
         ulong ffn = inventory.FfnBytes.Aggregate(0UL, (a, b) => a + b);
         ulong moe = inventory.MoeSharedBytes.Aggregate(0UL, (a, b) => a + b);
         bool gpu = plan.AutoUsesGpu;
+        // Every layer but the recurrent ones has KV rows; a sliding window keeps the last ones.
+        ulong kvBytes = inventory.SessionBytes(c.LayerCount, plan.ContextSize, 1);
+        int[] kvLayers = [.. Enumerable.Range(0, c.LayerCount).Where(l => c.Linear?.IsRecurrent(l) != true)];
+        long kvRows = kvLayers.Sum(l => (long)KvWindow.RowsFor(plan.ContextSize, c.WindowOf(l), inventory.WindowReserve));
+        string? refusal = KvFormats.Refusal(kvType, c.HeadDim);
         bool warn = plan.AgentFit is not null || goal is null;
         return new PlanSummary
         {
@@ -217,6 +240,11 @@ public sealed record PlanSummary
             HardwareLine = hw.GpuAvailable ? $"{hw.Adapter}, {hw.DescribeVram()}; {hw.DescribeRam()}" : $"no GPU, {hw.DescribeRam()}",
             GpuCapsLine = hw.Caps?.Describe(),
             KernelLines = hw.Kernels.Lines().ToArray(),
+            KvName = c.Kv.Name,
+            KvBytesPerToken = (long)kvLayers.Length * c.KvRowBytes,
+            KvBytes = kvBytes,
+            KvF16Bytes = kvBytes + (ulong)(kvRows * (c.KvDim * 2L * sizeof(ushort) - c.KvRowBytes)),
+            KvRefusal = refusal,
             Adapter = gpu ? hw.Adapter : null,
             GpuLayers = gpu ? plan.GpuLayers : 0,
             LayerCount = plan.LayerCount,
@@ -234,7 +262,7 @@ public sealed record PlanSummary
             SsdUncalibrated = hw.Cost.Calibrated && !hw.Cost.SsdCalibrated,
             Fit = Recommender.FitOf(plan),
             LargerThanFreeRam = inventory.FileBytes > hw.RamAvailable,
-            Notes = plan.Notes,
+            Notes = refusal is null ? plan.Notes : [.. plan.Notes, $"KV cache: f16 ({refusal})"],
             PlanText = plan.Describe(),
             Goal = goal,
             AgentFit = plan.AgentFit,
@@ -278,7 +306,7 @@ public sealed record PlanSummary
             }
         }
         string? goal = options.Context.IsAuto || options.Context.IsMax ? options.Context.ToString() : null;
-        return From(report, path, goal, agent);
+        return From(report, path, goal, agent, options.KvType);
     }
 
     /// <summary>The plan text with the agent lines after its context line.</summary>
@@ -322,6 +350,7 @@ public sealed record PlanSummary
                 yield return line;
             }
         }
+        yield return "KV cache: " + KvLine;
         if (!Calibrated)
         {
             yield return $"Note: the cost model is not calibrated for this machine (fitted defaults); run `{calibrateCommand}`";

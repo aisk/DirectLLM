@@ -37,14 +37,14 @@ internal static class CacheCommand
         cmd.SetAction(r =>
         {
             PrefixDiskFolder f = PrefixDiskCache.Stat(r.GetValue(Dir));
-            string? only = r.GetValue(ModelFile) is { } m ? PrefixDiskCache.IdentityKey(m) : null;
+            IReadOnlySet<string>? only = r.GetValue(ModelFile) is { } m ? PrefixDiskCache.IdentityKeys(m) : null;
             long budget = PrefixDiskCache.AutoBudget(f.Path);
             Console.WriteLine($"folder: {f.Path}{(f.Exists ? "" : " (not created yet)")}");
             Console.WriteLine($"size: {Size(f.Bytes)} of an automatic budget of {(budget == 0 ? "off (under 2 GiB)" : Size(budget))}; " +
                               $"{Size(f.FreeBytes)} free on the volume{(f.HardDisk == true ? " (a hard disk)" : "")}");
             Console.WriteLine($"written today (UTC): {Size(f.WrittenToday)}" +
                               (budget == 0 ? "" : $" of an automatic cap of {Size(2 * budget)} (--prefix-cache-disk-writes sets another)"));
-            foreach (PrefixDiskModel model in f.Models.Where(x => only is null || x.Key == only))
+            foreach (PrefixDiskModel model in f.Models.Where(x => only is null || only.Contains(x.Key)))
             {
                 Console.WriteLine();
                 Console.WriteLine($"{model.ModelFile ?? "(unknown model)"} {model.Quant} [{model.Key}]: {Size(model.Bytes)}");

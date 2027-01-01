@@ -130,7 +130,8 @@ public unsafe class QsaKvStateTests
             Context = 4096,
             Device = ComputeDevice.Cpu,
             Log = _ => { },
-            Debug = new DebugOptions { PrefillBatch = 512, Kv = q8 ? KvFormats.Q8Head : KvFormats.F16 },
+            KvType = q8 ? KvType.Q8 : KvType.F16,
+            Debug = new DebugOptions { PrefillBatch = 512 },
         });
         Qwen4Config q = engine.Config.Qwen4!;
         int length = q.SparseFrom + 50;

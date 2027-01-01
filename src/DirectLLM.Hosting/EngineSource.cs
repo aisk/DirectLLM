@@ -86,13 +86,13 @@ public interface IEngineSource
     /// <summary>The context of the model in use, for <c>/health</c> and the <c>dllm serve</c> start line: the loaded
     /// model's, else the one a plan or an earlier load gave for the same model and goal (<see cref="ServerContext.Planned"/>),
     /// else null. Never loads or plans.</summary>
-    ServerContext? Context => Current is { } m ? new ServerContext(m.Engine.ContextSize, null, Planned: false) : null;
+    ServerContext? Context => Current is { } m ? new ServerContext(m.Engine.ContextSize, null, Planned: false, m.Engine.Config.Kv.Name) : null;
 }
 
 /// <summary>The context a server has, or will have once its model loads (<see cref="Planned"/>), and the goal it was
 /// chosen by (<c>auto</c>, <c>max</c>, a token count; null when not known). <see cref="Window"/> is what agents are
-/// told of it.</summary>
-public sealed record ServerContext(int Size, string? Goal, bool Planned)
+/// told of it, <see cref="Kv"/> the KV cache's type ("f16" or "q8").</summary>
+public sealed record ServerContext(int Size, string? Goal, bool Planned, string Kv = "f16")
 {
     public AgentWindow Window => AgentWindow.For(Size);
 
