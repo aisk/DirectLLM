@@ -64,6 +64,17 @@ Example (9B, Crush): the main request leaves 17.2K tokens and a reply. The title
 
 **Superseding.** Adding an entry drops each older one whose token log is a prefix of the new one's, if the new one can resume where the older conversation continues: `newer.SettledLength(older.Length) >= min(older.Length, older.PromptLength) - ContinuationSlack`. For a KV-only model that is any prefix; a hybrid entry must still hold a restore point near the end of the older prompt.
 
+## Held conversations
+
+With KV first (`EngineOptions.KvFirst`, on by default; the debug key `prefix-hold=off` turns only this off), a large conversation is not copied at all when a short request replaces it. It stays in VRAM, untouched, and the request runs in a **temporary KV** beside it (`Session.Held.cs`). `Session.Displace` tries the steps in order and logs one line with every step's reason when none works: hold, park in RAM, drop.
+
+- **When.** The rule above would park the live state or finds it over the budget; its park would take more than `min(budget, HoldMinBytes)` (1 GiB: below that a park takes a fraction of a second); nothing is held yet; and the temporary KV fits the room. A state that an entry already covers is not held. Neither is one of which the request would reuse so much that reading it again in the temporary KV takes longer than the park and the restore.
+- **Size.** The prompt (or the entry it is restored from), plus the reply limit, at most 4096 tokens of it, in steps of 4096 positions, plus 8 copies of every recurrent state. In VRAM it may take a quarter of the expert cache and a quarter of what is free beyond the growth the plan keeps for the conversation. For CPU layers the commit of a second KV must fit above the RAM reserve.
+- **Memory.** The expert-cache pages are released before the temporary KV is allocated, all of it at once, and they go back when it ends. When the attempt fails nothing has changed and the next step runs. A reply that outgrows the temporary KV with no VRAM left takes the held conversation's place, which is parked if it fits RAM, so a hold never fails a request.
+- **Return.** A temporary state under `MinParkTokens` (a title) is dropped at the end of its request, also a cancelled or failed one. A longer one (a sub-agent's) stays for its next turns, until a prompt continues the held conversation: that is a candidate of the rule above, tried before the entries, but only for prompts that continue it, since going back for a mere common prefix would cut it. The temporary state is then parked by the usual rule.
+- **Draft head.** The trunk features the draft head has not read yet are in a store of the model, so the held side takes a copy of its rows along.
+- **Ends.** A layer rebuild, an unload and `Clear` end the hold first; device loss drops both states.
+
 ## Host memory
 
 **Budget** (`--prefix-cache`, `PlacementSolver.PrefixCacheAuto`). `auto` is a quarter of the RAM left after the plan's host items (weights the CPU reads, CPU layers' KV, the expert arena, the vision encoder, LoRA pairs), the page cache of experts read through the mmap, and `HostReserveBytes` (4 GiB); at most 8 GiB, and off below 512 MiB. Where the mmap's page cache leaves less, the budget is two conversations of 17K tokens instead (at least 512 MiB, at most a quarter of the RAM left before that page cache): a parked conversation saves a prefill of tens of seconds, the page cache it displaces costs a few SSD reads. The budget is a ceiling, not a reservation. On the dev machine: Qwen3.5-9B and Qwen3-8B 4.6 GiB (about 5 and 4 conversations), Qwen4-35B-A3B 1.5 GiB, Qwen3.5-35B-A3B 1.3 GiB, Qwen3-30B-A3B 3.0 GiB (2 conversations each). The plan's VRAM does not change.
@@ -300,6 +311,7 @@ The app and `dllm`, or two servers, may share a folder:
 
 ## Statistics and logs
 
+- `GenerationStats.HeldTokens` is the length of the conversation held in VRAM while the request ran in a temporary KV.
 - `GenerationStats.PrefixSource` is `None`, `Live`, `Restored` (from RAM) or `Disk`. `ReusedTokens` counts the tokens not evaluated, whatever the source, and is what the APIs report as cached. `SwapSeconds` (with the disk read) is not part of `PrefillSeconds`, so the prefill rate stays a rate.
 - The engine log has a `prefix-cache:` line per event, the request log says where cached tokens came from, and `/health` has `prefix_cache` with the RAM and disk figures ([reference.md](reference.md)). `dllm plan` prints both budgets and the folder; `dllm cache stat|clear|bench` work on the folder.
 - Debug keys: `prefix-cache`, `prefix-anchors`, `prefix-hold`, `prefix-disk`, `prefix-disk-write`, `prefix-disk-cap`.

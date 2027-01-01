@@ -18,6 +18,11 @@ internal sealed record PrefixCacheOptions
     /// <summary>Most entries in the store.</summary>
     public int MaxEntries { get; init; } = 16;
 
+    /// <summary>A replaced conversation whose park would take more host bytes than this (or than the budget) is held in
+    /// VRAM while the request runs in a temporary KV, when that fits (<see cref="EngineOptions.KvFirst"/>). Below it a
+    /// park takes a fraction of a second and costs the expert cache nothing.</summary>
+    public long HoldMinBytes { get; init; } = 1L << 30;
+
     /// <summary>Commit headroom (and available RAM) a park leaves: entries are evicted, oldest first, to keep it,
     /// and a state that would go below it is not parked.</summary>
     public ulong CommitReserve { get; init; } = 4UL << 30;

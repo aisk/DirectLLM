@@ -216,6 +216,22 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         _count = 0;
     }
 
+    private float[]? _aside;
+
+    /// <summary>Another speculator of the same head runs next: takes this one's feature rows out of the head's store
+    /// (<see cref="IMtpHead.SaveFeatures"/>) until <see cref="Resume"/>.</summary>
+    public void SetAside() => _aside = _count > 0 ? _head.SaveFeatures(_count) : null;
+
+    /// <summary>Runs again after <see cref="SetAside"/>, with the features it had.</summary>
+    public void Resume()
+    {
+        if (_aside is { } features)
+        {
+            _head.LoadFeatures(features);
+            _aside = null;
+        }
+    }
+
     public void Clear()
     {
         _kv.Clear();

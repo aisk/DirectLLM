@@ -92,6 +92,9 @@ public sealed record GenerationStats
     /// rate).</summary>
     internal double SwapSeconds { get; set; }
 
+    /// <summary>Tokens of the live conversation held in VRAM while this request ran in a temporary KV.</summary>
+    internal int HeldTokens { get; set; }
+
     /// <summary>Seconds of the disk read when the prefix came from disk (within <see cref="SwapSeconds"/>).</summary>
     internal double DiskReadSeconds { get; set; }
 
@@ -187,7 +190,7 @@ public sealed partial class Session : IDisposable
         _generation = engine.Generation;
         _kv = engine.Model.CreateKvCache(engine.ContextSize);
         engine.RecordPrefixLayouts(_kv.Layouts);
-        _spec = CreateSpeculator();
+        _spec = CreateSpeculator(_kv);
         HoldPlannedKv();
         engine.Register(this);
     }
@@ -231,6 +234,13 @@ public sealed partial class Session : IDisposable
         {
             return;
         }
+        EndHold();
+        Settle();
+    }
+
+    /// <summary>The live state ready to be saved: the recurrent layers at a length they hold, the draft head's rows run.</summary>
+    private void Settle()
+    {
         if (_kv.IsRecurrent && !_kv.HoldsLength)
         {
             Truncate(_kv.Length);
@@ -254,7 +264,7 @@ public sealed partial class Session : IDisposable
         _kv.Dispose();
         _kv = _engine.Model.CreateKvCache(_engine.ContextSize);
         _generation = _engine.Generation;
-        _spec = CreateSpeculator();
+        _spec = CreateSpeculator(_kv);
         HoldPlannedKv();
         if (state is null)
         {
@@ -278,7 +288,7 @@ public sealed partial class Session : IDisposable
     /// which neither changes what the cache holds).</summary>
     internal SessionSnapshot Park()
     {
-        PrepareForRebuild();
+        Settle();
         _engine.Model.FlushDevices();
         return Snapshot();
     }
@@ -332,15 +342,15 @@ public sealed partial class Session : IDisposable
 
     /// <summary>The MTP draft head's side of this session when the model has one (it follows every forward pass of
     /// the session, so it can draft at any point), else null.</summary>
-    private MtpSpeculator? CreateSpeculator()
+    private MtpSpeculator? CreateSpeculator(KvCache kv)
     {
         if (_engine.Model.Mtp is not { } head)
         {
             return null;
         }
-        var spec = new MtpSpeculator(head, _kv.Capacity)
+        var spec = new MtpSpeculator(head, kv.Capacity)
         {
-            Main = _kv,
+            Main = kv,
             IsText = t => _engine.Tokenizer.TypeOf(t) == TokenType.Normal,
         };
         spec.Kv.Reclaim = _engine.Model.KvReclaim;
@@ -363,6 +373,17 @@ public sealed partial class Session : IDisposable
     {
         using (_engine.Gate.Enter())
         {
+            if (_held is not null)
+            {
+                if (_engine.IsDeviceLost || _generation != _engine.Generation)
+                {
+                    DropHeld();
+                }
+                else
+                {
+                    ReturnToHeld();
+                }
+            }
             ClearLive();
         }
     }
@@ -371,19 +392,20 @@ public sealed partial class Session : IDisposable
     /// returns the logits of the last token. Returns the number of reused tokens via <paramref name="reused"/>.
     /// A <see cref="Prompt"/> passed as a plain list keeps its images (<see cref="Sync(Prompt, out int, CancellationToken)"/>).</summary>
     internal float[] Sync(IReadOnlyList<int> tokens, out int reused, CancellationToken ct = default) =>
-        tokens is Prompt prompt ? Sync(prompt, out reused, ct) : Sync(tokens, null, true, out reused, ct);
+        tokens is Prompt prompt ? Sync(prompt, out reused, ct) : Sync(tokens, null, true, null, out reused, ct);
 
     /// <summary><see cref="Sync(IReadOnlyList{int}, out int, CancellationToken)"/> for a prompt with images: a cached
     /// image placeholder counts as common prefix only when it holds the same image.</summary>
     internal float[] Sync(Prompt prompt, out int reused, CancellationToken ct = default) =>
-        Sync(prompt, prompt.Media, true, out reused, ct);
+        Sync(prompt, prompt.Media, true, null, out reused, ct);
 
     /// <summary>What the prefix cache did in the last <see cref="Sync"/> (copied into the generation's statistics).</summary>
     private PrefixEvent _lastPrefix;
 
     /// <param name="cachePrompt">False: reuse nothing (llama.cpp's cache_prompt false), the cache is refilled from
     /// the first token; the prefix cache still parks the state it replaces.</param>
-    private float[] Sync(IReadOnlyList<int> tokens, PromptMedia? media, bool cachePrompt, out int reused,
+    /// <param name="maxTokens">The reply limit, which sizes a temporary KV (null: unknown).</param>
+    private float[] Sync(IReadOnlyList<int> tokens, PromptMedia? media, bool cachePrompt, int? maxTokens, out int reused,
         CancellationToken ct)
     {
         if (tokens.Count == 0)
@@ -409,7 +431,13 @@ public sealed partial class Session : IDisposable
             }
             if (_engine.PrefixStore is { } store)
             {
-                lcp = ConsultPrefixCache(store, tokens, media, lcp, cachePrompt);
+                lcp = ConsultPrefixCache(store, tokens, media, lcp, cachePrompt, maxTokens);
+                if (cachePrompt && lcp == tokens.Count && lcp == _kv.Length && _lastLogits is { } kept)
+                {
+                    reused = lcp; // the held conversation came back at this very prompt
+                    _lastPrefix = _lastPrefix with { Source = PrefixSource.Live };
+                    return kept;
+                }
             }
             else if (!cachePrompt)
             {
@@ -543,11 +571,12 @@ public sealed partial class Session : IDisposable
         if (_generation != _engine.Generation)
         {
             _lastLogits = null;
+            DropHeld();
             _spec?.Dispose();
             _spec = null;
             _kv.Dispose();
             _kv = _engine.Model.CreateKvCache(_engine.ContextSize);
-            _spec = CreateSpeculator();
+            _spec = CreateSpeculator(_kv);
             HoldPlannedKv();
             _generation = _engine.Generation;
             _livePromptLength = 0;
@@ -578,6 +607,7 @@ public sealed partial class Session : IDisposable
             : null;
         try
         {
+            GrowBesideHeld(tokens.Length);
             _engine.Model.ForwardInto(tokens, _kv, logits, all, linked?.Token ?? _engine.DisposeToken, decode, _spec,
                 media, mediaIndex);
             completed = true;
@@ -640,7 +670,7 @@ public sealed partial class Session : IDisposable
         }
         var reply = new ReplyTracker(tok, _engine.Template, prompt, options);
 
-        float[] logits = Prefill(prompt, options.CachePrompt, stats, ct, out Model.ExpertStatsSnapshot? experts);
+        float[] logits = Prefill(prompt, options, stats, ct, out Model.ExpertStatsSnapshot? experts);
         LastConstraint = reply.Constraint;
         if (reply.Constraint is { } constraint)
         {
@@ -719,7 +749,15 @@ public sealed partial class Session : IDisposable
         }
         finally
         {
-            decoder.End(keep);
+            try
+            {
+                decoder.End(keep);
+            }
+            catch
+            {
+                EndTurn();
+                throw;
+            }
             try
             {
                 // Under the gate: the next turn's layer rebuild check reads what RecordDecode writes.
@@ -736,6 +774,10 @@ public sealed partial class Session : IDisposable
             {
                 _engine.LogWarning($"prefix-cache: not written to disk ({e.Message})");
             }
+            finally
+            {
+                EndTurn();
+            }
         }
         if (reply.Flush() is { } tail)
         {
@@ -746,12 +788,22 @@ public sealed partial class Session : IDisposable
     /// <summary>Makes the cache hold <paramref name="prompt"/> (<see cref="Sync(IReadOnlyList{int}, out int, CancellationToken)"/>)
     /// and records the prefill's statistics; <paramref name="experts"/> is the expert statistics after it, from which
     /// the decode's are counted.</summary>
-    private float[] Prefill(IReadOnlyList<int> prompt, bool cachePrompt, GenerationStats stats, CancellationToken ct,
+    private float[] Prefill(IReadOnlyList<int> prompt, GenerationOptions options, GenerationStats stats, CancellationToken ct,
         out Model.ExpertStatsSnapshot? experts)
     {
         var sw = Stopwatch.StartNew();
         Model.ExpertStatsSnapshot? before = _engine.ExpertStats;
-        float[] logits = Sync(prompt, (prompt as Prompt)?.Media, cachePrompt, out int reused, ct);
+        float[] logits;
+        int reused;
+        try
+        {
+            logits = Sync(prompt, (prompt as Prompt)?.Media, options.CachePrompt, options.MaxTokens, out reused, ct);
+        }
+        catch
+        {
+            EndTurn();
+            throw;
+        }
         PrefixEvent p = _lastPrefix;
         _engine.RecordPrefill(prompt.Count - reused, sw.Elapsed.TotalSeconds - p.SwapSeconds);
         stats.ReusedTokens = reused;
@@ -764,6 +816,7 @@ public sealed partial class Session : IDisposable
         stats.EvictedTokens = p.EvictedTokens;
         stats.LostTokens = p.LostTokens;
         stats.SwapSeconds = p.SwapSeconds;
+        stats.HeldTokens = p.HeldTokens;
         stats.DiskReadSeconds = p.DiskReadSeconds;
         stats.PrefillSeconds = Math.Max(0, sw.Elapsed.TotalSeconds - p.SwapSeconds);
         experts = _engine.ExpertStats;
@@ -847,6 +900,7 @@ public sealed partial class Session : IDisposable
             }
             _disposed = true;
             _engine.Unregister(this);
+            DropHeld();
             _spec?.Dispose();
             _kv.Dispose();
         }

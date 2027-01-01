@@ -116,6 +116,18 @@ internal sealed unsafe class CpuMtpHead : IMtpHead
         Array.Copy(_store, (long)from * FeatureWidth, _store, (long)to * FeatureWidth, FeatureWidth);
     }
 
+    public float[] SaveFeatures(int count)
+    {
+        CheckSlots(0, count);
+        return _store.AsSpan(0, count * FeatureWidth).ToArray();
+    }
+
+    public void LoadFeatures(ReadOnlySpan<float> features)
+    {
+        CheckSlots(0, features.Length / FeatureWidth);
+        features.CopyTo(_store);
+    }
+
     private void CheckSlots(int slot, int count)
     {
         if (slot < 0 || count < 0 || slot + count > FeatureSlots)

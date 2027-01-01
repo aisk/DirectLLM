@@ -1,0 +1,556 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+using DirectLLM.Runtime.PrefixCache;
+using DirectLLM.TestSupport;
+using Xunit.Abstractions;
+
+namespace DirectLLM.Tests;
+
+/// <summary>A long conversation held in VRAM while another request runs in a temporary KV
+/// (docs/design-prefix-cache.md, "Held conversations"): the scenarios, for any model and device.</summary>
+internal static class HeldScenarios
+{
+    public const int ParkTokens = 64;
+
+    public static EngineOptions Options(ComputeDevice device, int? adapter = null, Action<string>? log = null) => new()
+    {
+        Context = 2048,
+        Device = device,
+        AdapterIndex = adapter,
+        Log = log ?? (_ => { }),
+        PrefixCacheBytes = 2L << 30,
+        PrefixCacheDiskBytes = 0,
+        Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 },
+        Debug = new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") },
+    };
+
+    /// <summary>A store that holds any replaced conversation of <see cref="ParkTokens"/> tokens or more.</summary>
+    public static PrefixStore SmallStore(Engine engine, long holdMinBytes = 0, long budget = 2L << 30) =>
+        engine.PrefixStore = new PrefixStore(budget, new PrefixCacheOptions
+        {
+            MinParkTokens = ParkTokens, MinRestoreGain = 32, ContinuationSlack = 8, CommitReserve = 0, HoldMinBytes = holdMinBytes,
+        });
+
+    public static int[] Generate(Session s, IReadOnlyList<int> prompt, int max, CancellationToken ct = default) =>
+        s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = max }, ct).Select(p => p.Token).ToArray();
+
+    private static void AssertSame(KvCacheState? expected, KvCacheState? actual, string what)
+    {
+        Assert.Equal(expected is null, actual is null);
+        if (expected is null || actual is null)
+        {
+            return;
+        }
+        Assert.Equal(expected.Log, actual.Log);
+        for (int i = 0; i < expected.Layers.Length; i++)
+        {
+            KvLayerState e = expected.Layers[i], a = actual.Layers[i];
+            bool same = e.K.AsSpan().SequenceEqual(a.K) && e.V.AsSpan().SequenceEqual(a.V) &&
+                e.IndexRaw.AsSpan().SequenceEqual(a.IndexRaw) && e.IndexPooled.AsSpan().SequenceEqual(a.IndexPooled) &&
+                e.State.AsSpan().SequenceEqual(a.State);
+            Assert.True(same, $"{what}: layer {i} differs");
+            Assert.Equal(e.Checkpoints.Select(c => c.Position), a.Checkpoints.Select(c => c.Position));
+            Assert.All(e.Checkpoints.Zip(a.Checkpoints), c => Assert.Equal(c.First.State, c.Second.State));
+        }
+    }
+
+    /// <summary>A prompt with a reply, then a next turn that keeps the reply (so the draft head's kept rows matter) or
+    /// renders it again; with title requests in between, and without: the same logits, tokens, drafts, reuse, KV, recurrent
+    /// states and draft-head rows, and the temporary KV's memory is given back.</summary>
+    public static void ContinuesBitForBit(Engine engine, ITestOutputHelper output, bool keepReply)
+    {
+        int[] a = LongPrompts.Random(engine, 1, 400), title = LongPrompts.Random(engine, 2, 30);
+        (int[] Reply, float[] Logits, int Reused, SessionSnapshot State, int[] Next, int Drafted, int Accepted) Run(bool titles)
+        {
+            SmallStore(engine);
+            using Session s = engine.CreateSession();
+            int[] reply = Generate(s, a, 9);
+            if (titles)
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    int held = s.Kv.Length;
+                    ulong before = s.Kv.VramBytes, taken = Backend(engine)?.KvHeldBytes ?? 0;
+                    KvCache kv = s.Kv;
+                    Assert.Equal(6, Generate(s, title, 6).Length);
+                    Assert.Equal(held, s.LastStats.HeldTokens);
+                    Assert.Equal(0, s.LastStats.ParkedTokens + s.LastStats.ReusedTokens);
+                    Assert.Same(kv, s.Kv);
+                    Assert.Equal((0, held, before), (s.HeldTokens, s.Kv.Length, s.Kv.VramBytes));
+                    Assert.Equal(taken, Backend(engine)?.KvHeldBytes ?? 0);
+                }
+            }
+            int[] a2 = [.. a, .. keepReply ? reply : [], .. LongPrompts.Random(engine, 3, 20)];
+            float[] logits = (float[])s.Sync(a2, out int reused).Clone();
+            Assert.Equal(PrefixSource.Live, s.LastPrefixSource);
+            Assert.Equal(0, engine.PrefixStore!.Count);
+            SessionSnapshot state = s.Park();
+            int[] next = Generate(s, a2, 12);
+            return (reply, logits, reused, state, next, s.LastStats.DraftedTokens, s.LastStats.AcceptedDrafts);
+        }
+        var plain = Run(titles: false);
+        var held = Run(titles: true);
+        output.WriteLine($"reused {plain.Reused} of {a.Length}+{plain.Reply.Length}, drafted {plain.Drafted}, accepted {plain.Accepted}");
+        Assert.Equal(plain.Reply, held.Reply);
+        Assert.True(plain.Reused >= a.Length - Session.RecurrentCheckpointTail);
+        Assert.Equal(plain.Reused, held.Reused);
+        Assert.Equal(plain.Logits, held.Logits);
+        AssertSame(plain.State.Main, held.State.Main, "KV");
+        AssertSame(plain.State.Draft, held.State.Draft, "draft head");
+        Assert.Equal(plain.Next, held.Next);
+        Assert.Equal((plain.Drafted, plain.Accepted), (held.Drafted, held.Accepted));
+    }
+
+    public static GpuBackend? Backend(Engine engine) => engine.Model.Owned.OfType<GpuBackend>().FirstOrDefault();
+
+    /// <summary>A request that fails to hold, is cancelled in its prefill, or fails in its decode leaves the long conversation
+    /// where it was, with the memory of the temporary KV given back.</summary>
+    public static void FailuresGiveEverythingBack(Engine engine)
+    {
+        PrefixStore store = SmallStore(engine);
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 300), b = LongPrompts.Random(engine, 2, 40);
+        s.Sync(a, out _);
+        KvCache kv = s.Kv;
+        ulong taken = Backend(engine)?.KvHeldBytes ?? 0;
+        void Untouched()
+        {
+            Assert.Same(kv, s.Kv);
+            Assert.Equal((a.Length, 0), (s.Kv.Length, s.HeldTokens));
+            Assert.Equal(taken, Backend(engine)?.KvHeldBytes ?? 0);
+        }
+
+        // Cancelled between two layers of the prefill.
+        using var cts = new CancellationTokenSource();
+        engine.Model.Trace = (name, _) =>
+        {
+            Assert.Equal(a.Length, s.HeldTokens);
+            cts.Cancel();
+        };
+        Assert.ThrowsAny<OperationCanceledException>(() => Generate(s, b, 4, cts.Token));
+        engine.Model.Trace = null;
+        Untouched();
+
+        s.FailKvGrowthAtForTest = b.Length + 2;
+        Assert.Throws<ContextOverflowException>(() => Generate(s, b, 8));
+        s.FailKvGrowthAtForTest = null;
+        Untouched();
+
+        // The consumer stops early.
+        foreach (TokenPiece _ in s.Generate(b, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 8 }))
+        {
+            Assert.Equal(a.Length, s.HeldTokens);
+            break;
+        }
+        Untouched();
+        Assert.Equal(0, store.Count);
+
+        // No hold: the next step parks it.
+        s.FailHoldForTest = true;
+        Generate(s, b, 4);
+        Assert.Equal((0, a.Length), (s.LastStats.HeldTokens, s.LastStats.ParkedTokens));
+        Assert.Same(kv, s.Kv);
+        Assert.Equal(taken, Backend(engine)?.KvHeldBytes ?? 0);
+        s.Sync([.. a, .. b], out int reused);
+        Assert.Equal(PrefixSource.Restored, s.LastPrefixSource);
+        Assert.Equal(a.Length, reused);
+    }
+
+    /// <summary>A reply that outgrows the VRAM beside the held conversation goes on, bit for bit: the held one is parked and its
+    /// memory released.</summary>
+    public static void AReplyThatCannotGrowGoesOn(Engine engine)
+    {
+        PrefixStore store = SmallStore(engine);
+        int[] a = LongPrompts.Random(engine, 1, 300), b = LongPrompts.Random(engine, 2, 100);
+        int[] expected;
+        using (Session alone = engine.CreateSession())
+        {
+            expected = Generate(alone, b, 24);
+        }
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        KvCache kv = s.Kv;
+        s.FailSideGrowthAtForTest = b.Length + 9;
+        Assert.Equal(expected, Generate(s, b, 24));
+        Assert.Equal((a.Length, 0), (s.LastStats.HeldTokens, s.HeldTokens));
+        Assert.NotSame(kv, s.Kv);
+        Assert.Equal(a.Length, Assert.Single(store.Entries).Snapshot.Length);
+        s.FailSideGrowthAtForTest = null;
+        s.Sync([.. a, 7], out int reused);
+        Assert.Equal((PrefixSource.Restored, a.Length), (s.LastPrefixSource, reused));
+    }
+}
+
+/// <summary><see cref="HeldScenarios"/> and the rules of the hold on the CPU, on synthetic models (Qwen3.5: recurrent
+/// layers; Qwen3: KV only).</summary>
+public class HeldConversationTests(ITestOutputHelper output)
+{
+    private static Engine Load(string? model = null, Action<string>? log = null, bool kvFirst = true) =>
+        Engine.Load(model ?? SyntheticModels.Qwen35Moe, HeldScenarios.Options(ComputeDevice.Cpu, log: log) with { KvFirst = kvFirst });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ContinuesBitForBit(bool keepReply)
+    {
+        foreach (string model in (string[])[SyntheticModels.Qwen35Moe, SyntheticModels.Qwen3, SyntheticModels.MuseGlimmer])
+        {
+            using Engine engine = Load(model);
+            HeldScenarios.ContinuesBitForBit(engine, output, keepReply);
+        }
+    }
+
+    [Fact]
+    public void FailuresGiveEverythingBack()
+    {
+        using Engine engine = Load();
+        HeldScenarios.FailuresGiveEverythingBack(engine);
+    }
+
+    /// <summary>A sub-agent's turns stay in the temporary KV; the long conversation comes back with all of its tokens and
+    /// the sub-agent is parked, and comes back beside it.</summary>
+    [Fact]
+    public void ASubAgentKeepsTheTemporaryKvForItsTurns()
+    {
+        using Engine engine = Load();
+        PrefixStore store = HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 500), b = LongPrompts.Random(engine, 2, 150);
+        HeldScenarios.Generate(s, a, 4);
+        int held = s.Kv.Length;
+        int[] turn = b;
+        for (int i = 0; i < 3; i++)
+        {
+            int before = turn.Length;
+            HeldScenarios.Generate(s, turn, 4);
+            Assert.Equal(held, s.HeldTokens);
+            if (i > 0)
+            {
+                Assert.Equal(PrefixSource.Live, s.LastStats.PrefixSource);
+                Assert.True(s.LastStats.ReusedTokens >= before - 50 - Session.RecurrentCheckpointTail);
+            }
+            turn = [.. turn, .. LongPrompts.Random(engine, 10 + i, 50)];
+        }
+        Assert.Equal(0, store.Count);
+        int[] a2 = [.. a, .. LongPrompts.Random(engine, 3, 20)];
+        HeldScenarios.Generate(s, a2, 4);
+        Assert.Equal((0, PrefixSource.Live), (s.HeldTokens, s.LastStats.PrefixSource));
+        Assert.True(s.LastStats.ReusedTokens >= a.Length - Session.RecurrentCheckpointTail);
+        Assert.Single(store.Entries);
+
+        HeldScenarios.Generate(s, turn, 4);
+        Assert.Equal(PrefixSource.Restored, s.LastStats.PrefixSource);
+        Assert.Equal(s.LastStats.HeldTokens, s.HeldTokens);
+        Assert.True(s.HeldTokens >= a2.Length);
+    }
+
+    /// <summary>A request on the same long prefix as the held conversation does not cut it down to that prefix.</summary>
+    [Fact]
+    public void ASharedPrefixDoesNotCutTheHeldConversation()
+    {
+        using Engine engine = Load(SyntheticModels.Qwen3);
+        HeldScenarios.SmallStore(engine, budget: 1); // nothing can be parked
+        using Session s = engine.CreateSession();
+        int[] shared = LongPrompts.Random(engine, 1, 200);
+        int[] a = [.. shared, .. LongPrompts.Random(engine, 2, 300)];
+        s.Sync(a, out _);
+        foreach (int seed in (int[])[3, 4])
+        {
+            s.Sync([.. shared, .. LongPrompts.Random(engine, seed, 100)], out int _);
+            Assert.Equal(a.Length, s.HeldTokens);
+        }
+        s.Sync([.. a, 7], out int reused);
+        Assert.Equal((a.Length, 0), (reused, s.HeldTokens));
+    }
+
+    /// <summary>A request the temporary KV has no room for is served as without a hold, also when it outgrows it while
+    /// the long conversation is held: then its own state moves over through RAM.</summary>
+    [Fact]
+    public void ARequestOverTheRoomFallsThrough()
+    {
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using Engine engine = Load(SyntheticModels.Qwen3, log.Enqueue);
+        PrefixStore store = HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        KvCache kv = s.Kv;
+        long Room(int positions) => (long)(kv.SizeOfNew(positions) is var b ? b.Vram + b.Host : 0);
+        KvCache.StepForTest = 64;
+        try
+        {
+            int[] a = LongPrompts.Random(engine, 1, 500), b = LongPrompts.Random(engine, 2, 100);
+            s.Sync(a, out _);
+            s.SideKvRoomForTest = Room(128);
+            HeldScenarios.Generate(s, b, 64); // 164 positions
+            Assert.Equal((0, 0, a.Length), (s.HeldTokens, s.LastStats.HeldTokens, s.LastStats.ParkedTokens));
+            store.BudgetBytes = 0;
+            store.Clear(EvictionReason.OverBudget, []);
+            log.Clear();
+            s.Sync(a, out _);
+            HeldScenarios.Generate(s, b, 64);
+            string line = log.Last(l => l.Contains("dropped"));
+            Assert.StartsWith($"prefix-cache: dropped {a.Length} tokens", line);
+            Assert.Contains("not held in VRAM (a temporary KV of 164 tokens needs", line);
+            Assert.Contains("not parked (", line);
+
+            store.BudgetBytes = 2L << 30;
+            s.Sync(a, out _);
+            b = LongPrompts.Random(engine, 4, 100);
+            HeldScenarios.Generate(s, b, 8);
+            Assert.Equal(a.Length, s.HeldTokens);
+            int[] more = [.. b, .. LongPrompts.Random(engine, 3, 100)];
+            HeldScenarios.Generate(s, more, 8);
+            Assert.Equal((0, PrefixSource.Restored, b.Length), (s.HeldTokens, s.LastStats.PrefixSource, s.LastStats.ReusedTokens));
+            Assert.Same(kv, s.Kv);
+            Assert.Contains(store.Entries, e => e.Snapshot.Length == a.Length);
+        }
+        finally
+        {
+            KvCache.StepForTest = 0;
+        }
+    }
+
+    [Fact]
+    public void AReplyThatCannotGrowTakesTheHeldConversationsPlace()
+    {
+        using Engine engine = Load();
+        HeldScenarios.AReplyThatCannotGrowGoesOn(engine);
+    }
+
+    /// <summary>A small conversation is parked, and so is every one with KV first or the debug key off.</summary>
+    [Theory]
+    [InlineData(true, true, 1L << 30)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 0)]
+    public void OnlyALargeConversationIsHeldAndOnlyWithKvFirst(bool kvFirst, bool key, long holdMinBytes)
+    {
+        EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu);
+        using Engine engine = Engine.Load(SyntheticModels.Qwen3, o with { KvFirst = kvFirst, Debug = o.Debug with { PrefixHold = key } });
+        PrefixStore store = HeldScenarios.SmallStore(engine, holdMinBytes);
+        using Session s = engine.CreateSession();
+        s.Sync(LongPrompts.Random(engine, 1, 200), out _);
+        s.Sync(LongPrompts.Random(engine, 2, 40), out _);
+        Assert.Equal((0, 1), (s.HeldTokens, store.Count));
+    }
+
+    /// <summary>A rebuild, an unload and a clear end the hold: the long conversation is the one saved, and a temporary state
+    /// worth keeping joins the parked ones.</summary>
+    [Fact]
+    public void RebuildAndClearEndTheHold()
+    {
+        using Engine engine = Load();
+        PrefixStore store = HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 300), b = LongPrompts.Random(engine, 2, 100);
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        Assert.Equal(a.Length, s.HeldTokens);
+        engine.RebuildLayers(more: false, 0, "test");
+        Assert.Equal((0, a.Length), (s.HeldTokens, s.Kv.Length));
+        Assert.Equal(b.Length, Assert.Single(store.Entries).Snapshot.Length);
+        s.Sync([.. b, 7, 8], out _);
+        Assert.Equal((PrefixSource.Restored, a.Length), (s.LastPrefixSource, s.HeldTokens));
+        s.Clear();
+        Assert.Equal((0, 0), (s.HeldTokens, s.Kv.Length));
+    }
+
+    /// <summary>The same prompt as the held conversation's last one returns its logits without a forward pass.</summary>
+    [Fact]
+    public void TheSamePromptAgainNeedsNoForwardPass()
+    {
+        using Engine engine = Load();
+        HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 300);
+        float[] logits = s.Sync(a, out _);
+        s.Sync(LongPrompts.Random(engine, 2, 40), out _);
+        engine.Model.Trace = (name, _) => Assert.Fail(name);
+        Assert.Equal(logits, s.Sync(a, out int reused));
+        Assert.Equal(a.Length, reused);
+        engine.Model.Trace = null;
+    }
+}
+
+/// <summary><see cref="HeldScenarios"/> on the tiny Qwen4 on the CPU: recurrent layers, QSA and the MTP draft head.</summary>
+[Trait("Category", "Model")]
+public class HeldConversationMtpTests(ITestOutputHelper output)
+{
+    [SkippableFact]
+    public void TheDraftHeadContinuesBitForBit()
+    {
+        using Engine engine = Engine.Load(TestModels.Require(TestModels.Qwen4Tiny), HeldScenarios.Options(ComputeDevice.Cpu));
+        Assert.NotNull(engine.Model.Mtp);
+        HeldScenarios.ContinuesBitForBit(engine, output, keepReply: false);
+        HeldScenarios.ContinuesBitForBit(engine, output, keepReply: true);
+        HeldScenarios.FailuresGiveEverythingBack(engine);
+        HeldScenarios.AReplyThatCannotGrowGoesOn(engine);
+    }
+}
+
+/// <summary><see cref="HeldScenarios"/> on a D3D12 device: the recurrent states' VRAM, the draft head's feature store in
+/// VRAM, device loss.</summary>
+public abstract class HeldConversationDeviceChecks(DeviceFixture fixture, ITestOutputHelper output)
+{
+    protected Engine Load(string path, bool draftHead = true)
+    {
+        fixture.RequireAdapter();
+        EngineOptions o = HeldScenarios.Options(ComputeDevice.Gpu, fixture.AdapterIndex);
+        return Engine.Load(path, draftHead ? o : o with { Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off } });
+    }
+
+    protected void Check(string path)
+    {
+        using Engine engine = Load(path);
+        HeldScenarios.ContinuesBitForBit(engine, output, keepReply: false);
+        HeldScenarios.ContinuesBitForBit(engine, output, keepReply: true);
+        HeldScenarios.FailuresGiveEverythingBack(engine);
+        HeldScenarios.AReplyThatCannotGrowGoesOn(engine);
+        Assert.Equal(0UL, HeldScenarios.Backend(engine)!.KvHeldBytes);
+    }
+
+    [SkippableFact]
+    public void HybridContinuesBitForBitAndGivesTheVramBack() => Check(SyntheticModels.Qwen35Moe);
+
+    [SkippableFact]
+    public void KvOnlyContinuesBitForBitAndGivesTheVramBack() => Check(SyntheticModels.Qwen3);
+
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void TheDraftHeadContinuesBitForBit() => Check(TestModels.Require(TestModels.Qwen4Tiny));
+
+    [SkippableFact]
+    public void DeviceLossDropsBothStates()
+    {
+        using Engine engine = Load(SyntheticModels.Qwen35Moe, draftHead: false);
+        HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        Assert.True(s.Kv.IsRecurrent);
+        Assert.Equal(s.Kv.VramBytes, HeldScenarios.Backend(engine)!.KvHeldBytes);
+        int[] a = LongPrompts.Random(engine, 1, 300), b = LongPrompts.Random(engine, 2, 100);
+        s.Sync(a, out _);
+        HeldScenarios.Generate(s, b, 4);
+        Assert.Equal(a.Length, s.HeldTokens);
+        Assert.True(engine.SimulateDeviceLoss());
+        Assert.Throws<DeviceRemovedException>(() => HeldScenarios.Generate(s, [.. b, 7, 8], 4));
+        Assert.Equal(0, s.HeldTokens);
+        HeldScenarios.Generate(s, [.. a, 7], 4);
+        Assert.Equal((1, 0), (engine.Recoveries, s.LastStats.ReusedTokens));
+        Assert.Equal(s.Kv.VramBytes, HeldScenarios.Backend(engine)!.KvHeldBytes);
+    }
+}
+
+/// <summary><see cref="HeldConversationDeviceChecks"/> on WARP (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class HeldConversationWarpTests(WarpFixture fixture, ITestOutputHelper output) : HeldConversationDeviceChecks(fixture, output);
+
+/// <summary><see cref="HeldConversationDeviceChecks"/> on the hardware GPU, and on small real models.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class HeldConversationGpuTests(GpuFixture fixture, ITestOutputHelper output) : HeldConversationDeviceChecks(fixture, output)
+{
+    public static TheoryData<string> Models => new() { TestModels.Qwen4Wide, TestModels.Qwen35_08B, TestModels.Qwen3_06B };
+
+    [SkippableTheory]
+    [Trait("Category", "Model")]
+    [MemberData(nameof(Models))]
+    public void RealModelsContinueBitForBit(string model) => Check(TestModels.Require(model));
+
+    /// <summary>A share without room for a second set of recurrent states refuses the hold before anything is
+    /// allocated.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void RecurrentStatesOverTheShareRefuseTheHold()
+    {
+        using Engine engine = Load(TestModels.Require(TestModels.Qwen35_08B), draftHead: false);
+        GpuBackend gpu = HeldScenarios.Backend(engine)!;
+        HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 300);
+        s.Sync(a, out _);
+        gpu.KvShareBytes = gpu.KvHeldBytes + (1 << 20);
+        ulong before = gpu.KvHeldBytes;
+        HeldScenarios.Generate(s, LongPrompts.Random(engine, 2, 40), 4);
+        Assert.Equal((0, a.Length), (s.LastStats.HeldTokens, s.LastStats.ParkedTokens));
+        Assert.Equal(before, gpu.KvHeldBytes);
+    }
+}
+
+/// <summary>What a title-sized request costs a 16K-token conversation on the models agents use, with the conversation
+/// held, parked in RAM, and dropped (a RAM budget of 64 MiB). Prints the times; asserts only that
+/// the held conversation came back. The disk tier is
+/// off.</summary>
+public abstract class HeldConversationTiming(string model, ITestOutputHelper output)
+{
+    [SkippableTheory]
+    [InlineData("hold")]
+    [InlineData("park")]
+    [InlineData("drop")]
+    public void ATitleRequestBesideALongConversation(string mode)
+    {
+        Slow.Require();
+        GpuGate.Require();
+        TestModels.Require(model);
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using Engine engine = BigEngines.Load(model, new EngineOptions
+        {
+            Context = 65536, Device = ComputeDevice.Gpu, Log = log.Enqueue, PrefixCacheDiskBytes = 0,
+            PrefixCacheBytes = mode == "drop" ? 64L << 20 : 2L << 30, KvFirst = mode == "hold",
+        });
+        engine.PrefixStore = new PrefixStore(engine.PrefixStore!.BudgetBytes, new PrefixCacheOptions { HoldMinBytes = 0 });
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 16384);
+        GpuBackend gpu = HeldScenarios.Backend(engine)!;
+
+        int[] Turn(string what, int[] prompt, int max)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int[] reply = HeldScenarios.Generate(s, prompt, max);
+            GenerationStats t = s.LastStats;
+            output.WriteLine($"{mode} {what}: {sw.Elapsed.TotalSeconds:F2} s (swap {t.SwapSeconds:F2}, prefill {t.PrefillSeconds:F2}), " +
+                             $"prompt {t.PromptTokens}, reused {t.ReusedTokens} ({t.PrefixSource}), held {t.HeldTokens}, parked {t.ParkedTokens}, " +
+                             $"KV {gpu.KvHeldBytes >> 20} MiB");
+            return reply;
+        }
+
+        int[] reply = Turn("long prompt", a, 32);
+        int[] next = [.. a, .. reply];
+        for (int i = 0; i < 3; i++)
+        {
+            ulong kv = gpu.KvHeldBytes;
+            Turn($"title {i}", LongPrompts.Random(engine, 10 + i, 200), 32);
+            if (mode == "hold")
+            {
+                Assert.Equal(next.Length, s.LastStats.HeldTokens);
+                Assert.Equal(kv, gpu.KvHeldBytes);
+            }
+            next = [.. next, .. LongPrompts.Random(engine, 20 + i, 100)];
+            reply = Turn($"next turn {i}", next, 32);
+            if (mode == "hold")
+            {
+                Assert.Equal(PrefixSource.Live, s.LastStats.PrefixSource);
+            }
+            next = [.. next, .. reply];
+        }
+        foreach (string line in log.Where(l => l.StartsWith("prefix-cache:", StringComparison.Ordinal) ||
+                                               l.Contains("KV cache", StringComparison.Ordinal)))
+        {
+            output.WriteLine(line);
+        }
+    }
+}
+
+[Collection("gpu")]
+[Trait("Category", "Slow")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+public class HeldConversationTimingQwen35Tests(ITestOutputHelper output) : HeldConversationTiming(TestModels.Qwen35_9B, output);
+
+[Collection("gpu")]
+[Trait("Category", "Slow")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Model")]
+[Trait("Category", "Huge")]
+[Trait(HugeModel.Trait, HugeModel.Qwen4)]
+public class HeldConversationTimingQwen4Tests(ITestOutputHelper output) : HeldConversationTiming(TestModels.Qwen4_35B_A3B, output);

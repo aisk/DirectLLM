@@ -339,6 +339,32 @@ internal sealed class KvCache : IDisposable
         ? l.Bytes * (1 + CheckpointRing<object>.MaxCheckpoints) / CheckpointRing<object>.StateCopies
         : l.SaveBytes(length));
 
+    /// <summary>What a new cache of this shape and capacity takes: VRAM when created and with <paramref name="positions"/>
+    /// positions, and for the layers in host memory the commit of their whole capacity and the bytes written by that
+    /// many positions.</summary>
+    public NewCacheBytes SizeOfNew(int positions)
+    {
+        positions = Math.Min(Capacity, (Math.Max(1, positions) + Step - 1) / Step * Step);
+        ulong start = 0, grown = 0, commit = 0, host = 0;
+        foreach (IKvLayer l in _layers)
+        {
+            if (l.Device == "gpu")
+            {
+                start += (ulong)l.BytesAt(Math.Min(Capacity, l.Origin + Math.Min(Capacity, Step)));
+                grown += (ulong)l.BytesAt(Math.Min(Capacity, l.Origin + positions));
+            }
+            else
+            {
+                commit += (ulong)l.Bytes;
+                host += l.IsRecurrent ? (ulong)l.Bytes : (ulong)(l.Bytes * (double)positions / Capacity);
+            }
+        }
+        return new NewCacheBytes(start, grown, commit, host);
+    }
+
+    /// <summary>Bytes the layers in VRAM hold.</summary>
+    public ulong VramBytes => (ulong)_layers.Sum(l => l.Device == "gpu" ? l.Bytes : 0);
+
     /// <summary>True when some layer keeps a recurrent state (see <see cref="Truncate"/>).</summary>
     public bool IsRecurrent => _layers.Any(l => l?.IsRecurrent == true);
 
@@ -651,6 +677,13 @@ internal sealed class KvCache : IDisposable
 
         System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
+}
+
+/// <summary>Bytes of a new cache (<see cref="KvCache.SizeOfNew"/>).</summary>
+internal readonly record struct NewCacheBytes(ulong VramStart, ulong Vram, ulong HostCommit, ulong Host)
+{
+    public static NewCacheBytes operator +(NewCacheBytes a, NewCacheBytes b) =>
+        new(a.VramStart + b.VramStart, a.Vram + b.Vram, a.HostCommit + b.HostCommit, a.Host + b.Host);
 }
 
 /// <summary>The VRAM a growing <see cref="KvCache"/> borrows from the elastic memory (the expert cache) and returns.</summary>

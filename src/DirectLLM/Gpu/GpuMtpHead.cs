@@ -217,6 +217,18 @@ internal sealed unsafe class GpuMtpHead : IMtpHead
         d.Copy(_store.Slice((ulong)to * Row, Row), _eDev.Slice(0, Row));
     }
 
+    public float[] SaveFeatures(int count)
+    {
+        CheckSlots(0, count);
+        return _b.Device.Readback<float>(_store, count * FeatureWidth);
+    }
+
+    public void LoadFeatures(ReadOnlySpan<float> features)
+    {
+        CheckSlots(0, features.Length / FeatureWidth);
+        _b.Device.Upload(_store, features);
+    }
+
     public void Fill(ReadOnlySpan<int> tokens, ReadOnlySpan<int> slots, KvCache kv, CancellationToken ct = default) =>
         Run(tokens, slots, kv, decode: false, ct);
 

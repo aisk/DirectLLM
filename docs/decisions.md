@@ -765,6 +765,14 @@ From llama.cpp's server (`--cache-ram`, read at 196ccf48f) come saving before lo
 
 **What would change it.** Several users on one server, or a card with VRAM to spare and switches that are still felt: then a VRAM tier for prefixes ([Not built](design-prefix-cache.md#not-built)), whose expected gain is the upload, 0.15 to 0.5 s per switch.
 
+**Addendum (2027-01-02): a temporary KV beside a long conversation.** A conversation whose park would take more than 1 GiB, or more than the RAM budget, now stays in VRAM while a request that fits a quarter of the expert cache runs in a second KV ([design-prefix-cache.md](design-prefix-cache.md#held-conversations)). The table's objections were to a second KV that is always there; this one exists for one request or one sub-agent, and only where the park is large or impossible. On a hybrid model with little RAM the budget is smaller than a long conversation, which was then dropped and read again in full. Choices:
+
+- The held conversation is a candidate only for prompts that continue it. A parked entry can serve any prefix because it is a copy; going back to the held one truncates it.
+- A conversation that an entry covers is not held: only the upload would be saved, for pages of the expert cache.
+- The recurrent states now count in the sessions' VRAM (`GpuBackend.KvHeldBytes`) like rows. The plan's share always contained them, but their 8 copies per layer (about 500 MiB on the 35B hybrids) were allocated outside it, so a second KV would have passed the check without any page released. A hybrid's growing KV therefore takes expert-cache pages that much earlier, as the plan assumed.
+
+The times on real models are not measured yet.
+
 ## Prefix cache: park at a divergence inside the previous prompt
 **Decision (2026-12-13).** The live conversation is parked when a request would drop 512 tokens or more of it, unless the prompt diverges only after the previous prompt (less 64 tokens), that is in the previous reply.
 

@@ -129,7 +129,7 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { PrefixCache = Bool(v) }, IsFlag = true },
         new("prefix-anchors", "on / off", "on", "the prefix cache's anchors: copies of a hybrid model's recurrent states at the end of the system block, every 4096 tokens and where a divergence was seen, so another conversation on the same prefix resumes there instead of at 0")
             { Apply = (t, v) => t with { PrefixAnchors = Bool(v) }, IsFlag = true },
-        new("prefix-hold", "on / off", "on", "hold a long conversation in VRAM while a short request runs beside it (not built yet: no effect); off parks it in RAM as before")
+        new("prefix-hold", "on / off", "on", "hold a long conversation in VRAM while a short request runs beside it in a temporary KV; off parks it in RAM whatever its size")
             { Apply = (t, v) => t with { PrefixHold = Bool(v) }, IsFlag = true },
         new("prefix-disk", "on / off", "on", "the prefix cache's disk tier: long prefixes kept on disk across restarts (its budget: --prefix-cache-disk, its folder: --prefix-cache-dir); off reads and writes nothing whatever the budget")
             { Apply = (t, v) => t with { PrefixDisk = Bool(v) }, IsFlag = true },

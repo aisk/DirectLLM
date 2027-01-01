@@ -66,8 +66,9 @@ internal sealed class Transformer : IDisposable
 
     /// <summary>A KV cache of <paramref name="capacity"/> positions. When its VRAM cannot be allocated, expert-cache
     /// pages are released (<see cref="Runtime.Memory.MemoryGovernor.Release"/>) one at a time and the allocation is
-    /// retried: a cached copy of file data gives way to session state.</summary>
-    public KvCache CreateKvCache(int capacity)
+    /// retried: a cached copy of file data gives way to session state. Without <paramref name="reclaim"/> the first
+    /// failure is the caller's (who freed what the cache needs before).</summary>
+    public KvCache CreateKvCache(int capacity, bool reclaim = true)
     {
         while (true)
         {
@@ -75,7 +76,7 @@ internal sealed class Transformer : IDisposable
             {
                 return new KvCache(Attention, capacity) { Reclaim = KvReclaim };
             }
-            catch (Gpu.OutOfVideoMemoryException e) when (
+            catch (Gpu.OutOfVideoMemoryException e) when (reclaim &&
                 (KvReclaim?.Reclaim(1, $"a new KV cache: {e.Message}") ?? Memory?.Release(1, $"a new KV cache: {e.Message}")) > 0)
             {
             }

@@ -1,0 +1,344 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime.Memory;
+using DirectLLM.Runtime.PrefixCache;
+
+namespace DirectLLM.Runtime;
+
+// Session: a long conversation held in VRAM while shorter requests run in a temporary KV beside it
+// (docs/design-prefix-cache.md, "Held conversations").
+public sealed partial class Session
+{
+    /// <summary>A conversation set aside in VRAM: the session's fields of its state, untouched until they come back. The
+    /// session's current state is then the temporary KV, which is truncated, parked, restored into and replaced like any
+    /// live state.</summary>
+    private sealed record HeldState(KvCache Kv, MtpSpeculator? Spec, List<PrefixAnchor> Anchors, int PromptLength,
+        bool NoDisk, float[]? LastLogits);
+
+    private HeldState? _held;
+
+    /// <summary>The policy's entry id of the held conversation.</summary>
+    private const long HeldEntryId = -2;
+
+    /// <summary>Reply tokens a temporary KV is sized for when the request sets no lower limit.</summary>
+    private const int HoldReplyTokens = 4096;
+
+    /// <summary>Tokens of the conversation held in VRAM beside the current state; 0 when none is.</summary>
+    internal int HeldTokens => _held?.Kv.Length ?? 0;
+
+    /// <summary>Test hook: the bytes a temporary KV may take, in VRAM and RAM (null: what the devices have).</summary>
+    internal long? SideKvRoomForTest { get; set; }
+
+    /// <summary>Test hook: the next hold fails once its temporary KV is allocated, as an allocation would.</summary>
+    internal bool FailHoldForTest { get; set; }
+
+    /// <summary>Test hook: the temporary KV cannot grow past this many tokens, as when no video memory is left.</summary>
+    internal int? FailSideGrowthAtForTest { get; set; }
+
+    private GpuBackend? GpuOfModel => _engine.Model.Owned.OfType<GpuBackend>().FirstOrDefault();
+
+    /// <summary>Positions a temporary KV needs for a prompt of <paramref name="prompt"/> tokens, its reply and the state
+    /// of <paramref name="restore"/> tokens it may be restored from.</summary>
+    private int SidePositions(int prompt, int? maxTokens, int restore) =>
+        (int)Math.Min(_kv.Capacity, Math.Max((long)prompt + Math.Clamp(maxTokens ?? HoldReplyTokens, 0, HoldReplyTokens), restore));
+
+    /// <summary>Whether the live state, which a request replaces, should rather be held in VRAM than parked: it is large
+    /// (<see cref="PrefixCacheOptions.HoldMinBytes"/>) or over the budget. Not when it can be parked and the request
+    /// would reuse so much of it (an agent's long system block) that reading that again in the temporary KV takes longer
+    /// than the park and the restore.</summary>
+    private bool PrefersHold(PrefixStore store, in Lookup l)
+    {
+        if (!_engine.Options.KvFirst || !_engine.Options.Debug.PrefixHold ||
+            l.Live.Bytes <= Math.Min(store.BudgetBytes, store.Options.HoldMinBytes))
+        {
+            return false;
+        }
+        int reused = l.CachePrompt ? l.Live.Keep - l.BestEntryKeep : 0;
+        PrefixRates rates = _engine.PrefixRates;
+        return !l.Decision.ParkLive || reused <= 0 || PrefixScore.Prefill(reused, rates.PrefillTokensPerSecond) <=
+            2 * PrefixScore.Transfer(l.Live.Bytes, rates.UploadBytesPerSecond);
+    }
+
+    /// <summary>Why a temporary KV of <paramref name="positions"/> positions does not fit beside the long conversation, or
+    /// null. With a conversation held already, the temporary KV exists and only its growth counts.</summary>
+    private string? SideKvRefusal(PrefixStore store, int positions)
+    {
+        NewCacheBytes need = SideKvBytes(positions);
+        ulong has = _held is null ? 0 : _kv.VramBytes + (_spec?.Kv.VramBytes ?? 0);
+        ulong vram = need.Vram > has ? need.Vram - has : 0;
+        if (SideKvRoomForTest is { } test)
+        {
+            return need.Vram + need.Host <= (ulong)test ? null : TooLarge(need.Vram + need.Host, (ulong)test);
+        }
+        if (vram > 0 && GpuOfModel is { } gpu)
+        {
+            // A plan that lends nothing keeps the whole KV of the conversation free; the temporary KV leaves it that.
+            ulong owed = 0;
+            if (_engine.Placement is { KvLendsToCache: false } plan)
+            {
+                ulong held = gpu.KvHeldBytes - has, planned = plan.KvBytes + plan.MtpKvBytes;
+                owed = planned > held ? planned - held : 0;
+            }
+            ulong room = gpu.SideKvRoom(owed);
+            if (vram > room)
+            {
+                return TooLarge(vram, room);
+            }
+        }
+        if (_held is null && need.HostCommit > 0 && SystemMemory.Query() is { Total: > 0 } ram)
+        {
+            ulong reserve = store.Options.CommitReserve, available = ram.Available + ram.SharedWorkingSet;
+            if (ram.CommitAvailable < need.HostCommit + reserve || available < need.Host + reserve)
+            {
+                return $"its layers in RAM need {Gib((long)need.HostCommit)} of commit and {Gib((long)need.Host)} of memory above " +
+                       $"the {Gib((long)reserve)} reserve, {Gib((long)ram.CommitAvailable)} and {Gib((long)available)} are available";
+            }
+        }
+        return null;
+
+        string TooLarge(ulong bytes, ulong room) =>
+            $"a temporary KV of {positions} tokens needs {bytes >> 20} MiB, {room >> 20} MiB may be taken";
+    }
+
+    private NewCacheBytes SideKvBytes(int positions) =>
+        _kv.SizeOfNew(positions) + (_spec?.Kv.SizeOfNew(positions) ?? default);
+
+    /// <summary>Under the gate: sets the live conversation aside in VRAM and makes an empty temporary KV of
+    /// <paramref name="positions"/> positions the current state. Returns null, or why it cannot; then nothing changed
+    /// and what the attempt took is given back.</summary>
+    private string? TryHold(PrefixStore store, int positions)
+    {
+        if (SideKvRefusal(store, positions) is { } refusal)
+        {
+            return refusal;
+        }
+        Transformer model = _engine.Model;
+        GpuBackend? gpu = GpuOfModel;
+        ulong released = 0;
+        KvCache? kv = null;
+        MtpSpeculator? spec = null;
+        bool done = false;
+        try
+        {
+            // The long conversation's work goes out first: discarded work of the temporary KV must not take it along, and
+            // its feature rows are read back.
+            model.FlushDevices();
+            // What the cache takes at once (8 copies of every recurrent state) is freed before it is allocated.
+            ulong start = SideKvBytes(positions).VramStart;
+            if (gpu is not null && gpu.KvShortfall(start) is > 0 and var missing)
+            {
+                released = model.KvReclaim?.Reclaim(missing, "a temporary KV beside a long conversation") ?? 0;
+                if (gpu.KvShortfall(start) > 0)
+                {
+                    return $"{start >> 20} MiB of video memory could not be freed";
+                }
+            }
+            kv = model.CreateKvCache(_kv.Capacity, reclaim: false);
+            spec = CreateSpeculator(kv);
+            if (FailHoldForTest)
+            {
+                FailHoldForTest = false;
+                throw new OutOfVideoMemoryException("a failure injected by a test");
+            }
+            // All of it now: a growth refused later would fail the request, here the conversation is parked instead.
+            kv.Reserve(positions);
+            spec?.Reserve(positions);
+            _spec?.SetAside();
+            done = true;
+        }
+        catch (Exception e) when (e is OutOfVideoMemoryException or OutOfMemoryException or ContextOverflowException)
+        {
+            return e.Message;
+        }
+        finally
+        {
+            if (!done)
+            {
+                spec?.Dispose();
+                kv?.Dispose();
+                if (gpu is { Device.IsLost: false } && (released > 0 || kv is not null))
+                {
+                    model.KvReclaim?.Returned(released);
+                }
+            }
+        }
+        _held = CurrentState();
+        UseState(new HeldState(kv, spec, [], 0, false, null));
+        _engine.Log($"prefix-cache: holding {_held.Kv.Length} tokens in VRAM, this request runs in a temporary KV " +
+                    $"({(SideKvBytes(positions) is var size ? size.Vram + size.Host : 0) >> 20} MiB)");
+        return null;
+    }
+
+    /// <summary>The session's fields of its current state. A shared logits buffer is copied: the next decode step writes
+    /// it.</summary>
+    private HeldState CurrentState() => new(_kv, _spec, _anchors, _livePromptLength, _liveNoDisk,
+        _lastLogitsShared ? (float[]?)_lastLogits?.Clone() : _lastLogits);
+
+    private void UseState(HeldState s)
+    {
+        (_kv, _spec, _anchors) = (s.Kv, s.Spec, s.Anchors);
+        (_livePromptLength, _liveNoDisk) = (s.PromptLength, s.NoDisk);
+        (_lastLogits, _lastLogitsShared) = (s.LastLogits, false);
+    }
+
+    /// <summary>Before a forward pass of <paramref name="tokens"/> tokens: when the temporary KV cannot grow for it (a reply
+    /// past what it was sized for), the held conversation gives way, so the request never fails for a hold: it is parked in
+    /// RAM if it fits there and its VRAM is released.</summary>
+    private void GrowBesideHeld(int tokens)
+    {
+        if (_held is not { } held)
+        {
+            return;
+        }
+        int positions = _kv.Length + tokens;
+        try
+        {
+            if (positions > FailSideGrowthAtForTest)
+            {
+                throw new ContextOverflowException("a failure injected by a test");
+            }
+            _kv.Reserve(positions);
+            _spec?.Reserve(positions);
+            return;
+        }
+        catch (ContextOverflowException e)
+        {
+            _engine.Log($"prefix-cache: the held conversation gives way ({e.Message})");
+        }
+        _engine.Model.FlushDevices();
+        _spec?.SetAside();
+        HeldState side = CurrentState();
+        UseState(held);
+        try
+        {
+            if (_engine.PrefixStore is { } store)
+            {
+                _spec?.Resume();
+                var evicted = new List<Eviction>();
+                var ev = new PrefixEvent();
+                ParkCurrent(store, null, evicted, ref ev);
+                LogEvictions(evicted);
+                _engine.Model.FlushDevices();
+            }
+        }
+        finally
+        {
+            _held = CurrentState();
+            UseState(side);
+            DropHeld();
+        }
+        _spec?.Resume();
+    }
+
+    /// <summary>Under the gate: releases the temporary KV and makes the held conversation the current state again.</summary>
+    private void ReturnToHeld()
+    {
+        HeldState held = _held!;
+        ulong vram = _kv.VramBytes + (_spec?.Kv.VramBytes ?? 0);
+        SetLiveAnchors([]);
+        (KvCache kv, MtpSpeculator? spec) = (_kv, _spec);
+        UseState(held);
+        _held = null;
+        try
+        {
+            // Recorded work still reads the temporary KV's buffers and writes the head's features.
+            _engine.Model.FlushDevices();
+        }
+        finally
+        {
+            spec?.Dispose();
+            kv.Dispose();
+        }
+        _spec?.Resume();
+        if (_kv.IsRecurrent && !_kv.HoldsLength)
+        {
+            Truncate(_kv.Length);
+        }
+        if (vram > 0)
+        {
+            _engine.Model.KvReclaim?.Returned(vram);
+        }
+        _engine.Log($"prefix-cache: back on the held conversation ({_kv.Length} tokens, kept in VRAM)");
+    }
+
+    /// <summary>Under the gate: ends a hold, if there is one, with the temporary state parked in RAM when it is long
+    /// enough.</summary>
+    private void EndHold()
+    {
+        if (_held is null)
+        {
+            return;
+        }
+        if (_engine.PrefixStore is { } store && _kv.Length >= store.Options.MinParkTokens)
+        {
+            var evicted = new List<Eviction>();
+            var ev = new PrefixEvent();
+            ParkCurrent(store, null, evicted, ref ev);
+            LogEvictions(evicted);
+        }
+        ReturnToHeld();
+    }
+
+    /// <summary>Parks the current state unless an entry covers it or it is over the budget.</summary>
+    private void ParkCurrent(PrefixStore store, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev)
+    {
+        long bytes = ParkBytes();
+        if (store.Entries.Any(e => CoversLive(e.Snapshot, store.Options.ContinuationSlack)))
+        {
+            return;
+        }
+        string? refusal = bytes > store.BudgetBytes ? OverBudget(bytes, store) : ParkLive(store, bytes, target, evicted, ref ev);
+        if (refusal is not null)
+        {
+            _engine.Log($"prefix-cache: dropped {_kv.Length} tokens: not parked ({refusal})");
+        }
+    }
+
+    /// <summary>At the end of a request, also a failed or cancelled one: a temporary state too short to park (a title) goes at
+    /// once and the held conversation is current again; a longer one (a sub-agent's) stays for its next turn.</summary>
+    private void EndTurn()
+    {
+        if (_held is null)
+        {
+            return;
+        }
+        using (_engine.Gate.Enter())
+        {
+            if (_disposed || _held is null || _engine.DisposeToken.IsCancellationRequested)
+            {
+                return; // the engine is going or gone: the session's Dispose releases both states
+            }
+            if (_engine.IsDeviceLost || _generation != _engine.Generation)
+            {
+                DropHeld(); // gone with the device
+            }
+            else if (_engine.PrefixStore is not { } store || _kv.Length < store.Options.MinParkTokens)
+            {
+                try
+                {
+                    ReturnToHeld();
+                }
+                catch (DeviceRemovedException)
+                {
+                    // The next forward pass finds the device lost and recovers it.
+                }
+            }
+        }
+    }
+
+    /// <summary>Releases the held conversation (its device was lost, or the session ends).</summary>
+    private void DropHeld()
+    {
+        if (_held is not { } held)
+        {
+            return;
+        }
+        _held = null;
+        foreach (PrefixAnchor a in held.Anchors)
+        {
+            _engine.PrefixStore?.ReleaseLive(a);
+        }
+        held.Spec?.Dispose();
+        held.Kv.Dispose();
+    }
+}

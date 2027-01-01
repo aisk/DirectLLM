@@ -230,6 +230,10 @@ public sealed partial class Session
     {
         using (_engine.Gate.Enter())
         {
+            if (!_disposed && _generation == _engine.Generation)
+            {
+                EndHold(); // the long conversation is the one written; the other joins the parked ones
+            }
             if (_disposed || _generation != _engine.Generation || _kv.Length == 0 || _liveNoDisk ||
                 _engine.DiskStore is not { } disk || (Triggers & DiskTriggers.Unload) == 0)
             {

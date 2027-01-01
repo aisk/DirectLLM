@@ -661,6 +661,32 @@ internal sealed unsafe class GpuBackend : IHiddenStateDevice, ISuperBatchDevice,
     public bool KvShareFits(ulong bytes) =>
         KvShareBytes == 0 || KvHeldBytes + (KvShareOthers?.Invoke() ?? 0) + bytes <= KvShareBytes;
 
+    /// <summary>VRAM that must be freed before <paramref name="bytes"/> more fit in <see cref="KvShareBytes"/> and the
+    /// budget (0: they fit now).</summary>
+    public ulong KvShortfall(ulong bytes)
+    {
+        ulong held = KvHeldBytes + (KvShareOthers?.Invoke() ?? 0) + bytes;
+        ulong share = KvShareBytes > 0 && held > KvShareBytes ? held - KvShareBytes : 0;
+        (ulong usage, ulong budget, _) = Device.VideoMemory();
+        return Math.Max(share, budget > 0 && usage + bytes > budget ? usage + bytes - budget : 0);
+    }
+
+    /// <summary>The most VRAM a temporary KV beside a held conversation may take: a quarter of the expert cache that
+    /// lends to the KV, and a quarter of what is free after <paramref name="owed"/>, which the plan keeps for the held
+    /// conversation's growth.</summary>
+    public ulong SideKvRoom(ulong owed)
+    {
+        ulong cache = KvShareOthers?.Invoke() ?? 0;
+        (ulong usage, ulong budget, _) = Device.VideoMemory();
+        ulong free = budget > usage ? budget - usage : 0;
+        if (KvShareBytes > 0)
+        {
+            ulong held = KvHeldBytes + cache;
+            free = Math.Min(free, KvShareBytes > held ? KvShareBytes - held : 0);
+        }
+        return cache / 4 + (free > owed ? free - owed : 0) / 4;
+    }
+
     /// <summary>A cache layer allocates <paramref name="bytes"/>: checks <see cref="KvShareBytes"/> and the
     /// budget (<see cref="CheckKvBudget"/>), then counts them.</summary>
     public void TakeKv(ulong bytes)

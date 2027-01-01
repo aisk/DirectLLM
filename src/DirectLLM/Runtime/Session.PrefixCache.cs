@@ -18,6 +18,7 @@ internal readonly record struct PrefixEvent
     public long EvictedTokens { get; init; }
     public int LostTokens { get; init; }
     public double SwapSeconds { get; init; }
+    public int HeldTokens { get; init; }
     public int AnchorTokens { get; init; }
     public double DiskReadSeconds { get; init; }
     public long WrittenBytes { get; init; }
@@ -35,29 +36,49 @@ public sealed partial class Session
 
     /// <summary>Anchors on the live cache's prefix (positions up to its length), ascending: resume points beside the
     /// recurrent checkpoints, held in the store's anchor set.</summary>
-    private readonly List<PrefixAnchor> _anchors = new();
+    private List<PrefixAnchor> _anchors = [];
 
-    /// <summary>Under the gate, in <see cref="Sync"/> before the truncation: parks the live state when the prompt
-    /// would throw away a conversation worth keeping, and restores an entry that keeps more of the prompt than the
-    /// live state (<see cref="PrefixCachePolicy.Decide"/>). Returns the common prefix of the prompt and the live
-    /// cache afterwards (0 when <paramref name="cachePrompt"/> is false).</summary>
-    private int ConsultPrefixCache(PrefixStore store, IReadOnlyList<int> tokens, PromptMedia? media, int lcp,
-        bool cachePrompt)
+    /// <summary>What a prompt finds: the live state, the candidates it could be restored from and the policy's choice.</summary>
+    private readonly record struct Lookup(LiveView Live, List<EntryView> Entries, List<PrefixEntry> Covering,
+        DiskCandidate? Disk, int BestCommon, bool CachePrompt, PrefixDecision Decision)
+    {
+        /// <summary>The most tokens of the prompt an entry keeps.</summary>
+        public int BestEntryKeep => Entries.Count == 0 ? 0 : Entries.Max(e => e.Keep);
+    }
+
+    /// <summary>Host bytes a park of the live state would take (an estimate).</summary>
+    private long ParkBytes() =>
+        _kv.Length == 0 ? 0 : _kv.SaveBytes(_kv.Length) + (_spec?.Kv.SaveBytes(_spec.Kv.Length) ?? 0);
+
+    /// <summary>Compares the prompt with the live state, the held conversation, the parked ones and the disk, and asks
+    /// <see cref="PrefixCachePolicy.Decide"/>.</summary>
+    private Lookup Look(PrefixStore store, ReadOnlySpan<int> prompt, PromptMedia? media, int lcp, bool cachePrompt)
     {
         PrefixCacheOptions o = store.Options;
-        _restoreMedia = null;
-        _restoredFromDisk = false;
         _divergence = 0;
-        int n = tokens.Count;
-        ReadOnlySpan<int> prompt = AsSpan(tokens, out int[]? copy);
+        int n = prompt.Length;
         int common = Math.Min(lcp, n - 1);
-        var entries = new List<EntryView>(store.Count);
+        var entries = new List<EntryView>(store.Count + 2);
         int bestCommon = common;
         // Diverged: the prompt shares a prefix with a state and leaves it before that state's prompt ends (not a
         // continuation): two conversations met there (T2's second sighting).
         if (common < _livePromptLength - o.ContinuationSlack && common < _kv.Length)
         {
             _divergence = common;
+        }
+        if (_held is { } held)
+        {
+            int c = Math.Min(CommonPrefix(held.Kv, prompt, media), n - 1);
+            bestCommon = Math.Max(bestCommon, c);
+            if (c < held.PromptLength - o.ContinuationSlack && c < held.Kv.Length)
+            {
+                // Another conversation on the same prefix: going back would cut the held one down to it.
+                _divergence = Math.Max(_divergence, c);
+            }
+            else
+            {
+                entries.Add(new EntryView(HeldEntryId, Math.Max(held.Kv.SettledLength(c), AnchorAt(held.Anchors, c)?.Position ?? 0)));
+            }
         }
         foreach (PrefixEntry e in store.Entries)
         {
@@ -69,12 +90,11 @@ public sealed partial class Session
             }
             entries.Add(new EntryView(e.Id, e.Snapshot.SettledLength(c)));
         }
-        long bytes = _kv.Length == 0 ? 0 : _kv.SaveBytes(_kv.Length) + (_spec?.Kv.SaveBytes(_spec.Kv.Length) ?? 0);
         List<PrefixEntry> covering = _kv.Length > 0
             ? store.Entries.Where(e => CoversLive(e.Snapshot, o.ContinuationSlack)).ToList()
             : [];
         int liveKeep = Math.Max(_kv.SettledLength(common), LiveAnchorAt(common)?.Position ?? 0);
-        var live = new LiveView(_kv.Length, liveKeep, common, _livePromptLength, bytes, covering.Count > 0);
+        var live = new LiveView(_kv.Length, liveKeep, common, _livePromptLength, ParkBytes(), covering.Count > 0);
         DiskCandidate? disk = cachePrompt
             ? PlanDisk(store, Math.Max(liveKeep, entries.Count == 0 ? 0 : entries.Max(e => e.Keep)), n)
             : null;
@@ -83,14 +103,63 @@ public sealed partial class Session
             entries.Add(new EntryView(DiskEntryId, dc.Position));
         }
         PrefixDecision d = PrefixCachePolicy.Decide(live, entries, cachePrompt, store.BudgetBytes, o);
-        PrefixEntry? target = d.RestoreEntryId is 0 or DiskEntryId ? null : store.Entries.First(e => e.Id == d.RestoreEntryId);
+        return new Lookup(live, entries, covering, disk, bestCommon, cachePrompt, d);
+    }
+
+    private static PrefixEntry? Target(PrefixStore store, in Lookup l)
+    {
+        long id = l.Decision.RestoreEntryId;
+        return id <= 0 ? null : store.Entries.First(e => e.Id == id);
+    }
+
+    /// <summary>Under the gate, in <see cref="Sync"/> before the truncation: goes back to the held conversation when the
+    /// prompt continues it, keeps the live state when the prompt would throw away a conversation worth keeping
+    /// (<see cref="Displace"/>), and restores an entry that keeps more of the prompt than the live state
+    /// (<see cref="PrefixCachePolicy.Decide"/>). Returns the common prefix of the prompt and the live cache afterwards
+    /// (0 when <paramref name="cachePrompt"/> is false). <paramref name="maxTokens"/>: the request's reply limit.</summary>
+    private int ConsultPrefixCache(PrefixStore store, IReadOnlyList<int> tokens, PromptMedia? media, int lcp,
+        bool cachePrompt, int? maxTokens)
+    {
+        _restoreMedia = null;
+        _restoredFromDisk = false;
+        int n = tokens.Count;
+        ReadOnlySpan<int> prompt = AsSpan(tokens, out int[]? copy);
         var evicted = new List<Eviction>();
         var ev = new PrefixEvent();
         var sw = Stopwatch.StartNew();
-        if (d.ParkLive || d.NotParked == "over budget")
+        Lookup l = Look(store, prompt, media, lcp, cachePrompt);
+        bool mayHold = true;
+        if (_held is not null)
         {
-            ev = Displace(store, d, bytes, target, evicted, ev);
+            bool back = l.Decision.RestoreEntryId == HeldEntryId;
+            string? tooLarge = back ? null : SideKvRefusal(store, SidePositions(n, maxTokens, RestoreLength(store, l)));
+            if (back || tooLarge is not null)
+            {
+                if (tooLarge is not null)
+                {
+                    _engine.Log($"prefix-cache: the held conversation gives way ({tooLarge})");
+                    mayHold = false;
+                }
+                // A request that outgrew the temporary KV may continue the state in it: that comes back from RAM.
+                if (_kv.Length >= store.Options.MinParkTokens)
+                {
+                    ParkCurrent(store, null, evicted, ref ev);
+                }
+                ReturnToHeld();
+                l = Look(store, prompt, media, LiveCommonPrefix(tokens, media), cachePrompt);
+            }
         }
+        if (l.Decision.ParkLive || l.Decision.NotParked == "over budget")
+        {
+            int positions = SidePositions(n, maxTokens, RestoreLength(store, l));
+            if (Displace(store, l, mayHold && _held is null ? positions : null, evicted, ref ev))
+            {
+                l = Look(store, prompt, media, 0, cachePrompt); // against the empty temporary KV
+            }
+        }
+        PrefixDecision d = l.Decision;
+        PrefixEntry? target = Target(store, l);
+        (List<EntryView> entries, int liveKeep, int bestCommon) = (l.Entries, l.Live.Keep, l.BestCommon);
         if (target is not null)
         {
             double t0 = sw.Elapsed.TotalSeconds;
@@ -116,12 +185,12 @@ public sealed partial class Session
         }
         else if (d.RestoreEntryId == DiskEntryId)
         {
-            ev = RestoreFromDisk(store, disk!.Value, prompt, media, liveKeep, ev);
+            ev = RestoreFromDisk(store, l.Disk!.Value, prompt, media, liveKeep, ev);
         }
         else if (cachePrompt && liveKeep > 0)
         {
             // The request reuses the live state: a use of the entries that hold it.
-            foreach (PrefixEntry e in covering)
+            foreach (PrefixEntry e in l.Covering)
             {
                 store.Use(e);
             }
@@ -176,29 +245,53 @@ public sealed partial class Session
     /// <summary>The length of the last restored entry (for its log line).</summary>
     private int _restoreLength;
 
-    /// <summary>The request makes the live state lose a conversation worth keeping: the first step that can keep it
-    /// does, and when none can it is dropped with the reason in the log. Today the only step is parking it in RAM;
-    /// holding it in VRAM comes before that and writing it to disk (<see cref="DiskTriggers.Replaced"/>) after.</summary>
-    private PrefixEvent Displace(PrefixStore store, PrefixDecision d, long bytes, PrefixEntry? target,
-        List<Eviction> evicted, PrefixEvent ev)
+    /// <summary>The length of the state the prompt would be restored from into an empty cache, 0 when none is worth it.</summary>
+    private static int RestoreLength(PrefixStore store, in Lookup l)
     {
-        if (d.ParkLive)
-        {
-            return ParkLive(store, bytes, target, evicted, ev);
-        }
-        _engine.Log($"prefix-cache: not parked ({Gib(bytes)} is over the {Gib(store.BudgetBytes)} budget)");
-        return ev;
+        EntryView best = l.Entries.Where(e => e.Id != HeldEntryId).OrderByDescending(e => e.Keep).FirstOrDefault();
+        return best.Keep < store.Options.MinRestoreGain ? 0
+            : best.Id == DiskEntryId ? best.Keep : store.Entries.First(e => e.Id == best.Id).Snapshot.Length;
     }
 
+    /// <summary>The request makes the live state lose a conversation worth keeping: the steps that can keep it, in order,
+    /// until one does: hold it in VRAM and run the request in a temporary KV of <paramref name="sidePositions"/>
+    /// positions (null: not now), park it in RAM. When none can, the conversation is dropped with one log line that gives
+    /// every step's reason. True when it was held: the current state is an empty cache then, and the lookup is stale. A
+    /// state that an entry covers does not get here: its copy in RAM brings it back without a page of the expert
+    /// cache.</summary>
+    private bool Displace(PrefixStore store, in Lookup l, int? sidePositions, List<Eviction> evicted, ref PrefixEvent ev)
+    {
+        var refused = new List<string>();
+        if (sidePositions is { } positions && PrefersHold(store, l))
+        {
+            if (TryHold(store, positions) is not { } notHeld)
+            {
+                ev = ev with { HeldTokens = HeldTokens };
+                return true;
+            }
+            refused.Add($"not held in VRAM ({notHeld})");
+        }
+        string? notParked = l.Decision.ParkLive ? ParkLive(store, l.Live.Bytes, Target(store, l), evicted, ref ev)
+            : OverBudget(l.Live.Bytes, store);
+        if (notParked is null)
+        {
+            return false;
+        }
+        refused.Add($"not parked ({notParked})");
+        _engine.Log($"prefix-cache: dropped {l.Live.Length - (l.Decision.RestoreEntryId != 0 || !l.CachePrompt ? 0 : l.Live.Keep)} tokens: {string.Join("; ", refused)}");
+        return false;
+    }
+
+    private static string OverBudget(long bytes, PrefixStore store) => $"{Gib(bytes)} is over the {Gib(store.BudgetBytes)} budget";
+
     /// <summary>Parks the live state as the newest entry, after making room for it in RAM (<see cref="MakeRoom"/>);
-    /// <paramref name="target"/> (the entry about to be restored) is not evicted.</summary>
-    private PrefixEvent ParkLive(PrefixStore store, long bytes, PrefixEntry? target, List<Eviction> evicted,
-        PrefixEvent ev)
+    /// <paramref name="target"/> (the entry about to be restored) is not evicted. Returns null, or why it is not
+    /// parked.</summary>
+    private string? ParkLive(PrefixStore store, long bytes, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev)
     {
         if (MakeRoom(store, bytes, target, evicted) is { } refusal)
         {
-            _engine.Log($"prefix-cache: not parked ({refusal})");
-            return ev;
+            return refusal;
         }
         var sw = Stopwatch.StartNew();
         SessionSnapshot snapshot;
@@ -209,15 +302,15 @@ public sealed partial class Session
         catch (OutOfMemoryException e)
         {
             store.BudgetBytes /= 2;
-            _engine.LogWarning($"prefix-cache: parking {_kv.Length} tokens failed ({e.Message}); the budget is now " +
-                               Gib(store.BudgetBytes));
-            return ev;
+            _engine.LogWarning($"prefix-cache: out of memory while parking; the budget is now {Gib(store.BudgetBytes)}");
+            return e.Message;
         }
         store.Add(snapshot, null, evicted, target);
         _engine.Log($"prefix-cache: parked {snapshot.Length} tokens ({snapshot.Bytes >> 20} MiB, " +
                     $"{sw.Elapsed.TotalSeconds:F2} s); {store.Count} {(store.Count == 1 ? "entry" : "entries")}, " +
                     $"{store.Bytes / (double)(1L << 30):F1} of {Gib(store.BudgetBytes)}");
-        return ev with { ParkedTokens = snapshot.Length, ParkedBytes = snapshot.Bytes };
+        ev = ev with { ParkedTokens = snapshot.Length, ParkedBytes = snapshot.Bytes };
+        return null;
     }
 
     /// <summary>Evicts entries (least recently used first, never <paramref name="keep"/>) until a park of
@@ -321,6 +414,20 @@ public sealed partial class Session
         return lcp;
     }
 
+    /// <summary>The common prefix of a cache in VRAM and a prompt, like that of a parked state.</summary>
+    private static int CommonPrefix(KvCache kv, ReadOnlySpan<int> prompt, PromptMedia? media)
+    {
+        int lcp = kv.History(kv.Length).CommonPrefixLength(prompt);
+        for (int i = 0; i < lcp; i++)
+        {
+            if (kv.MediaKey(i) != (media?.KeyAt(i) ?? 0))
+            {
+                return i;
+            }
+        }
+        return lcp;
+    }
+
     private static ReadOnlySpan<int> AsSpan(IReadOnlyList<int> tokens, out int[]? copy)
     {
         copy = null;
@@ -410,10 +517,12 @@ public sealed partial class Session
     private readonly List<int> _anchoredTokens = new();
 
     /// <summary>The live anchor at the highest position not above <paramref name="length"/>, or null.</summary>
-    private PrefixAnchor? LiveAnchorAt(int length)
+    private PrefixAnchor? LiveAnchorAt(int length) => AnchorAt(_anchors, length);
+
+    private static PrefixAnchor? AnchorAt(List<PrefixAnchor> anchors, int length)
     {
         PrefixAnchor? best = null;
-        foreach (PrefixAnchor a in _anchors)
+        foreach (PrefixAnchor a in anchors)
         {
             if (a.Position <= length && a.IsAlive && (best is null || a.Position > best.Position))
             {

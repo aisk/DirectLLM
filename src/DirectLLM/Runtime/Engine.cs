@@ -68,7 +68,8 @@ public sealed record EngineOptions
     public long? PrefixCacheBytes { get; init; }
 
     /// <summary>Keep conversations before expert speed: where the KV cache and the expert caches compete for memory,
-    /// the KV cache wins. Recommended for agents; on by default. Nothing reads it yet.</summary>
+    /// the KV cache wins. A long conversation stays in VRAM while a short request runs beside it in a temporary KV, which
+    /// borrows expert-cache pages until it ends. Recommended for agents; on by default.</summary>
     public bool KvFirst { get; init; } = true;
 
     /// <summary>Disk for the prefix cache (docs/design-prefix-cache.md): long prefixes (an agent's system prompt

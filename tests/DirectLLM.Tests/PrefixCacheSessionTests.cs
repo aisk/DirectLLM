@@ -329,6 +329,7 @@ public class PrefixCacheDisplaceTests
         using Engine engine = Engine.Load(SyntheticModels.MuseGlimmer, new EngineOptions
         {
             Context = 1024, Device = ComputeDevice.Cpu, PrefixCacheBytes = 1L << 30, Log = log.Enqueue,
+            KvFirst = false, // a hold comes first (HeldConversationTests)
         });
         using IDisposable store = PrefixCacheScenarios.SmallStore(engine);
         if (overBudget)

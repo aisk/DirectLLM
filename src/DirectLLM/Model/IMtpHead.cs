@@ -41,6 +41,15 @@ internal interface IMtpHead : IDisposable
     /// <summary>Copies the feature in slot <paramref name="from"/> to slot <paramref name="to"/>.</summary>
     void MoveFeature(int from, int to);
 
+    /// <summary>A host copy of the features in slots [0, <paramref name="count"/>): the store is the model's, so a
+    /// speculator set aside while another runs takes its rows with it. The GPU head reads back submitted work: the
+    /// caller submits the open list first.</summary>
+    float[] SaveFeatures(int count);
+
+    /// <summary>Puts <paramref name="features"/> (<see cref="SaveFeatures"/>) back into the slots from 0 on. The GPU head
+    /// uploads: the caller submits the open list first.</summary>
+    void LoadFeatures(ReadOnlySpan<float> features);
+
     /// <summary>Runs the MTP layer over <paramref name="tokens"/> at positions [kv.Length, kv.Length + n), row i with
     /// the feature in slot <paramref name="slots"/>[i] (-1: zeros), and appends them to <paramref name="kv"/>.
     /// <paramref name="decode"/>: a draft step (a few rows).</summary>
