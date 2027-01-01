@@ -5,40 +5,30 @@ using Xunit.Abstractions;
 
 namespace DirectLLM.Tests;
 
-/// <summary>Restores from disk across a restart, per family on the CPU and the GPU
-/// (docs/design-prefix-cache.md, "Restore from disk"): an engine writes a prompt's stable head (T1) and continues the
-/// conversation from it; a new engine on the same folder restores the head from disk and continues the same way, bit
-/// for bit.</summary>
+/// <summary>Restores from disk across a restart (docs/design-prefix-cache.md, "Restore from disk"): an engine writes a
+/// prompt's stable head (T1) and continues the conversation from it; a new engine on the same folder restores the head
+/// from disk and continues the same way, bit for bit. Here on the tiny Qwen4, and the
+/// writes of whole conversations on a synthetic hybrid model; <see cref="PrefixDiskSyntheticTests"/> has the other
+/// kinds of cache, <see cref="PrefixDiskWriteTests"/> the real models.</summary>
 [Trait("Category", "Model")]
 public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
 {
-    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskModelTests), allowance: 96L << 20);
+    private const long WriteCap = 4L << 20;
+
+    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskModelTests), WriteCap);
 
     public void Dispose() => _dir.Dispose();
 
-    /// <summary>The CPU rows; the GPU ones are in <see cref="PrefixDiskModelGpuTests"/>.</summary>
-    public static TheoryData<string> Models =>
-    [
-        nameof(TestModels.Qwen3_06B),
-        nameof(TestModels.Qwen25_05B),
-        nameof(TestModels.Llama32_1B),
-        nameof(TestModels.Qwen35_08B),
-        nameof(TestModels.Qwen4Tiny),
-    ];
-
-    private static readonly DiskTierOptions Lowered = new()
+    private static DiskTierOptions Lowered(long cap) => new()
     {
         MinDiskTokens = 256,
         MinDiskGainSeconds = 0,
         MinDiskRestoreSeconds = 0,
         FreeSpaceFloor = 0,
         FreeSpaceShare = 0,
-        MaxWriteBytesPerDay = WriteCap,
+        MaxWriteBytesPerDay = cap,
         HardWriteCap = true,
     };
-
-    /// <summary>512 tokens of Qwen3-0.6B's KV are 56 MiB, the most any of these tests writes.</summary>
-    private const long WriteCap = 96L << 20;
 
     private Engine Load(string model, ComputeDevice device, DiskTriggers triggers = DiskTriggers.StableHead) =>
         Load(_dir, model, device, triggers);
@@ -46,7 +36,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     private static Engine Load(PrefixDiskDir dir, string model, ComputeDevice device,
         DiskTriggers triggers = DiskTriggers.StableHead) =>
         PrefixAnchorTests.Load(model, device, diskDir: dir.Path, diskBytes: 128L << 20,
-            debug: new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), PrefixDiskWrite = triggers, PrefixDiskCap = WriteCap });
+            debug: new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), PrefixDiskWrite = triggers, PrefixDiskCap = dir.Allowance });
 
     private DiskPrefixStore Disk(Engine engine) => Disk(_dir, engine);
 
@@ -54,15 +44,14 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     {
         DiskPrefixStore disk = dir.Watch(engine.DiskStore!);
         Assert.True(disk.WaitReady(TimeSpan.FromSeconds(120))); // the index loads on the thread pool, which a full test run keeps busy
-        disk.Options = Lowered;
+        disk.Options = Lowered(dir.Allowance);
         disk.ReadBytesPerSecond = 2e9;
         return disk;
     }
 
-    [SkippableTheory]
-    [MemberData(nameof(Models))]
-    public void AStableHeadRestoresFromDiskBitForBit(string model) =>
-        StableHeadRestoresFromDiskBitForBit(output, _dir, model, ComputeDevice.Cpu);
+    [SkippableFact]
+    public void AStableHeadRestoresFromDiskBitForBit() =>
+        StableHeadRestoresFromDiskBitForBit(output, _dir, nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu);
 
     internal static void StableHeadRestoresFromDiskBitForBit(ITestOutputHelper output, PrefixDiskDir dir, string model,
         ComputeDevice device)
@@ -124,7 +113,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     public void TheLiveConversationIsWrittenAtUnload(bool sessionFirst)
     {
         int[] prompt, next;
-        using (Engine first = Load(nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, DiskTriggers.Unload))
+        using (Engine first = Load("qwen35moe", ComputeDevice.Cpu, DiskTriggers.Unload))
         {
             PrefixAnchorTests.SmallThresholds(first);
             Disk(first);
@@ -141,7 +130,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
             first.Dispose();
             s.Dispose();
         }
-        using Engine again = Load(nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, DiskTriggers.Unload);
+        using Engine again = Load("qwen35moe", ComputeDevice.Cpu, DiskTriggers.Unload);
         PrefixAnchorTests.SmallThresholds(again);
         Disk(again);
         using Session x = again.CreateSession();
@@ -154,7 +143,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     [SkippableFact]
     public void AConversationReturnedToIsWritten()
     {
-        using Engine engine = Load(nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, DiskTriggers.ReturnedTo);
+        using Engine engine = Load("qwen35moe", ComputeDevice.Cpu, DiskTriggers.ReturnedTo);
         PrefixAnchorTests.SmallThresholds(engine);
         DiskPrefixStore disk = Disk(engine);
         disk.Options = disk.Options with { ParkWriteDelaySeconds = 0 };
@@ -171,28 +160,87 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
     }
 }
 
-/// <summary><see cref="PrefixDiskModelTests"/>' restore across a restart on the GPU.</summary>
-[Collection("gpu")]
-[Trait("Category", "Model")]
-[Trait("Category", "Gpu")]
-public sealed class PrefixDiskModelGpuTests(ITestOutputHelper output) : IDisposable
+/// <summary><see cref="PrefixDiskModelTests"/>' restore across a restart on synthetic models: one that keeps KV rows
+/// only and a hybrid one with recurrent layers. A few hundred KB of writes each.</summary>
+public sealed class PrefixDiskSyntheticTests(ITestOutputHelper output) : IDisposable
 {
-    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskModelGpuTests), allowance: 96L << 20);
+    internal const long WriteCap = 4L << 20;
+
+    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskSyntheticTests), WriteCap);
 
     public void Dispose() => _dir.Dispose();
 
-    public static TheoryData<string> Models =>
-    [
-        nameof(TestModels.Qwen3_06B),
-        nameof(TestModels.Qwen25_05B),
-        nameof(TestModels.Llama32_1B),
-        nameof(TestModels.Granite42_3B),
-        nameof(TestModels.Qwen35_08B),
-        nameof(TestModels.Qwen4Wide),
-    ];
+    [Theory]
+    [InlineData("qwen3")]
+    [InlineData("qwen35moe")]
+    public void AStableHeadRestoresFromDiskBitForBit(string model) =>
+        PrefixDiskModelTests.StableHeadRestoresFromDiskBitForBit(output, _dir, model, ComputeDevice.Cpu);
+}
+
+/// <summary><see cref="PrefixDiskSyntheticTests"/> on the GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public sealed class PrefixDiskSyntheticGpuTests(ITestOutputHelper output) : IDisposable
+{
+    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskSyntheticGpuTests), PrefixDiskSyntheticTests.WriteCap);
+
+    public void Dispose() => _dir.Dispose();
 
     [SkippableTheory]
-    [MemberData(nameof(Models))]
+    [InlineData("qwen3")]
+    [InlineData("qwen35moe")]
     public void AStableHeadRestoresFromDiskBitForBit(string model) =>
         PrefixDiskModelTests.StableHeadRestoresFromDiskBitForBit(output, _dir, model, ComputeDevice.Gpu);
+}
+
+/// <summary><see cref="PrefixDiskModelTests"/>' restore across a restart on real models, per family, on the CPU. Writes
+/// tens of MB a model: set DLLM_DISK_WRITE_TESTS=1.</summary>
+[Trait("Category", "Model")]
+[Trait("Category", "Slow")]
+[Trait("Category", "DiskWrite")]
+public sealed class PrefixDiskWriteTests(ITestOutputHelper output) : IDisposable
+{
+    /// <summary>512 tokens of Qwen3-0.6B's KV are 56 MiB, the most any of these models writes.</summary>
+    internal const long WriteCap = 96L << 20;
+
+    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskWriteTests), WriteCap);
+
+    public void Dispose() => _dir.Dispose();
+
+    [SkippableTheory]
+    [InlineData(nameof(TestModels.Qwen3_06B))]
+    [InlineData(nameof(TestModels.Qwen25_05B))]
+    [InlineData(nameof(TestModels.Llama32_1B))]
+    [InlineData(nameof(TestModels.Qwen35_08B))]
+    public void AStableHeadRestoresFromDiskBitForBit(string model)
+    {
+        DiskWriteTests.Require();
+        PrefixDiskModelTests.StableHeadRestoresFromDiskBitForBit(output, _dir, model, ComputeDevice.Cpu);
+    }
+}
+
+/// <summary><see cref="PrefixDiskWriteTests"/> on the GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Model")]
+[Trait("Category", "Gpu")]
+[Trait("Category", "Slow")]
+[Trait("Category", "DiskWrite")]
+public sealed class PrefixDiskWriteGpuTests(ITestOutputHelper output) : IDisposable
+{
+    private readonly PrefixDiskDir _dir = new(nameof(PrefixDiskWriteGpuTests), PrefixDiskWriteTests.WriteCap);
+
+    public void Dispose() => _dir.Dispose();
+
+    [SkippableTheory]
+    [InlineData(nameof(TestModels.Qwen3_06B))]
+    [InlineData(nameof(TestModels.Qwen25_05B))]
+    [InlineData(nameof(TestModels.Llama32_1B))]
+    [InlineData(nameof(TestModels.Granite42_3B))]
+    [InlineData(nameof(TestModels.Qwen35_08B))]
+    [InlineData(nameof(TestModels.Qwen4Wide))]
+    public void AStableHeadRestoresFromDiskBitForBit(string model)
+    {
+        DiskWriteTests.Require();
+        PrefixDiskModelTests.StableHeadRestoresFromDiskBitForBit(output, _dir, model, ComputeDevice.Gpu);
+    }
 }

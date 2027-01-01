@@ -16,6 +16,15 @@ public static class NetworkTests
     public static void Require() => Skip.IfNot(TestEnvironment.NetworkTests, "set DLLM_NETWORK_TESTS=1");
 }
 
+/// <summary>Tests that write a real model's KV to disk (tens of MB each) skip unless DLLM_DISK_WRITE_TESTS=1, to spare
+/// the SSD: the everyday suite covers the same paths with tiny models. Mark them with
+/// <c>[Trait("Category", "DiskWrite")]</c> and <c>[Trait("Category", "Slow")]</c> as well, so the usual filters leave
+/// them out.</summary>
+public static class DiskWriteTests
+{
+    public static void Require() => Skip.IfNot(TestEnvironment.DiskWriteTests, "set DLLM_DISK_WRITE_TESTS=1");
+}
+
 /// <summary>The 30B/35B model a <c>Huge</c> test loads, as its <c>[Trait(HugeModel.Trait, ...)]</c>:
 /// <c>tools/run-slow-tests.ps1</c> runs the Huge tests in one chunk per model, so each chunk maps one big model.</summary>
 public static class HugeModel

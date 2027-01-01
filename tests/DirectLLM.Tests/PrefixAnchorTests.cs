@@ -44,6 +44,8 @@ internal static class LongPrompts
 [Trait("Category", "Model")]
 public class PrefixAnchorTests(ITestOutputHelper output)
 {
+    /// <summary>Loads <paramref name="model"/>: a property of <see cref="TestModels"/> (skips when its file is missing)
+    /// or a name in <see cref="SyntheticModels.All"/>.</summary>
     internal static Engine Load(string model, ComputeDevice device, int context = 4096, string? diskDir = null,
         long? diskBytes = 0, DebugOptions? debug = null)
     {
@@ -51,8 +53,10 @@ public class PrefixAnchorTests(ITestOutputHelper output)
         {
             GpuGate.Require();
         }
-        string path = (string)typeof(TestModels).GetProperty(model)!.GetValue(null)!;
-        return Engine.Load(TestModels.Require(path), new EngineOptions
+        string path = typeof(TestModels).GetProperty(model) is { } real
+            ? TestModels.Require((string)real.GetValue(null)!)
+            : SyntheticModels.All[model]();
+        return Engine.Load(path, new EngineOptions
         {
             Context = context,
             Device = device,

@@ -7,12 +7,14 @@ Each chunk is one `dotnet test` with a trait filter, so its test host exits (and
 before the next chunk starts. The chunks, in order:
 
   fast         Category!=Slow on the whole solution, one test project at a time: the usual suite
-  slow         Category=Slow&Category!=Huge&Category!=Warp: 8B/9B parity, long context, the 3072-token tiny Qwen4 parity
+  slow         Category=Slow, neither Huge, Warp nor DiskWrite: 8B/9B parity, long context, the 3072-token tiny Qwen4 parity
   warp         Category=Warp: kernel and small-model tests on WARP (4-lane waves, UMA); takes every CPU core
   huge-qwen3   Category=Huge, Qwen3-30B-A3B (expert cache, device loss, governor)
   huge-qwen35  Category=Huge, Qwen3.5-35B-A3B
   huge-qwen4   Category=Huge, Qwen4-35B-A3B
   huge-muse    Category=Huge, Muse Glimmer 1.5 30B
+  disk-write   Category=DiskWrite: real models' KV written to disk and restored (DLLM_DISK_WRITE_TESTS=1);
+               only when -Chunk names it, to spare the SSD
 
 The Huge tests (30B/35B) are in the gpu collection, which runs one class at a time, so a chunk maps one big model
 at a time; the slow chunk fits in 16 GB of RAM.
@@ -29,7 +31,7 @@ pwsh tools\run-slow-tests.ps1 -Chunk huge-qwen35 -Filter FullyQualifiedName~Sess
 pwsh tools\run-slow-tests.ps1 -List
 #>
 param(
-    # The chunks to run, by name (default: all, in order).
+    # The chunks to run, by name (default: all but disk-write, in order).
     [string[]]$Chunk,
     # Run the chunks after a failed one too.
     [switch]$Continue,
@@ -53,13 +55,15 @@ $EngineTests = Join-Path $RepoRoot 'tests\DirectLLM.Tests'
 
 $Chunks = @(
     [pscustomobject]@{ Name = 'fast'; Target = $Solution; Filter = 'Category!=Slow' }
-    [pscustomobject]@{ Name = 'slow'; Target = $EngineTests; Filter = 'Category=Slow&Category!=Huge&Category!=Warp' }
+    [pscustomobject]@{ Name = 'slow'; Target = $EngineTests; Filter = 'Category=Slow&Category!=Huge&Category!=Warp&Category!=DiskWrite' }
     [pscustomobject]@{ Name = 'warp'; Target = $EngineTests; Filter = 'Category=Warp' }
     # The Huge tests by the Model trait they carry (TestSupport/Slow.cs, HugeModel; TestModelsTests checks every one has it).
-    [pscustomobject]@{ Name = 'huge-qwen3'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen3-30B-A3B' }
-    [pscustomobject]@{ Name = 'huge-qwen35'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen3.5-35B-A3B' }
-    [pscustomobject]@{ Name = 'huge-qwen4'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen4-35B-A3B' }
-    [pscustomobject]@{ Name = 'huge-muse'; Target = $EngineTests; Filter = 'Category=Huge&Model=Muse-Glimmer-30B' }
+    [pscustomobject]@{ Name = 'huge-qwen3'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen3-30B-A3B&Category!=DiskWrite' }
+    [pscustomobject]@{ Name = 'huge-qwen35'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen3.5-35B-A3B&Category!=DiskWrite' }
+    [pscustomobject]@{ Name = 'huge-qwen4'; Target = $EngineTests; Filter = 'Category=Huge&Model=Qwen4-35B-A3B&Category!=DiskWrite' }
+    [pscustomobject]@{ Name = 'huge-muse'; Target = $EngineTests; Filter = 'Category=Huge&Model=Muse-Glimmer-30B&Category!=DiskWrite' }
+    # Writes real models' KV to disk: run only when -Chunk names it, to spare the SSD.
+    [pscustomobject]@{ Name = 'disk-write'; Target = $EngineTests; Filter = 'Category=DiskWrite' }
 )
 
 if ($Filter) {
@@ -77,6 +81,9 @@ if ($Chunk) {
         throw "Unknown chunk(s): $($unknown -join ', '). Chunks: $($Chunks.Name -join ', ')"
     }
     $Chunks = @($Chunks | Where-Object { $_.Name -in $Chunk })
+}
+else {
+    $Chunks = @($Chunks | Where-Object Name -ne 'disk-write')
 }
 
 # A job object that kills its processes when it is closed or terminated: a chunk's dotnet test, its test hosts and
@@ -203,6 +210,8 @@ function Invoke-Chunk($c) {
     $job = [DllmTestJob]::new()
     $start = Get-Date
     $peakWs = 0L
+    $diskWrite = $env:DLLM_DISK_WRITE_TESTS
+    $env:DLLM_DISK_WRITE_TESTS = if ($c.Name -eq 'disk-write') { '1' } else { $null }
     try {
         $p = Start-Process dotnet -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log `
             -RedirectStandardError "$log.err"
@@ -220,6 +229,7 @@ function Invoke-Chunk($c) {
         $peakCommit = $job.PeakProcessCommit
     }
     finally {
+        $env:DLLM_DISK_WRITE_TESTS = $diskWrite
         # The test host normally exits with dotnet test; whatever is left (a host whose parent was killed, a
         # llama.cpp tool) goes now.
         $job.Dispose()

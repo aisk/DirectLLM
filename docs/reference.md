@@ -43,6 +43,7 @@ Some tests need more than the build. Those skip, with a reason, when the machine
 | `Slow` | `DLLM_SLOW_TESTS=1` (8B/9B parity, the 8K-context prefill and 32K needle, the 3072-token tiny Qwen4 parity, and every `Huge` test; about 20 minutes in all) |
 | `Warp` | also `Slow`; `DLLM_WARP_TESTS=1` (or `DLLM_SLOW_TESTS=1`) and the software adapter (WARP). The kernel tests, the synthetic models, the MoE blocks and the GPU-sized tiny Qwen4 on WARP, whose waves have 4 lanes and whose memory is UMA: what a kernel that assumes 16 or more lanes, or waves of consecutive thread indices, gets wrong on hardware the RX 6800 is not. WARP runs on the CPU cores, so these take every core for minutes; not next to timing runs |
 | `Huge` | also `Slow`: loads a 30B/35B model (parity, sessions, expert cache, device loss, vision on Qwen4-35B). Without it, `Slow` fits in 16 GB of RAM |
+| `DiskWrite` | also `Slow`; `DLLM_DISK_WRITE_TESTS=1`. Writes the KV of real models to disk and restores it (up to 56 MiB a model), so it runs only when asked for, to spare the SSD; the everyday tests cover the same paths with tiny models |
 | `Network` | `DLLM_NETWORK_TESTS=1` and the Hugging Face Hub (or `HF_ENDPOINT`): the catalog's files, sizes and SHA-256 against the API, and a 4-byte range read; no model is downloaded |
 
 Tests that run on a device are written once, in an abstract `<X>Checks` class that takes a `DeviceFixture`, and run in two lanes: `<X>GpuTests` (`GpuFixture`, the `gpu` collection, `Gpu`) and `<X>WarpTests` (`WarpFixture`, the `warp` collection, `Warp` and `Slow`), e.g. `KernelChecks`, `KernelGpuTests`, `KernelWarpTests`.
@@ -85,7 +86,8 @@ dotnet test -c Release --filter "Category!=Gpu&Category!=Model&Category!=Network
 dotnet test -c Release -m:1 --filter "Category!=Slow"             # everything but the slow tests, one test project at a time
 dotnet test -c Release --filter "Category=Gpu"                    # only the GPU tests
 $env:DLLM_WARP_TESTS=1; dotnet test tests\DirectLLM.Tests -c Release --filter "Category=Warp"   # the WARP lane
-pwsh tools\run-slow-tests.ps1                                     # everything, slow tests included
+pwsh tools\run-slow-tests.ps1 -Chunk disk-write                  # real models' KV written to disk (not in the line below)
+pwsh tools\run-slow-tests.ps1                                     # everything else, slow tests included
 ```
 
 Run the slow tests with `tools\run-slow-tests.ps1` rather than one `dotnet test`. It builds Release, sets `DLLM_SLOW_TESTS=1`, and runs one `dotnet test` per chunk, so each chunk's test host exits and gives back its models before the next starts:
@@ -93,12 +95,13 @@ Run the slow tests with `tools\run-slow-tests.ps1` rather than one `dotnet test`
 | Chunk | Filter | Takes | Peak working set, time (RX 6800, 32 GB) |
 |---|---|---|---|
 | `fast` | `Category!=Slow`, whole solution, one test project at a time (`-m:1`: the projects' model tests would share the GPU) | the usual suite | 8 GB, 3.5 min |
-| `slow` | `Category=Slow&Category!=Huge&Category!=Warp` | 8B/9B, long context | 8 GB, 7 min |
+| `slow` | `Category=Slow&Category!=Huge&Category!=Warp&Category!=DiskWrite` | 8B/9B, long context | 8 GB, 7 min |
 | `warp` | `Category=Warp` | kernels and small models on WARP | not measured yet |
 | `huge-qwen3` | `Category=Huge&Model=Qwen3-30B-A3B` | 9 loads of their own | 11 GB, 1.5 min |
 | `huge-qwen35` | `Category=Huge&Model=Qwen3.5-35B-A3B` | 2 shared engines, 1 load of its own | 13 GB, 3.6 min |
 | `huge-qwen4` | `Category=Huge&Model=Qwen4-35B-A3B` | 2 shared engines | 12 GB, 7.5 min |
 | `huge-muse` | `Category=Huge&Model=Muse-Glimmer-30B` | 2 loads of their own | 17 GB, 1.2 min (17 more for the references on first use) |
+| `disk-write` | `Category=DiskWrite` | real models' KV on disk; only when `-Chunk` names it | not measured yet |
 
 Every chunk stays under 16 GB of working set, so the suite runs next to a desktop on a 32 GB machine. The commit is higher than the working set in the `huge` chunks (up to 27 GB): the GPU driver charges commit for the video memory a load allocates, and the arena is committed whole.
 
@@ -106,7 +109,7 @@ It stops at the first failed chunk (`-Continue` runs the rest), and prints one l
 
 The `Huge` tests are in the `gpu` collection (the CPU ones too), which runs one class at a time, and load their 30B/35B models through `TestSupport/BigEngines.cs`, which keeps at most one big engine alive in the test process. `BigEngines.Shared(model, device)` returns one engine per model and device for every test that can share it: the session tests, the parity tests at the default placement (`ParityTests.RunShared`) and Qwen4's vision chat. Its options suit them all: 4096 tokens on the GPU and 1024 on the CPU, prefill batches of 64, the MTP draft head, GPU expert misses uploaded in decode, Qwen4's mmproj on the GPU, and the host experts in a 10 GB arena (through the mmap a 35B model's experts stay in the test host's working set until it holds the whole file, and an automatic arena is sized from the RAM free when the chunk starts). After every big load `BigEngines` trims the test host's working set: the file pages the load read to upload weights are not read again. Those tests sit in one class per model and device (`BigModelTests.cs`), so each chunk loads each shared engine once whatever order the collection runs its classes in. A test that needs other options gets an engine of its own from `BigEngines.Load`, which disposes the shared one first. The gpu collection's fixture releases the shared engine when the collection ends. A new test that loads a big model belongs in the gpu collection, with the `Slow` and `Huge` traits and a `Model` trait that names the model (`HugeModel` in `TestSupport/Slow.cs`; `TestModelsTests.EveryHugeTestNamesItsModel` fails without it), and loads through `BigEngines` (in its engine's class when the shared options suit it).
 
-Every test process runs on caches of its own: `TestSupport/IsolatedCaches.cs`, linked into each test project, points the process's cache folders (`CachePaths.Default`) at a new folder under `%TEMP%` before any test runs, so no plan reads the machine's real calibration and no test reads or fills the user's hot-expert lists, prefix cache or catalog override; tests of the disk prefix cache take their folder from `TestSupport/PrefixDiskDir.cs`, set small budgets and a hard write cap, and fail when they write more than their allowance (the bytes per test class are in `%TEMP%\dllm-tests\prefix-disk-writes.txt` after a run); only the shader cache is a folder kept between runs (`%TEMP%\dllm-tests\shaders`). A test that asserts layer counts or where layers went loads through `FixedVram` (or `FixedVram.Load`), which pins the VRAM the planner sees, so the counts do not follow what other processes hold. Tests that flip process-wide state (`CachePaths.Default`, `DLLM_DEBUG`) are in the `process statics` collection, which runs alone after the parallel ones.
+Every test process runs on caches of its own: `TestSupport/IsolatedCaches.cs`, linked into each test project, points the process's cache folders (`CachePaths.Default`) at a new folder under `%TEMP%` before any test runs, so no plan reads the machine's real calibration and no test reads or fills the user's hot-expert lists, prefix cache or catalog override; tests of the disk prefix cache take their folder from `TestSupport/PrefixDiskDir.cs`, set small budgets and a hard write cap, and fail when they write more than their allowance (the bytes per test class are in `%TEMP%\dllm-tests\prefix-disk-writes.txt` after a run; the everyday suite writes about 17 MiB in all); only the shader cache is a folder kept between runs (`%TEMP%\dllm-tests\shaders`). A test that asserts layer counts or where layers went loads through `FixedVram` (or `FixedVram.Load`), which pins the VRAM the planner sees, so the counts do not follow what other processes hold. Tests that flip process-wide state (`CachePaths.Default`, `DLLM_DEBUG`) are in the `process statics` collection, which runs alone after the parallel ones.
 
 `LogitsParity.Compare` evaluates a chunk in pieces of whole prefill batches and reads the reference one position at a time, so it holds at most 512 MB of logits however long the chunk (a whole 3072-token chunk at a 248K vocabulary was 3 GB, plus 760 MB of reference). Tests that compare long prompts do the same with `PairedEval`, or with whole batches per call.
 
@@ -392,6 +395,7 @@ Tests only (most in `tests/DirectLLM.Tests/TestSupport/TestEnvironment.cs`):
 |---|---|---|
 | `DLLM_SLOW_TESTS` | off | `1`: run the slow model parity tests |
 | `DLLM_NETWORK_TESTS` | off | `1`: run the tests against the real Hugging Face Hub |
+| `DLLM_DISK_WRITE_TESTS` | off | `1`: run the tests that write real models' KV to disk |
 | `DLLM_NO_GPU` | off | `1`: skip the GPU tests |
 | `DLLM_WARP_TESTS` | off | `1`: run the WARP tests (also with `DLLM_SLOW_TESTS=1`) |
 | `DLLM_D3D12_DEBUG` | off | `1`: run the tests that open a GPU device of their own (`QueueProfileGpuTests`) under the D3D12 debug layer, whose errors fail them; the other GPU tests skip. Needs the Windows optional feature Graphics Tools |

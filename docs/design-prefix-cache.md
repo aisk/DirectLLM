@@ -306,7 +306,7 @@ The app and `dllm`, or two servers, may share a folder:
 
 ## Tests
 
-The tests assert token counts, sources, files and bits, never times; clocks and rates are injected. The policy, store, chain, score, file formats, index, eviction, cost model and fault cases (truncated files, flipped bytes, a missing middle extent, torn journals, corrupt indexes, a missing, damaged or held write count, foreign identities, a passed deadline, two store instances on one folder) run without a model. On real models, a conversation parked and restored, resumed at an anchor or restored from disk by a new engine gives the logits and tokens of an uninterrupted one bit for bit on the same placement. `PrefixCacheAgentTests` replays recorded agent requests through the server.
+The tests assert token counts, sources, files and bits, never times; clocks and rates are injected. The policy, store, chain, score, file formats, index, eviction, cost model and fault cases (truncated files, flipped bytes, a missing middle extent, torn journals, corrupt indexes, a missing, damaged or held write count, foreign identities, a passed deadline, two store instances on one folder) run without a model. The tests that write to disk use tiny models, one with KV rows only and hybrid ones, under caps of a few MiB; the same restore on real models writes tens of MB each and runs only with `DLLM_DISK_WRITE_TESTS=1` (category `DiskWrite`). On real models, a conversation parked and restored, resumed at an anchor or restored from disk by a new engine gives the logits and tokens of an uninterrupted one bit for bit on the same placement. `PrefixCacheAgentTests` replays recorded agent requests through the server.
 
 ## Measured swaps
 

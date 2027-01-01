@@ -13,6 +13,9 @@ internal sealed class PrefixDiskDir(string testClass, long allowance) : IDisposa
 
     private readonly ConcurrentBag<DiskPrefixStore> _stores = new();
 
+    /// <summary>The most bytes the test may write; also the engines' cap.</summary>
+    public long Allowance { get; } = allowance;
+
     public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "dllm-tests",
         "prefix-disk-" + Guid.NewGuid().ToString("N")[..8]);
 
@@ -41,6 +44,6 @@ internal sealed class PrefixDiskDir(string testClass, long allowance) : IDisposa
             File.WriteAllLines(System.IO.Path.Combine(tests, "prefix-disk-writes.txt"),
                 Written.Select(w => $"{w.Key}: {w.Value:N0} bytes").Append($"total: {Written.Values.Sum():N0} bytes"));
         }
-        Assert.True(written <= allowance, $"the test wrote {written:N0} bytes to disk, its allowance is {allowance:N0}");
+        Assert.True(written <= Allowance, $"the test wrote {written:N0} bytes to disk, its allowance is {Allowance:N0}");
     }
 }

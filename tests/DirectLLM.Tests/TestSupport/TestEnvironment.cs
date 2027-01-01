@@ -6,6 +6,7 @@ namespace DirectLLM.TestSupport;
 /// |---|---|---|---|
 /// | DLLM_SLOW_TESTS | flag (=1) | off | run the slow model parity tests |
 /// | DLLM_NETWORK_TESTS | flag (=1) | off | run the tests against the real Hugging Face Hub |
+/// | DLLM_DISK_WRITE_TESTS | flag (=1) | off | run the tests that write real models' KV to disk |
 /// | DLLM_NO_GPU | flag (=1) | off | skip the GPU tests |
 /// | DLLM_WARP_TESTS | flag (=1) | off | run the WARP tests (also with DLLM_SLOW_TESTS=1; <see cref="WarpGate"/>) |
 /// | DLLM_D3D12_DEBUG | flag (=1) | off | run the tests that open their own GPU device under the D3D12 debug layer, whose errors fail them; the other GPU tests skip |
@@ -24,6 +25,9 @@ public static class TestEnvironment
 
     /// <summary>DLLM_NETWORK_TESTS=1.</summary>
     public static bool NetworkTests { get; } = Get("DLLM_NETWORK_TESTS") == "1";
+
+    /// <summary>DLLM_DISK_WRITE_TESTS=1.</summary>
+    public static bool DiskWriteTests { get; } = Get("DLLM_DISK_WRITE_TESTS") == "1";
 
     /// <summary>DLLM_WARP_TESTS=1.</summary>
     public static bool WarpTests { get; } = Get("DLLM_WARP_TESTS") == "1";
