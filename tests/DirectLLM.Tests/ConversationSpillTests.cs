@@ -1341,7 +1341,8 @@ public class ConversationSpillGpuTests(GpuFixture fixture, ITestOutputHelper out
     : ConversationSpillDeviceChecks(fixture, nameof(ConversationSpillGpuTests), output);
 
 /// <summary>A long conversation on Qwen4-35B-A3B written to disk before another prompt and read back: the times and the
-/// continuation. Writes about 25 KB a token: set DLLM_DISK_WRITE_TESTS=1.</summary>
+/// continuation. Writes about 25 KB a token and an anchor of 63 MiB every 4096 tokens, 660 MiB at 16K: set
+/// DLLM_DISK_WRITE_TESTS=1.</summary>
 [Collection("gpu")]
 [Trait("Category", "Slow")]
 [Trait("Category", "Gpu")]
@@ -1368,19 +1369,25 @@ public sealed class ConversationSpillQwen4Tests(ITestOutputHelper output)
             Debug = new DebugOptions { PrefixDiskWrite = DiskTriggers.Replaced, PrefixDiskCap = allowance },
         });
         Assert.True(dir.Watch(engine.DiskStore!).WaitReady(TimeSpan.FromSeconds(60)));
+        // The default rules refuse the write at 16K: no request returned to the conversation yet, its prefill is short, and
+        // it takes more than half of the day's cap.
+        engine.DiskStore!.Options = engine.DiskStore.Options with
+        {
+            SpillUnprovenSeconds = 0, SpillUnprovenCapShare = 1, SpillCostShare = 1,
+        };
         int[] a = LongPrompts.Random(engine, 1, length);
         using Session s = engine.CreateSession();
-        int[] Turn(string what, int[] prompt)
+        (float[] Logits, int[] Reply, PrefixSource Source, int Reused) Turn(string what, int[] prompt)
         {
             var sw = Stopwatch.StartNew();
-            int[] reply = HeldScenarios.Generate(s, prompt, 16);
-            GenerationStats t = s.LastStats;
-            output.WriteLine($"{what}: {sw.Elapsed.TotalSeconds:F2} s (swap {t.SwapSeconds:F2}, prefill {t.PrefillSeconds:F2}), reused {t.ReusedTokens} ({t.PrefixSource})");
-            return reply;
+            float[] logits = (float[])s.Sync(prompt, out int reused).Clone();
+            PrefixSource source = s.LastPrefixSource;
+            output.WriteLine($"{what}: {sw.Elapsed.TotalSeconds:F2} s to its logits, reused {reused} ({source})");
+            return (logits, HeldScenarios.Generate(s, prompt, 16), source, reused);
         }
         Turn("long prompt", a);
         int[] next = [.. a[..^4], .. LongPrompts.Random(engine, 3, 100)];
-        int[] expected = Turn("next turn, live", next);
+        var expected = Turn("next turn, live", next);
         s.Clear();
         Turn("long prompt", a);
         Turn("another prompt", LongPrompts.Random(engine, 2, 600));
@@ -1395,7 +1402,7 @@ public sealed class ConversationSpillQwen4Tests(ITestOutputHelper output)
             loaded = end;
             output.WriteLine($"  rows to {end}: KV {s.Kv.VramBytes >> 20} MiB in VRAM, private bytes {(me.PrivateMemorySize64 - before) >> 20} MiB more");
         };
-        int[] actual = Turn("next turn, from disk", next);
+        var actual = Turn("next turn, from disk", next);
         engine.DiskStore.LoadedForTest = null;
         output.WriteLine($"restored to {loaded}, peak of private bytes {(peak - before) >> 20} MiB above the start");
         foreach (string line in log.Skip(lines).Where(l => !l.StartsWith("prefix-cache:", StringComparison.Ordinal)))
@@ -1406,7 +1413,8 @@ public sealed class ConversationSpillQwen4Tests(ITestOutputHelper output)
         {
             output.WriteLine(line);
         }
-        Assert.Equal((PrefixSource.Disk, a.Length - 4), (s.LastStats.PrefixSource, s.LastStats.ReusedTokens));
-        Assert.Equal(expected, actual);
+        Assert.Equal((PrefixSource.Disk, a.Length - 4), (actual.Source, actual.Reused));
+        Assert.Equal(expected.Logits, actual.Logits);
+        Assert.Equal(expected.Reply, actual.Reply);
     }
 }
