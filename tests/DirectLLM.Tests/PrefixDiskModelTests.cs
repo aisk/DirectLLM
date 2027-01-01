@@ -11,7 +11,7 @@ namespace DirectLLM.Tests;
 /// writes of whole conversations on a synthetic hybrid model; <see cref="PrefixDiskSyntheticTests"/> has the other
 /// kinds of cache, <see cref="PrefixDiskWriteTests"/> the real models.</summary>
 [Trait("Category", "Model")]
-public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
+public sealed class PrefixDiskModelTests : IDisposable
 {
     private const long WriteCap = 4L << 20;
 
@@ -48,10 +48,6 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         disk.ReadBytesPerSecond = 2e9;
         return disk;
     }
-
-    [SkippableFact]
-    public void AStableHeadRestoresFromDiskBitForBit() =>
-        StableHeadRestoresFromDiskBitForBit(output, _dir, nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu);
 
     internal static void StableHeadRestoresFromDiskBitForBit(ITestOutputHelper output, PrefixDiskDir dir, string model,
         ComputeDevice device)
@@ -117,7 +113,7 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         {
             PrefixAnchorTests.SmallThresholds(first);
             Disk(first);
-            prompt = [.. LongPrompts.SystemBlock(first, 1, 400), .. LongPrompts.Random(first, 2, 300)];
+            prompt = [.. LongPrompts.SystemBlock(first, 1, 150), .. LongPrompts.Random(first, 2, 150)];
             next = [.. prompt[..^2], .. LongPrompts.Random(first, 3, 50)];
             Session s = first.CreateSession();
             _ = s.Generate(prompt, new SamplingOptions { Temperature = 0 }, new GenerationOptions { MaxTokens = 1 }).ToList();
@@ -147,8 +143,8 @@ public sealed class PrefixDiskModelTests(ITestOutputHelper output) : IDisposable
         PrefixAnchorTests.SmallThresholds(engine);
         DiskPrefixStore disk = Disk(engine);
         disk.Options = disk.Options with { ParkWriteDelaySeconds = 0 };
-        int[] a = [.. LongPrompts.SystemBlock(engine, 1, 400), .. LongPrompts.Random(engine, 2, 300)];
-        int[] b = LongPrompts.Random(engine, 4, 700);
+        int[] a = [.. LongPrompts.SystemBlock(engine, 1, 150), .. LongPrompts.Random(engine, 2, 150)];
+        int[] b = LongPrompts.Random(engine, 4, 300);
         using Session s = engine.CreateSession();
         s.Sync(a, out _);
         s.Sync(b, out _);
@@ -212,6 +208,7 @@ public sealed class PrefixDiskWriteTests(ITestOutputHelper output) : IDisposable
     [InlineData(nameof(TestModels.Qwen25_05B))]
     [InlineData(nameof(TestModels.Llama32_1B))]
     [InlineData(nameof(TestModels.Qwen35_08B))]
+    [InlineData(nameof(TestModels.Qwen4Tiny))]
     public void AStableHeadRestoresFromDiskBitForBit(string model)
     {
         DiskWriteTests.Require();

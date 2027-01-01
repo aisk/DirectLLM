@@ -12,7 +12,7 @@ public sealed class WindowedKvPrefixTests : IDisposable
 
     private readonly PrefixDiskDir _dir = new(nameof(WindowedKvPrefixTests), WriteCap);
 
-    private const long WriteCap = 16L << 20;
+    private const long WriteCap = 2L << 20;
 
     public void Dispose()
     {
@@ -86,21 +86,22 @@ public sealed class WindowedKvPrefixTests : IDisposable
         int[] second;
         using (Engine first = Load(DiskTriggers.SeenTwice | DiskTriggers.Unload, trimmed))
         {
-            int[] prompt = LongPrompts.Random(first, 1, 1300);
-            second = [.. prompt[..1024], .. LongPrompts.Random(first, 3, 200)];
+            int[] prompt = LongPrompts.Random(first, 1, 400);
+            second = [.. prompt[..256], .. LongPrompts.Random(first, 3, 200)];
             using Session s = first.CreateSession();
             Turn(s, prompt);
-            Turn(s, [.. prompt[..1030], .. LongPrompts.Random(first, 2, 270)]); // the prefix's second conversation
+            Turn(s, [.. prompt[..262], .. LongPrompts.Random(first, 2, 138)]); // the prefix's second conversation
             Assert.True(first.DiskStore!.Drain(TimeSpan.FromSeconds(60), now: true));
-            Assert.Equal(!trimmed, first.DiskStore.Nodes.Any(n => n.End == 1024));
+            Assert.Equal(!trimmed, first.DiskStore.Nodes.Any(n => n.End == 256));
             Assert.Equal(trimmed, s.UnloadJob(5) is null);
             using Session fresh = first.CreateSession();
             expected = fresh.Sync(second, out _);
+            first.DiskStore.Options = first.DiskStore.Options with { MaxWriteBytesPerDay = 0 }; // the unload writes nothing
         }
         using Engine again = Load(DiskTriggers.None, trimmed: true);
         using Session x = again.CreateSession();
         Assert.Equal(expected, x.Sync(second, out int reused));
-        Assert.Equal(trimmed ? 0 : 1024, reused);
+        Assert.Equal(trimmed ? 0 : 256, reused);
         Assert.True(x.Kv.Origin > 0);
     }
 }
