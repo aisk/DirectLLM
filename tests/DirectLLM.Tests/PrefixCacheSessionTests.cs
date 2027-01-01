@@ -193,13 +193,14 @@ internal static class PrefixCacheScenarios
 [Trait("Category", "Model")]
 public class PrefixCacheKvTests(ITestOutputHelper output)
 {
-    internal static Engine Load(ComputeDevice device, long? prefixCache = null, int context = 512) =>
+    internal static Engine Load(ComputeDevice device, long? prefixCache = null, int context = 512, bool kvFirst = true) =>
         Engine.Load(TestModels.Require(TestModels.Qwen3_06B), new EngineOptions
         {
             Context = context,
             Device = device,
             Log = _ => { },
             PrefixCacheBytes = prefixCache,
+            KvFirst = kvFirst,
             Debug = new DebugOptions { PrefillBatch = 64 },
         });
 
@@ -219,11 +220,11 @@ public class PrefixCacheKvTests(ITestOutputHelper output)
         PrefixCacheScenarios.CachePromptFalseStillParks(engine);
     }
 
-    /// <summary>--prefix-cache off: no store, and a conversation replaced by another prompt is read again.</summary>
+    /// <summary>--prefix-cache off without KV first: no store, and a conversation replaced by another prompt is read again.</summary>
     [SkippableFact]
     public void OffReusesNothingAfterAnotherPrompt()
     {
-        using Engine engine = Load(ComputeDevice.Cpu, prefixCache: 0);
+        using Engine engine = Load(ComputeDevice.Cpu, prefixCache: 0, kvFirst: false);
         Assert.Null(engine.PrefixStore);
         Assert.Null(engine.PrefixCacheStatus);
         (List<int> a, List<int> a2, List<int> b, _) = PrefixCacheScenarios.Prompts(engine);

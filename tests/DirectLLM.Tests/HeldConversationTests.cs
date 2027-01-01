@@ -317,6 +317,105 @@ public class HeldConversationTests(ITestOutputHelper output)
         HeldScenarios.AReplyThatCannotGrowGoesOn(engine);
     }
 
+    /// <summary>An engine without RAM for parked conversations: turned off, or the automatic budget found none.</summary>
+    private static Engine LoadWithoutRam(bool auto, Action<string>? log = null, bool kvFirst = true, bool key = true)
+    {
+        EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu, log: log);
+        return Engine.Load(SyntheticModels.Qwen35Moe, o with
+        {
+            PrefixCacheBytes = auto ? null : 0, RamLimit = auto ? 1L << 30 : null, KvFirst = kvFirst,
+            PrefixCacheDiskBytes = null, PrefixCacheDirectory = Path.Combine(Path.GetTempPath(), "dllm-tests", "never-opened"),
+            Debug = o.Debug with { PrefixHold = key },
+        });
+    }
+
+    /// <summary>Without RAM for parked conversations the hold works as with it: the long conversation keeps every token,
+    /// and a sub-agent is dropped with the reason when the long one goes on. Nothing is kept in RAM or on disk.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HoldsWithoutRamForParkedConversations(bool auto)
+    {
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using Engine engine = LoadWithoutRam(auto, log.Enqueue);
+        Assert.Equal(0, engine.PrefixStore!.BudgetBytes);
+        Assert.Null(engine.PrefixCacheStatus);
+        Assert.Null(engine.DiskStore);
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue; // not the machine's free RAM
+        int[] a = LongPrompts.Random(engine, 1, 1200);
+        float[] logits = (float[])s.Sync(a, out _).Clone();
+        foreach (int length in (int[])[40, 700])
+        {
+            HeldScenarios.Generate(s, LongPrompts.Random(engine, 2, length), 4);
+            Assert.Equal((a.Length, 0), (s.LastStats.HeldTokens, s.LastStats.ParkedTokens));
+            Assert.Equal(logits, s.Sync(a, out int reused));
+            Assert.Equal((a.Length, PrefixSource.Live, 0), (reused, s.LastPrefixSource, s.HeldTokens));
+        }
+        Assert.Contains("not parked (no RAM for it)", Assert.Single(log, l => l.Contains("dropped")));
+        Assert.Equal((0, 0L), (engine.PrefixStore.Count, engine.PrefixStore.Bytes));
+        Assert.DoesNotContain(log, l => l.Contains("disk cache"));
+    }
+
+    /// <summary>With KV first (or the debug key) off too, nothing is kept.</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void KeepsNothingWithoutRamAndKvFirst(bool kvFirst, bool key)
+    {
+        using Engine engine = LoadWithoutRam(auto: false, kvFirst: kvFirst, key: key);
+        Assert.Null(engine.PrefixStore);
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 700);
+        s.Sync(a, out _);
+        HeldScenarios.Generate(s, LongPrompts.Random(engine, 2, 40), 4);
+        Assert.Equal(0, s.LastStats.HeldTokens);
+        s.Sync(a, out int reused);
+        Assert.Equal(0, reused);
+    }
+
+    /// <summary>A reply that outgrows the VRAM beside the held conversation when nothing can be parked: the reply goes on and
+    /// the held conversation is dropped, with the reason in the log, and read again later.</summary>
+    [Fact]
+    public void AReplyThatCannotGrowDropsTheHeldConversationWithoutRam()
+    {
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using Engine engine = LoadWithoutRam(auto: false, log.Enqueue);
+        int[] a = LongPrompts.Random(engine, 1, 700), b = LongPrompts.Random(engine, 2, 100);
+        int[] expected;
+        using (Session alone = engine.CreateSession())
+        {
+            expected = HeldScenarios.Generate(alone, b, 24);
+        }
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue;
+        s.Sync(a, out _);
+        s.FailSideGrowthAtForTest = b.Length + 9;
+        Assert.Equal(expected, HeldScenarios.Generate(s, b, 24));
+        Assert.Equal((a.Length, 0, 0), (s.LastStats.HeldTokens, s.HeldTokens, engine.PrefixStore!.Count));
+        Assert.Contains($"dropped {a.Length} tokens: not parked (no RAM for it)", Assert.Single(log, l => l.Contains("dropped")));
+        s.Sync(a, out int reused);
+        Assert.Equal((0, PrefixSource.None), (reused, s.LastPrefixSource));
+    }
+
+    /// <summary>When nothing can be parked, a request that reuses more of the conversation than it drops runs on it: in a
+    /// temporary KV it would read more again than the hold saves.</summary>
+    [Theory]
+    [InlineData(700, 600, false)]
+    [InlineData(600, 700, true)]
+    public void WithoutRamAHoldMustSaveMoreThanItReadsAgain(int shared, int rest, bool held)
+    {
+        EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu);
+        using Engine engine = Engine.Load(SyntheticModels.Qwen3, o with { PrefixCacheBytes = 0 });
+        using Session s = engine.CreateSession();
+        s.SideKvRoomForTest = long.MaxValue;
+        int[] system = LongPrompts.Random(engine, 1, shared);
+        s.Sync([.. system, .. LongPrompts.Random(engine, 2, rest)], out _);
+        s.Sync([.. system, .. LongPrompts.Random(engine, 3, 50)], out int reused);
+        Assert.Equal(held ? shared + rest : 0, s.HeldTokens);
+        Assert.Equal(held, reused < shared);
+    }
+
     /// <summary>A small conversation is parked, and so is every one with KV first or the debug key off.</summary>
     [Theory]
     [InlineData(true, true, 1L << 30)]

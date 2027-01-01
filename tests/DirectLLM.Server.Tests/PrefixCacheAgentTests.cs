@@ -48,6 +48,7 @@ public sealed class PrefixCacheAgentTests(ITestOutputHelper output)
         using Engine engine = Engine.Load(TinyModel.Qwen3LongContext.File.Path, new EngineOptions
         {
             Context = TinyModel.Qwen3LongContext.ContextSize, Device = ComputeDevice.Cpu, PrefixCacheBytes = budget, Log = log.Enqueue,
+            KvFirst = budget != 0, // off: nothing kept, in RAM or in VRAM
         });
         var rec = new Recorder();
         await using var server = new DirectLlmServer(engine, new DirectLlmServerOptions { ModelAlias = "tiny", Observer = rec, Log = null });

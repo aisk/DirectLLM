@@ -125,7 +125,7 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { MemoryGovernor = Bool(v) }, IsFlag = true },
         new("memory-rebuild", "on / off", "off", $"when the expert cache cannot absorb VRAM pressure (dense weights or KV in system memory for {Policy.RebuildSamples} samples), rebuild the model with fewer GPU layers at the next turn, moving every session's KV and recurrent state; rebuild with more once VRAM has been free for {(int)Policy.RebuildQuiet.TotalMinutes} minutes ({Gib(Policy.RebuildMargin)} GiB dead band)")
             { Apply = (t, v) => t with { MemoryRebuild = Bool(v) }, IsFlag = true },
-        new("prefix-cache", "on / off", "on", "the prefix cache: a conversation a request would replace in the KV cache is parked in RAM and restored when a request continues it (its budget: --prefix-cache); off turns it off whatever the budget")
+        new("prefix-cache", "on / off", "on", "the prefix cache: a conversation a request would replace in the KV cache is parked in RAM and restored when a request continues it (its budget: --prefix-cache); off parks nothing whatever the budget (prefix-hold is separate)")
             { Apply = (t, v) => t with { PrefixCache = Bool(v) }, IsFlag = true },
         new("prefix-anchors", "on / off", "on", "the prefix cache's anchors: copies of a hybrid model's recurrent states at the end of the system block, every 4096 tokens and where a divergence was seen, so another conversation on the same prefix resumes there instead of at 0")
             { Apply = (t, v) => t with { PrefixAnchors = Bool(v) }, IsFlag = true },

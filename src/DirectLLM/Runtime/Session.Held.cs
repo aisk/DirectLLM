@@ -43,9 +43,9 @@ public sealed partial class Session
         (int)Math.Min(_kv.Capacity, Math.Max((long)prompt + Math.Clamp(maxTokens ?? HoldReplyTokens, 0, HoldReplyTokens), restore));
 
     /// <summary>Whether the live state, which a request replaces, should rather be held in VRAM than parked: it is large
-    /// (<see cref="PrefixCacheOptions.HoldMinBytes"/>) or over the budget. Not when it can be parked and the request
-    /// would reuse so much of it (an agent's long system block) that reading that again in the temporary KV takes longer
-    /// than the park and the restore.</summary>
+    /// (<see cref="PrefixCacheOptions.HoldMinBytes"/>) or over the budget. The temporary KV starts empty, so not when the
+    /// request would reuse so much of the state (an agent's long system block) that reading that again takes longer than
+    /// what the hold avoids: the park and the restore, or, when it cannot be parked, reading the lost rest again.</summary>
     private bool PrefersHold(PrefixStore store, in Lookup l)
     {
         if (!_engine.Options.KvFirst || !_engine.Options.Debug.PrefixHold ||
@@ -54,8 +54,16 @@ public sealed partial class Session
             return false;
         }
         int reused = l.CachePrompt ? l.Live.Keep - l.BestEntryKeep : 0;
+        if (reused <= 0)
+        {
+            return true;
+        }
+        if (!l.Decision.ParkLive)
+        {
+            return reused <= l.Live.Length - l.Live.Keep;
+        }
         PrefixRates rates = _engine.PrefixRates;
-        return !l.Decision.ParkLive || reused <= 0 || PrefixScore.Prefill(reused, rates.PrefillTokensPerSecond) <=
+        return PrefixScore.Prefill(reused, rates.PrefillTokensPerSecond) <=
             2 * PrefixScore.Transfer(l.Live.Bytes, rates.UploadBytesPerSecond);
     }
 

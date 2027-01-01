@@ -282,7 +282,7 @@ public sealed partial class Session
         return false;
     }
 
-    private static string OverBudget(long bytes, PrefixStore store) => $"{Gib(bytes)} is over the {Gib(store.BudgetBytes)} budget";
+    private static string OverBudget(long bytes, PrefixStore store) => store.BudgetBytes == 0 ? "no RAM for it" : $"{Gib(bytes)} is over the {Gib(store.BudgetBytes)} budget";
 
     /// <summary>Parks the live state as the newest entry, after making room for it in RAM (<see cref="MakeRoom"/>);
     /// <paramref name="target"/> (the entry about to be restored) is not evicted. Returns null, or why it is not
@@ -454,12 +454,12 @@ public sealed partial class Session
 
     /// <summary>The anchor positions in (<paramref name="from"/>, <paramref name="until"/>) of the running prompt
     /// (docs/design-prefix-cache.md, "Anchors"): its template marks and the grid snapped down to block boundaries, and
-    /// the block boundaries the store wants; none below <see cref="PrefixAnchor.MinPosition"/>, none without a prefix
-    /// cache or with anchors off.</summary>
+    /// the block boundaries the store wants; none below <see cref="PrefixAnchor.MinPosition"/>, none without RAM for
+    /// the prefix cache or with anchors off.</summary>
     private List<Cut> AnchorCuts(int from, int until)
     {
         var cuts = new SortedDictionary<int, AnchorKind>();
-        if (_prompt is not { } prompt || _engine.PrefixStore is not { } store || !_engine.Options.Debug.PrefixAnchors)
+        if (_prompt is not { } prompt || _engine.PrefixStore is not { BudgetBytes: > 0 } store || !_engine.Options.Debug.PrefixAnchors)
         {
             return [];
         }

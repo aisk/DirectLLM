@@ -64,7 +64,7 @@ public sealed record EngineOptions
     /// <summary>Host RAM for the prefix cache (docs/design-prefix-cache.md): a request that would replace a
     /// conversation in the KV cache parks it in RAM first, and a later request that continues it restores it instead
     /// of reading its prompt again. Null = auto (a quarter of the RAM the plan leaves free, at most 8 GiB), 0 = off,
-    /// else the most bytes it holds.</summary>
+    /// else the most bytes it holds. Without it a conversation can still be held in VRAM (<see cref="KvFirst"/>).</summary>
     public long? PrefixCacheBytes { get; init; }
 
     /// <summary>Keep conversations before expert speed: where the KV cache and the expert caches compete for memory,
@@ -364,13 +364,18 @@ public sealed partial class Engine : IDisposable
             {
                 _rebuild = new Memory.LayerRebuildMonitor(governor.Policy);
             }
-            if (_plannedPrefixCache is > 0 and var budget)
+            // Without a RAM budget the store stays empty: sessions still hold a conversation in VRAM.
+            ulong budget = _plannedPrefixCache ?? 0;
+            if (budget > 0 || (options.KvFirst && options.Debug.PrefixHold))
             {
                 PrefixStore = new PrefixStore((long)budget, new PrefixCacheOptions())
                 {
                     Identity = SnapshotIdentity.Of(File, options.Adapters, Config.Kv, mmproj),
                 };
-                OpenDiskTier(options, mmproj);
+                if (budget > 0)
+                {
+                    OpenDiskTier(options, mmproj);
+                }
             }
             ContextSize = _build.ContextSize;
             Backend = Placement is null ? ComputeDevice.Cpu : ComputeDevice.Gpu;
@@ -619,12 +624,13 @@ public sealed partial class Engine : IDisposable
     /// <summary>The prefix cache's budget the first build planned (null before it).</summary>
     private ulong? _plannedPrefixCache;
 
-    /// <summary>The parked conversations (docs/design-prefix-cache.md); null when the prefix cache is off. Used under
+    /// <summary>The parked conversations (docs/design-prefix-cache.md); empty with a budget of 0, where sessions only hold
+    /// conversations in VRAM; null when that is off too. Used under
     /// <see cref="Gate"/>; it outlives device loss and layer rebuilds (its states fit any build of this model).</summary>
     internal PrefixStore? PrefixStore { get; set; }
 
-    /// <summary>The prefix cache's entries, bytes and budget; null when it is off. Readable from any thread.</summary>
-    internal PrefixCacheStatus? PrefixCacheStatus => PrefixStore is { } p ? new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) : null;
+    /// <summary>The prefix cache's entries, bytes and budget; null when it has no RAM. Readable from any thread.</summary>
+    internal PrefixCacheStatus? PrefixCacheStatus => PrefixStore is { BudgetBytes: > 0 } p ? new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) : null;
 
     /// <summary>The resolved build options (threads resolved; the context fixed by the first build).</summary>
     private ModelBuilder.Options _build;
