@@ -860,6 +860,48 @@ public abstract class HeldConversationTiming(string model, ITestOutputHelper out
             output.WriteLine(line);
         }
     }
+
+    /// <summary>Without a RAM budget, a title and the next turn beside conversations of several lengths, held or dropped and
+    /// read again: what <see cref="PrefixCacheOptions.NoRamHoldMinTokens"/> is set by.</summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATitleRequestWithoutARamBudget(bool hold)
+    {
+        Slow.Require();
+        GpuGate.Require();
+        TestModels.Require(model);
+        using Engine engine = BigEngines.Load(model, new EngineOptions
+        {
+            Context = 65536, Device = ComputeDevice.Gpu, PrefixCacheDiskBytes = 0, PrefixCacheBytes = 0, KvFirst = true,
+        });
+        engine.PrefixStore = new PrefixStore(0, new PrefixCacheOptions { NoRamHoldMinTokens = hold ? 1 : int.MaxValue });
+        using Session s = engine.CreateSession();
+        int seed = 1;
+        foreach (int length in (int[])[512, 512, 1024, 2048, 4096, 8192]) // the first one warms up
+        {
+            s.Clear();
+            int[] next = LongPrompts.Random(engine, seed++, length);
+            next = [.. next, .. HeldScenarios.Generate(s, next, 8)];
+            double title = 0, turn = 0;
+            const int Rounds = 5;
+            for (int i = 0; i < Rounds; i++)
+            {
+                int[] prompt = LongPrompts.Random(engine, seed++, 200);
+                var sw = System.Diagnostics.Stopwatch.StartNew(); // the return to the held conversation is not in the statistics
+                HeldScenarios.Generate(s, prompt, 32);
+                title += sw.Elapsed.TotalSeconds;
+                Assert.Equal(hold, s.LastStats.HeldTokens > 0);
+                next = [.. next, .. LongPrompts.Random(engine, seed++, 100)];
+                sw.Restart();
+                int[] reply = HeldScenarios.Generate(s, next, 32);
+                turn += sw.Elapsed.TotalSeconds;
+                next = [.. next, .. reply];
+            }
+            output.WriteLine($"{(hold ? "hold" : "drop")} {length} tokens: title {title / Rounds:F3} s, next turn {turn / Rounds:F3} s, " +
+                             $"both {(title + turn) / Rounds:F3} s");
+        }
+    }
 }
 
 [Collection("gpu")]
