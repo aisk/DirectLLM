@@ -699,7 +699,7 @@ public abstract class HeldConversationDeviceChecks(DeviceFixture fixture, ITestO
 
     [SkippableFact]
     [Trait("Category", "Model")]
-    public void TheDraftHeadContinuesBitForBit() => Check(TestModels.Require(TestModels.Qwen4Tiny));
+    public void TheDraftHeadContinuesBitForBit() => Check(TestModels.Require(TestModels.Qwen4Wide));
 
     [SkippableFact]
     public void DeviceLossDropsBothStates()
@@ -733,7 +733,7 @@ public class HeldConversationWarpTests(WarpFixture fixture, ITestOutputHelper ou
 [Trait("Category", "Gpu")]
 public class HeldConversationGpuTests(GpuFixture fixture, ITestOutputHelper output) : HeldConversationDeviceChecks(fixture, output)
 {
-    public static TheoryData<string> Models => new() { TestModels.Qwen4Wide, TestModels.Qwen35_08B, TestModels.Qwen3_06B };
+    public static TheoryData<string> Models => new() { TestModels.Qwen35_08B, TestModels.Qwen3_06B };
 
     [SkippableTheory]
     [Trait("Category", "Model")]

@@ -337,18 +337,28 @@ public sealed partial class Session
     }
 
     /// <summary>At the end of a request, also a failed or cancelled one: a temporary state too short to park (a title) goes at
-    /// once and the held conversation is current again; a longer one (a sub-agent's) stays for its next turn.</summary>
-    private void EndTurn()
+    /// once and the held conversation is current again; a longer one (a sub-agent's) stays for its next turn. A device loss
+    /// that ended the request outside a forward pass (<paramref name="failure"/>: a truncation, a restore) is recorded here,
+    /// so the next request recovers the device.</summary>
+    private void EndTurn(Exception? failure = null)
     {
-        if (_held is null)
+        if (_held is null && failure is not DeviceRemovedException)
         {
             return;
         }
         using (_engine.Gate.Enter())
         {
-            if (_disposed || _held is null || _engine.DisposeToken.IsCancellationRequested)
+            if (_disposed || _engine.DisposeToken.IsCancellationRequested)
             {
                 return; // the engine is going or gone: the session's Dispose releases both states
+            }
+            if (failure is DeviceRemovedException && _generation == _engine.Generation)
+            {
+                _engine.OnForwardFailed(failure);
+            }
+            if (_held is null)
+            {
+                return;
             }
             if (_engine.IsDeviceLost || _generation != _engine.Generation)
             {
@@ -360,9 +370,9 @@ public sealed partial class Session
                 {
                     ReturnToHeld();
                 }
-                catch (DeviceRemovedException)
+                catch (DeviceRemovedException e)
                 {
-                    // The next forward pass finds the device lost and recovers it.
+                    _engine.OnForwardFailed(e);
                 }
             }
         }

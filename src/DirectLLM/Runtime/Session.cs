@@ -764,9 +764,9 @@ public sealed partial class Session : IDisposable
             {
                 decoder.End(keep);
             }
-            catch
+            catch (Exception e)
             {
-                EndTurn();
+                EndTurn(e);
                 throw;
             }
             try
@@ -810,9 +810,9 @@ public sealed partial class Session : IDisposable
         {
             logits = Sync(prompt, (prompt as Prompt)?.Media, options.CachePrompt, options.MaxTokens, out reused, ct);
         }
-        catch
+        catch (Exception e)
         {
-            EndTurn();
+            EndTurn(e);
             throw;
         }
         PrefixEvent p = _lastPrefix;
