@@ -86,8 +86,8 @@ public sealed record EngineOptions
 
     /// <summary>How the KV cache stores its values. <see cref="KvType.Q8"/> takes about half the memory per token; the
     /// most likely token differed from fp16's at about 2 to 5 of 100 positions in our measurements, at more on some models
-    /// (docs/decisions.md). It is slower where the model's attention shape has no kernel of its own for it. A model
-    /// whose head size is not a multiple of 64 keeps fp16, with a line in the log. fp16 by default.</summary>
+    /// (docs/decisions.md). The speed can change either way, and DirectML attention is not used. A model whose head size
+    /// is not a multiple of 64 keeps fp16, with a line in the log. fp16 by default.</summary>
     public KvType KvType { get; init; }
 
     /// <summary>Disk for the prefix cache (docs/design-prefix-cache.md): long prefixes (an agent's system prompt

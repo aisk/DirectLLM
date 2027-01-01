@@ -1664,7 +1664,7 @@
     <value>会話メモリの形式</value>
   </data>
   <data name="Settings_KvTypeHint.Text" xml:space="preserve">
-    <value>f16（既定）または q8：q8 は同じ長さの会話に使うメモリが約半分になりますが、測定では最有力トークンが 100 か所中およそ 2～5 か所で変わり（モデルによってはそれ以上）、応答が遅くなるモデルもあります。次回の読み込みから有効になります</value>
+    <value>f16（既定）または q8：q8 は同じ長さの会話に使うメモリが約半分になりますが、測定では最有力トークンが 100 か所中およそ 2～5 か所で変わり（モデルによってはそれ以上）、速度は上がることも下がることもあります。次回の読み込みから有効になります</value>
   </data>
   <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
     <value>会話メモリの形式</value>
