@@ -858,7 +858,21 @@ On Qwen3-0.6B (64 positions) rotation lowered the KL about tenfold (2K: 4.9e-3 r
 
 **Why not build it anyway for the 8B and the 9B.** They are the only families where q8 is faster, and the ones whose KV the hybrids already make small (the 9B keeps 32 KiB a token): on 16 GB both reach their goal (40,960 and 65,536) with fill-time costs only, so q8 would change their plans only on cards of 8 GB and less, at the quality above.
 
-**The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` with `attn_group_q8.hlsl` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions): its next step, a finer scale, is measured with them before any kernel is written. If q8 KV is dropped, they go, and the tables above stay as its record.
+**A scale per 32 values is no better (2027-01-02).** One fp16 scale per 32 values (8.5 bits a value, `-b32`) against one per head, both rotated, 256 scored positions per window, on the RX 6800. Flips are the positions of both windows (512) whose top token differs from fp16's; the KL is the mean of the two windows' means:
+
+| Model | Variant | 4K | 16K | Flips | KL |
+|---|---|---|---|---|---|
+| Qwen3-8B | K+V, per head | 97.7%, 2.4e-3 | 98.4%, 1.4e-3 | 10 | 1.9e-3 |
+| | K+V, per 32 | 95.7%, 2.2e-3 | 98.0%, 1.4e-3 | 16 | 1.8e-3 |
+| | V only, per 32 | 97.7%, 2.2e-3 | 97.7%, 1.4e-3 | 12 | 1.8e-3 |
+| Qwen3.5-9B | K+V, per head | 96.1%, 4.3e-3 | 97.3%, 1.1e-2 | 17 | 7.6e-3 |
+| | K+V, per 32 | 95.7%, 4.1e-3 | 97.7%, 1.3e-2 | 17 | 8.7e-3 |
+| Qwen4-35B-A3B | K+V, per head | 96.5%, 1.3e-2 | 98.0%, 7.9e-3 | 14 | 1.1e-2 |
+| | K+V, per 32 | 96.1%, 1.3e-2 | 95.7%, 1.1e-2 | 21 | 1.2e-2 |
+
+The rule, set before the run: per 32 wins a model with at most 0.6 times the flips and 0.6 times the KL of per head, and is taken if it wins two of the three and has more flips on none. It won none and had more flips on two, so **the format is one scale per head**. It needed at most 6, 10 and 8 flips on the three models and had 16, 17 and 21. In all it had 54 against 41, too few to call it worse. A few positions carry the 16K KL means (medians 1e-5 to 3e-4). fp16 loaded twice on Qwen4 agrees 100% at KL 0. Commands: `dllm dev kvq -m <model> --at 4K,16K --variants kv-rot,kv-rot-b32 --prefix-cache-disk off` (on the 8B also `v-rot-b32`, on Qwen4 a second run with `off`). Not run: 32K, the needle, and K alone per 32 (`k-rot-b32`). The per-head rows cannot be compared with the older table above: the test text, this repository's docs, has changed since.
+
+**The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` with `attn_group_q8.hlsl` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions). If q8 KV is dropped, they go, and the tables above stay as its record.
 
 **If it is built.** The design that was measured, for whoever takes it up:
 - **Format.** A K or V row is `n_kv_head × head_dim` int8 values and one fp16 scale per KV head: 8.1 bits a value at head dim 128. `score = scale_k × dot(q, k_i8)` costs one multiply per key and head, and the V scale folds into the probability, so dequantizing is almost free in the inner loop. GGML's `q8_0` blocks cost a multiply per 32 values, which is why they were not the first choice.
@@ -874,7 +888,7 @@ On Qwen3-0.6B (64 positions) rotation lowered the KL about tenfold (2K: 4.9e-3 r
 
 `dllm dev kvq` reads this repository's docs, which have changed since: compare variants within one run, not with the table.
 
-**What would change it.** A finer scale (one per 32 values, llama.cpp's `q8_0` blocks, at a multiply per 32 values in the inner loop, weighed against one per head below): the first thing to measure with `kv-sim` before any kernel work; users on 8 GB cards asking for Qwen3-8B at 32K; or a gate on agent tasks rather than top-1, which a 5% flip rate may not move.
+**What would change it.** Users on 8 GB cards asking for Qwen3-8B at 32K; or a gate on agent tasks rather than top-1, which a 5% flip rate may not move.
 
 ## Attention in the decode estimate
 **Decision (2026-12-10).** The decode estimate adds what a token's attention reads (`PlacementSolver.DecodeAttentionBytes`: every cached key in a full-attention layer, none in a DeltaNet layer, at most 2051 selected rows plus the pooled indexer keys in a QSA layer) at the calibrated VRAM bandwidth, or the CPU bandwidth for CPU layers. Plans are estimated half full; `dllm plan` also prints empty and full.
