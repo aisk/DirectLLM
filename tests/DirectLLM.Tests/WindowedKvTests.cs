@@ -333,17 +333,23 @@ public abstract class WindowedKvCpuChecks : WindowedKvChecks
 
 /// <summary><see cref="WindowedKvChecks"/> with layers on the GPU: all of them, half of them beside CPU layers, and half with
 /// the prefill stream running the others, whose cache in host memory starts later than the stream's own.</summary>
-public abstract class WindowedKvGpuChecks(DeviceFixture fixture, ITestOutputHelper output) : WindowedKvChecks(output)
+public abstract class WindowedKvGpuChecks : WindowedKvChecks
 {
+    private readonly DeviceFixture _fixture;
+    private readonly KvFormats _kv;
+
+    private protected WindowedKvGpuChecks(DeviceFixture fixture, ITestOutputHelper output, KvFormats kv)
+        : base(output) => (_fixture, _kv) = (fixture, kv);
+
     protected override Engine Load(string model, string where, int batch)
     {
-        fixture.Require();
-        EngineOptions o = Options(batch);
+        _fixture.Require();
+        EngineOptions o = Options(batch).WithKv(_kv);
         int layers = SyntheticModels.MuseLayers(model);
         Engine engine = Engine.Load(SyntheticModels.All[model](), o with
         {
             Device = ComputeDevice.Gpu,
-            AdapterIndex = fixture.AdapterIndex,
+            AdapterIndex = _fixture.AdapterIndex,
             Debug = o.Debug with
             {
                 GpuLayers = where is Half or Stream ? layers / 2 : null,
@@ -518,10 +524,21 @@ public abstract class WindowedKvGpuChecks(DeviceFixture fixture, ITestOutputHelp
 /// <summary><see cref="WindowedKvGpuChecks"/> on the hardware GPU.</summary>
 [Collection("gpu")]
 [Trait("Category", "Gpu")]
-public class WindowedKvGpuTests(GpuFixture fixture, ITestOutputHelper output) : WindowedKvGpuChecks(fixture, output);
+public class WindowedKvGpuTests(GpuFixture fixture, ITestOutputHelper output) : WindowedKvGpuChecks(fixture, output, KvFormats.F16);
+
+/// <summary><see cref="WindowedKvGpuChecks"/> on the hardware GPU with q8 rows (DirectML has no attention for them).</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class WindowedKvQ8GpuTests(GpuFixture fixture, ITestOutputHelper output) : WindowedKvGpuChecks(fixture, output, KvFormats.Q8Head);
 
 /// <summary><see cref="WindowedKvGpuChecks"/> on WARP: 4-lane waves, UMA (<see cref="WarpGate"/>).</summary>
 [Collection("warp")]
 [Trait("Category", "Warp")]
 [Trait("Category", "Slow")]
-public class WindowedKvWarpTests(WarpFixture fixture, ITestOutputHelper output) : WindowedKvGpuChecks(fixture, output);
+public class WindowedKvWarpTests(WarpFixture fixture, ITestOutputHelper output) : WindowedKvGpuChecks(fixture, output, KvFormats.F16);
+
+/// <summary><see cref="WindowedKvGpuChecks"/> on WARP with q8 rows.</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class WindowedKvQ8WarpTests(WarpFixture fixture, ITestOutputHelper output) : WindowedKvGpuChecks(fixture, output, KvFormats.Q8Head);

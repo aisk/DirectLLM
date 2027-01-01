@@ -13,7 +13,7 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
     /// <summary>K and V rows of different sizes.</summary>
     private static readonly KvFormats KOnly = new(KvFormat.Q8Head(-1), KvFormat.F16), VOnly = new(KvFormat.F16, KvFormat.Q8Head(64));
 
-    private static KvFormats Of(string id) => new[] { KvFormats.F16, KvFormats.Q8Head, KOnly, VOnly }.Single(f => f.Id == id);
+    internal static KvFormats Of(string id) => new[] { KvFormats.F16, KvFormats.Q8Head, KOnly, VOnly }.Single(f => f.Id == id);
 
     // ------------------------------------------------------------------ kernels
 
@@ -121,8 +121,11 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
 
     // ------------------------------------------------------------------ sessions
 
-    private static Engine Load(string model, KvFormats kv, string? disk = null) =>
-        Engine.Load(SyntheticModels.All[model](), new EngineOptions
+    private static Engine Load(string model, KvFormats kv, string? disk = null) => Engine.Load(SyntheticModels.All[model](), Options(kv, disk));
+
+    /// <summary>The CPU's engine options of the session tests.</summary>
+    internal static EngineOptions Options(KvFormats kv, string? disk = null) =>
+        new()
         {
             Context = 1024,
             Device = ComputeDevice.Cpu,
@@ -131,15 +134,15 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
             PrefixCacheDiskBytes = disk is null ? 0 : 4L << 20,
             PrefixCacheDirectory = disk,
             Debug = new DebugOptions { PrefillBatch = 64, Kv = kv, PrefixDiskWrite = DiskTriggers.SeenTwice },
-        });
+        };
 
-    private static int[] Tokens(int n, int seed)
+    internal static int[] Tokens(int n, int seed)
     {
         var rng = new Random(seed);
         return Enumerable.Range(0, n).Select(_ => rng.Next(256)).ToArray();
     }
 
-    private static float[] Decode(Session s, ReadOnlySpan<int> tokens)
+    internal static float[] Decode(Session s, ReadOnlySpan<int> tokens)
     {
         var logits = new List<float>();
         foreach (int t in tokens)
@@ -157,11 +160,14 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
     [InlineData("qwen3-grouped", "q8h")]
     [InlineData("qwen35moe", "q8h")]
     [InlineData("muse-glimmer", "q8h")]
-    public void ResumesBitForBit(string model, string format)
+    public void ResumesBitForBit(string model, string format) =>
+        CheckResume(output, $"{model} {format}", Of(format), kv => Load(model, kv));
+
+    internal static void CheckResume(ITestOutputHelper output, string what, KvFormats format, Func<KvFormats, Engine> load)
     {
         int[] tokens = Tokens(150, 1), next = Tokens(16, 2);
-        using Engine engine = Load(model, Of(format));
-        Assert.Equal(format, engine.Config.Kv.Id);
+        using Engine engine = load(format);
+        Assert.Equal(format, engine.Config.Kv);
         using Session s = engine.CreateSession(), restored = engine.CreateSession();
         KvRowLayout[] rows = [.. s.Kv.Layouts.Where(l => l.Kind == KvLayerKind.Kv)];
         Assert.NotEmpty(rows);
@@ -180,10 +186,10 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
         s.Kv.Truncate(tokens.Length, recurrent);
         Assert.Equal(expected, Decode(s, next));
 
-        using Engine fp16 = Load(model, KvFormats.F16);
+        using Engine fp16 = load(KvFormats.F16);
         using Session f = fp16.CreateSession();
         double error = ErrorMetrics.L2Rel(last, f.Eval(tokens));
-        output.WriteLine($"{model} {format}: {error:E2} from fp16 after {tokens.Length} tokens");
+        output.WriteLine($"{what}: {error:E2} from fp16 after {tokens.Length} tokens");
         // The synthetic hybrid's residual drowns its one attention layer: it shows nothing of q8's error.
         if (!s.Kv.IsRecurrent)
         {
@@ -193,7 +199,9 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
 
     /// <summary>A prefix on the disk comes back bit for bit, and an fp16 engine does not see it.</summary>
     [Fact]
-    public void TheDiskTierKeepsTheRows()
+    public void TheDiskTierKeepsTheRows() => CheckDiskTier(output, (kv, disk) => Load("qwen3", kv, disk));
+
+    internal static void CheckDiskTier(ITestOutputHelper output, Func<KvFormats, string, Engine> load)
     {
         using var dir = new TempDir("dllm-kvq8-");
         int[] prefix = Tokens(512, 1), second = [.. prefix, .. Tokens(50, 4)];
@@ -228,7 +236,7 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
 
         Engine Open(KvFormats kv)
         {
-            Engine engine = Load("qwen3", kv, dir.Path);
+            Engine engine = load(kv, dir.Path);
             PrefixAnchorTests.SmallThresholds(engine);
             engine.PrefixStore!.Chain = engine.DiskStore!.Chain;
             Assert.True(engine.DiskStore.WaitReady(TimeSpan.FromSeconds(30)));

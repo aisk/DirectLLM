@@ -1,0 +1,284 @@
+using DirectLLM.Gpu;
+using DirectLLM.Model;
+using DirectLLM.Runtime;
+using DirectLLM.Runtime.Selection;
+using Xunit.Abstractions;
+
+namespace DirectLLM.Tests;
+
+/// <summary>Models with q8 KV rows (<see cref="KvFormats.Q8Head"/>) on a device: all layers, half of them, and half with
+/// the prefill stream running the others. Sliding windows are in <see cref="WindowedKvGpuChecks"/>.</summary>
+public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper output)
+{
+    private const string All = "all", Half = "half", Stream = "stream";
+
+    /// <summary>The GPU-sized tiny Qwen4, F32 matrices: the only Qwen4 test model whose shapes the GPU takes.</summary>
+    private const string Qwen4 = "qwen4-wide-f32";
+
+    /// <summary>fp32 GEMMs: the int8 ones round each batch differently.</summary>
+    private static readonly IReadOnlyList<KernelForce> s_fp32 = KernelSelectors.Parse("gemm-*:fp32");
+
+    private static string PathOf(string model) =>
+        model == Qwen4 ? TestModels.Require(TestModels.Qwen4WideF32) : SyntheticModels.All[model]();
+
+    private Engine Load(string model, string where, KvFormats kv, int batch = 64, string? disk = null, int context = 1024,
+        SpeculativeOptions? speculative = null)
+    {
+        fixture.Require();
+        EngineOptions o = KvQ8CpuTests.Options(kv, disk);
+        o = o with
+        {
+            Context = context,
+            Device = ComputeDevice.Gpu,
+            AdapterIndex = fixture.AdapterIndex,
+            Speculative = speculative ?? o.Speculative,
+            Debug = o.Debug with { PrefillBatch = batch, Kernels = s_fp32 },
+        };
+        int layers;
+        using (Gguf.GgufFile f = Gguf.GgufFile.Open(PathOf(model)))
+        {
+            layers = ModelArchitectures.ReadConfig(f).LayerCount;
+        }
+        if (where != All)
+        {
+            o = o with
+            {
+                Debug = o.Debug with
+                {
+                    GpuLayers = layers / 2, PrefillStream = where == Stream ? PrefillStreamMode.On : PrefillStreamMode.Off,
+                },
+            };
+        }
+        Engine engine = Engine.Load(PathOf(model), o);
+        Assert.Equal(where == All ? layers : layers / 2, engine.Placement!.GpuLayers);
+        Assert.Equal(where == Stream, engine.Model.Owned.OfType<GpuLayerStream>().Any());
+        Assert.Equal(kv, engine.Model.Owned.OfType<GpuBackend>().Single().Kernels.Paths.Kv);
+        return engine;
+    }
+
+    private static Engine Cpu(string model, int context = 1024) => Engine.Load(PathOf(model), KvQ8CpuTests.Options(KvFormats.Q8Head) with { Context = context });
+
+    private void Near(string what, ReadOnlySpan<float> got, ReadOnlySpan<float> want, double max)
+    {
+        double err = ErrorMetrics.L2Rel(got, want);
+        output.WriteLine($"{what}: rel err {err:E2}");
+        Assert.True(err < max, $"{what}: rel err {err:E2}");
+    }
+
+    /// <summary>A prompt and decoded tokens against the CPU, and the prompt again in small batches. (The CPU quantizes
+    /// activations of Q8_0 matrices, the GPU does not.)</summary>
+    [SkippableTheory]
+    [InlineData("qwen3", All)]
+    [InlineData("qwen3", Half)]
+    [InlineData("qwen3", Stream)]
+    [InlineData("qwen3-grouped", All)]
+    [InlineData("granite", All)]
+    [InlineData("qwen3moe", All)]
+    [InlineData("qwen35moe", All)]
+    [InlineData("qwen35moe", Half)]
+    [InlineData("muse-glimmer-f32", All)]
+    [InlineData("muse-glimmer-grouped-f32", Stream)]
+    public void MatchesTheCpu(string model, string where)
+    {
+        int[] tokens = KvQ8CpuTests.Tokens(200, 1), next = KvQ8CpuTests.Tokens(8, 2);
+        float[] Run(Engine engine)
+        {
+            using Session s = engine.CreateSession();
+            return [.. s.EvalAll(tokens), .. KvQ8CpuTests.Decode(s, next)];
+        }
+        using Engine cpu = Cpu(model), gpu = Load(model, where, KvFormats.Q8Head), small = Load(model, where, KvFormats.Q8Head, batch: 7);
+        float[] a = Run(cpu), b = Run(gpu), c = Run(small);
+        Near("against the CPU", b, a, 8e-2);
+        Near("batches of 7", c, b, 2e-2);
+    }
+
+    /// <summary>A saved state in another session and a session cut back to it go on bit for bit
+    /// (<see cref="KvQ8CpuTests.ResumesBitForBit"/>).</summary>
+    [SkippableTheory]
+    [InlineData("qwen3", All, "q8h")]
+    [InlineData("qwen3", All, "q8h+f16")]
+    [InlineData("qwen3", All, "f16+q8h")]
+    [InlineData("qwen3", Stream, "q8h")]
+    [InlineData("qwen3-grouped", All, "q8h")]
+    [InlineData("qwen35moe", All, "q8h")]
+    [InlineData("qwen35moe", Half, "q8h")]
+    [InlineData("muse-glimmer", All, "q8h")]
+    public void ResumesBitForBit(string model, string where, string format) =>
+        KvQ8CpuTests.CheckResume(output, $"{model} {format} {where}", KvQ8CpuTests.Of(format), kv => Load(model, where, kv));
+
+    /// <summary>The rows of a GPU cache in the caches of the CPU and of a half-offloaded model (layers a rebuild moves),
+    /// and back: the next tokens' logits stay those of the session they came from.</summary>
+    [SkippableTheory]
+    [InlineData("qwen3")]
+    [InlineData("qwen35moe")]
+    public void TheRowsMoveBetweenDevices(string model)
+    {
+        int[] tokens = KvQ8CpuTests.Tokens(150, 1), next = KvQ8CpuTests.Tokens(8, 2);
+        using Engine gpu = Load(model, All, KvFormats.Q8Head), half = Load(model, Half, KvFormats.Q8Head), cpu = Cpu(model);
+        using Session s = gpu.CreateSession();
+        s.Eval(tokens);
+        gpu.Model.FlushDevices();
+        KvCacheState state = s.Kv.Save();
+        float[] expected = KvQ8CpuTests.Decode(s, next);
+        foreach ((string name, Engine engine) in new[] { ("half", half), ("cpu", cpu) })
+        {
+            using Session t = engine.CreateSession();
+            t.Kv.Restore(state);
+            KvCacheState back = t.Kv.Save();
+            foreach ((KvLayerState a, KvLayerState b) in state.Layers.Zip(back.Layers))
+            {
+                Assert.Equal(a.K, b.K);
+                Assert.Equal(a.V, b.V);
+            }
+            Near(name, KvQ8CpuTests.Decode(t, next), expected, 8e-2);
+        }
+    }
+
+    /// <summary>A rebuild with the layers where they were keeps the session bit for bit.</summary>
+    [SkippableTheory]
+    [InlineData("qwen3")]
+    [InlineData("qwen35moe")]
+    public void ARebuildKeepsTheRows(string model)
+    {
+        int[] tokens = KvQ8CpuTests.Tokens(100, 1), next = KvQ8CpuTests.Tokens(8, 2);
+        using var vram = new FixedVram();
+        using Engine engine = Load(model, All, KvFormats.Q8Head);
+        float[] Run(bool rebuild)
+        {
+            using Session s = engine.CreateSession();
+            s.Sync(tokens, out _);
+            if (rebuild)
+            {
+                using (engine.Gate.Enter())
+                {
+                    engine.RebuildLayers(false, 0, "test");
+                }
+                Assert.Equal(tokens.Length, s.Kv.Length);
+                Assert.Equal(KvFormats.Q8Head, engine.Model.Owned.OfType<GpuBackend>().Single().Kernels.Paths.Kv);
+            }
+            return KvQ8CpuTests.Decode(s, next);
+        }
+        Assert.Equal(Run(false), Run(true));
+    }
+
+    /// <summary>An image in the prompt: its rows and the text's after it take M-RoPE angles, from a table of the batch's
+    /// positions. In one batch and cut inside the image, against the CPU.</summary>
+    [SkippableFact]
+    public void ImagePositionsMatchTheCpu()
+    {
+        int[] tokens = KvQ8CpuTests.Tokens(120, 1), next = KvQ8CpuTests.Tokens(8, 2);
+        float[] Run(Engine engine, bool image)
+        {
+            Assert.NotNull(engine.Config.RopeSections);
+            var media = new PromptMedia(image
+                ? [new MediaSpan(40, 8, 5, 7, () => QuantRandom.Floats(40 * engine.Config.EmbeddingLength, new Random(3), 0.05f))]
+                : []);
+            int vocab = engine.Config.VocabSize;
+            var logits = new float[tokens.Length * vocab];
+            using Session s = engine.CreateSession();
+            engine.Model.ForwardInto(tokens, s.Kv, logits, allLogits: true, default, decode: false, sink: null, media, 0);
+            Assert.Equal(image ? tokens.Length - 40 + 8 : tokens.Length, s.Kv.NextPosition);
+            return [.. logits, .. KvQ8CpuTests.Decode(s, next)];
+        }
+        const string model = "qwen35moe";
+        using Engine cpu = Cpu(model), gpu = Load(model, All, KvFormats.Q8Head), small = Load(model, All, KvFormats.Q8Head, batch: 25);
+        float[] a = Run(cpu, true), b = Run(gpu, true), c = Run(small, true);
+        Near("against the CPU", b, a, 8e-2);
+        Near("batches of 25", c, b, 2e-2);
+        Assert.True(ErrorMetrics.L2Rel(Run(gpu, false), b) > 0.1, "the image changes the logits");
+    }
+
+    /// <summary>Qwen4 past the dense window (QSA): prompt batches and decoded tokens over each token's selected cells,
+    /// against the CPU, and the prompt in small batches; with an image before the window's end, whose M-RoPE table the
+    /// selection and the attention share.</summary>
+    [SkippableTheory]
+    [Trait("Category", "Model")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SparseAttentionMatchesTheCpu(bool image)
+    {
+        fixture.Require();
+        string path = PathOf(Qwen4);
+        using Engine cpu = Cpu(Qwen4, 4096), gpu = Load(Qwen4, All, KvFormats.Q8Head, batch: 512, context: 4096),
+            small = Load(Qwen4, All, KvFormats.Q8Head, batch: 48, context: 4096);
+        Skip.If(image && cpu.Config.RopeSections is null, $"{path} has no M-RoPE sections");
+        int dense = cpu.Config.Qwen4!.SparseFrom;
+        int[] tokens = TestData.LongTokens(cpu, dense + 110);
+        // The last batch holds the scored rows: the logits of the whole prompt would take gigabytes.
+        (float[] Prompt, float[] Steps) Run(Engine engine)
+        {
+            PromptMedia? media = image
+                ? new PromptMedia([new MediaSpan(dense - 60, 8, 6, 7, () => QuantRandom.Floats(48 * engine.Config.EmbeddingLength, new Random(3), 0.05f))])
+                : null;
+            int vocab = engine.Config.VocabSize, head = dense + 62;
+            using Session s = engine.CreateSession();
+            engine.Model.ForwardInto(tokens.AsSpan(0, head), s.Kv, new float[vocab], false, default, false, null, media, 0);
+            var logits = new float[40 * vocab];
+            engine.Model.ForwardInto(tokens.AsSpan(head, 40), s.Kv, logits, true, default, false, null, media, head);
+            return (logits, KvQ8CpuTests.Decode(s, tokens.AsSpan(head + 40)));
+        }
+        (float[] Prompt, float[] Steps) a = Run(cpu), b = Run(gpu), c = Run(small);
+        Compare("prompt against the CPU", a.Prompt, b.Prompt);
+        Compare("decode against the CPU", a.Steps, b.Steps);
+        Compare("prompt in batches of 48", b.Prompt, c.Prompt);
+        Compare("decode after batches of 48", b.Steps, c.Steps);
+
+        void Compare(string what, float[] x, float[] y)
+        {
+            LogitsDiff d = new LogitsDiff(cpu.Config.VocabSize).AddAll(x, y);
+            output.WriteLine($"{what}: {d}");
+            // fp16 rows: below 1e-7. A selected pool that differs is what moves q8's.
+            Assert.True(d.MeanKl < 1e-5, $"{what}: {d}");
+        }
+    }
+
+    /// <summary>The draft head's cache has the model's rows: greedy replies with drafts are those without, and the cache
+    /// they leave is a plain one.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void TheDraftHeadSpeculates()
+    {
+        fixture.Require();
+        using Engine engine = Load(Qwen4, All, KvFormats.Q8Head, speculative: new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 });
+        Assert.NotNull(engine.Model.Mtp);
+        List<int> prompt = engine.Tokenizer.Encode("The quick brown fox jumps over the lazy dog. The quick brown fox");
+        using Session s = engine.CreateSession();
+        int[] reply = [.. s.Generate(prompt, new SamplingOptions { Temperature = 0 },
+            new GenerationOptions { MaxTokens = 32, RenderSpecial = false }).Select(p => p.Token).Where(t => t >= 0)];
+        GenerationStats stats = s.LastStats;
+        output.WriteLine($"{reply.Length} tokens, {stats.SpeculativeSteps} speculative steps, {stats.AcceptedDrafts}/{stats.DraftedTokens} drafts accepted");
+        Assert.True(stats.SpeculativeSteps > 0);
+        Assert.False(s.Kv.Speculating);
+        int[] full = [.. prompt, .. reply];
+        float[] next = s.Sync([.. full, full[^1]], out int reused);
+        Assert.InRange(reused, full.Length - 1, full.Length);
+
+        using Session plain = engine.CreateSession();
+        float[] logits = plain.Eval(prompt.ToArray());
+        foreach (int t in reply)
+        {
+            Assert.Equal(t, Array.IndexOf(logits, logits.Max()));
+            logits = plain.Eval([t]);
+        }
+        Near("after the reply", next, plain.Eval([full[^1]]), 1e-3);
+    }
+
+    /// <summary>A prefix on the disk comes back bit for bit into VRAM, and an fp16 engine does not see it.</summary>
+    [SkippableFact]
+    public void TheDiskTierKeepsTheRows()
+    {
+        fixture.Require();
+        KvQ8CpuTests.CheckDiskTier(output, (kv, disk) => Load("qwen3", All, kv, disk: disk));
+    }
+}
+
+/// <summary><see cref="KvQ8ModelChecks"/> on the hardware GPU.</summary>
+[Collection("gpu")]
+[Trait("Category", "Gpu")]
+public class KvQ8ModelGpuTests(GpuFixture fixture, ITestOutputHelper output) : KvQ8ModelChecks(fixture, output);
+
+/// <summary><see cref="KvQ8ModelChecks"/> on WARP (<see cref="WarpGate"/>).</summary>
+[Collection("warp")]
+[Trait("Category", "Warp")]
+[Trait("Category", "Slow")]
+public class KvQ8ModelWarpTests(WarpFixture fixture, ITestOutputHelper output) : KvQ8ModelChecks(fixture, output);
