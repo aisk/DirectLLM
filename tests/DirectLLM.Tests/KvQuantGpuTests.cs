@@ -39,6 +39,13 @@ public class KvQuantPathTests
             Assert.Equal(PrefillAttentionKernel.PerHead, Kernel(pairs, TiledAttentionMode.Off));
             Assert.Equal(PrefillAttentionKernel.PerHead, Kernel(q8, TiledAttentionMode.PerHead));
             Assert.Equal(PrefillAttentionKernel.Sparse, Kernel(q8, TiledAttentionMode.On, sparse: true));
+            // Rows of two codings are never tiled.
+            foreach (KvFormats mixed in new[] { new KvFormats(KvFormats.Q8Head.K, KvFormat.F16), new KvFormats(KvFormat.F16, KvFormats.Q8Head.V) })
+            {
+                Assert.Equal(PrefillAttentionKernel.Grouped, Kernel(q8 with { Kv = mixed }, TiledAttentionMode.On));
+                Assert.Equal(PrefillAttentionKernel.PerHead, Kernel(pairs with { Kv = mixed }, TiledAttentionMode.Auto));
+                Assert.Equal(PrefillAttentionKernel.PerHead, Kernel(q8 with { Kv = mixed }, TiledAttentionMode.PerHead));
+            }
         }
         // Priced as fp16 rows, read once per GQA group where the grouped kernel covers the shape.
         foreach (ModelConfig config in new[] { q8, pairs })
@@ -149,17 +156,17 @@ public class KvQuantTileShapeTests
     [Fact]
     public void TheUsualTileShapesCompile() => Compile(
         [(128, 4, AttnTileConfig.Default(128, 4, dot2: true), 1, 1, false), (128, 4, AttnTileConfig.Default(128, 4), 1, 1, true),
-            (256, 8, AttnTileConfig.Default(256, 8, dot2: true), 1, 0, false), (64, 2, AttnTileConfig.Default(64, 2), 0, 1, true)]);
+            (256, 8, AttnTileConfig.Default(256, 8, dot2: true), 1, 1, false), (64, 2, AttnTileConfig.Default(64, 2), 1, 1, true)]);
 
-    /// <summary>Every shape compiles for q8 rows and for rows of two formats.</summary>
+    /// <summary>Every shape compiles for q8 rows.</summary>
     [Fact]
     [Trait("Category", "Slow")]
     public void EveryTileShapeCompiles() => Compile(
         [.. from hd in HeadDims
             from g in new[] { 1, 2, 4, 5, 6, 7, 8, 16 }
             from c in Shapes(hd, g)
-            from f in new (int K, int V, bool Window)[] { (1, 1, false), (1, 1, true), (1, 0, false), (0, 1, false) }
-            select (hd, g, c, f.K, f.V, f.Window)]);
+            from window in new[] { false, true }
+            select (hd, g, c, 1, 1, window)]);
 
     private static void Compile((int Hd, int G, AttnTileConfig C, int K, int V, bool Window)[] jobs)
     {
@@ -379,7 +386,8 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
             {
                 TiledAttention = mode, AttentionWorkBudget = budget,
             }).WithKv(kv));
-            Assert.Equal(mode == TiledAttentionMode.On, kernels.UsesTiledAttention(n, pos0, nHead, nKv, hd));
+            bool tiled = mode == TiledAttentionMode.On && kv.K.Coding == kv.V.Coding;
+            Assert.Equal(tiled, kernels.UsesTiledAttention(n, pos0, nHead, nKv, hd));
             Assert.Equal(mode != TiledAttentionMode.PerHead && GpuKernels.GroupedShape(nHead, nKv, hd), kernels.UsesGroupedAttention(nHead, nKv, hd));
             using GpuBuffer qb = Buffer<float>(gpu, q, "q"); // rotated in place
             kernels.Attention(qb, kb, vb, ob, part, slots, n, pos0, nHead, nKv, hd, window);
@@ -387,7 +395,7 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
             double err = CheckData.RelError(outputs[^1], want);
             output.WriteLine($"{mode}, {kernels.LastAttentionPasses} passes: rel err {err:E2}");
             // The tiled kernel takes four times the budget a pass.
-            Assert.Equal(budget != GpuKernels.DefaultAttentionWorkBudget && n > (mode == TiledAttentionMode.On ? 12 : 3),
+            Assert.Equal(budget != GpuKernels.DefaultAttentionWorkBudget && n > (tiled ? 12 : 3),
                 kernels.LastAttentionPasses > 1);
             Assert.True(err < 1e-5, $"{mode}: rel err {err}");
         }
@@ -408,10 +416,6 @@ public abstract unsafe class KvQuantChecks(DeviceFixture fixture, ITestOutputHel
     [InlineData("q8h", 16, 1, 64)]
     [InlineData("q8h", 16, 1, 128)]
     [InlineData("q8h", 16, 1, 256)]
-    [InlineData("q8h+f16", 8, 2, 128)]
-    [InlineData("f16+q8h", 8, 2, 128)]
-    [InlineData("q8h+f16", 8, 1, 256)]
-    [InlineData("f16+q8h", 8, 1, 256)]
     [InlineData("q8h", 8, 2, 128, true)]
     [InlineData("q8h", 8, 1, 256, true)]
     public void EveryTileShapeMatchesTheReference(string format, int nHead, int nKv, int hd, bool large = false)

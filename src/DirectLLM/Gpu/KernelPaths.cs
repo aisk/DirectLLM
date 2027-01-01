@@ -98,9 +98,16 @@ internal sealed record KernelPaths
     public bool QuantizedKv => Kv != KvFormats.F16;
 
     /// <summary>These paths over a cache of <paramref name="kv"/> rows. Only the own kernels read quantized
-    /// ones, so no batch runs through DirectML, whatever was chosen for fp16 rows.</summary>
-    public KernelPaths WithKv(KvFormats kv) =>
-        this with { Kv = kv, PrefillAttention = kv == KvFormats.F16 ? PrefillAttention : PrefillAttentionPath.Own };
+    /// ones, so no batch runs through DirectML, whatever was chosen for fp16 rows. Rows whose K and V differ in coding
+    /// are never tiled: on the RX 6800 attn_tile.hlsl gives wrong results for q8 K beside fp16 V at 32 lanes
+    /// (docs/decisions.md), and no option asks for such rows.</summary>
+    public KernelPaths WithKv(KvFormats kv) => this with
+    {
+        Kv = kv,
+        PrefillAttention = kv == KvFormats.F16 ? PrefillAttention : PrefillAttentionPath.Own,
+        TiledAttention = kv.K.Coding != kv.V.Coding && TiledAttention != TiledAttentionMode.PerHead
+            ? TiledAttentionMode.Off : TiledAttention,
+    };
 
     /// <summary>Where the load puts its weights (selector <c>weight-buffers</c>): device memory, or on a UMA adapter
     /// CPU-visible system memory (<see cref="WeightBuffers.DirectKind"/>).</summary>
