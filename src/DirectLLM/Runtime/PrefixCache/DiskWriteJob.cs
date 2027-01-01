@@ -113,8 +113,13 @@ internal sealed record DiskWriteLimits
     /// <summary>The day's writes may reach this share of their cap with it.</summary>
     public double CapShare { get; init; } = 1;
 
-    /// <summary>The writes stop after twice their estimates, at least a second, and at most this.</summary>
+    /// <summary>The writes stop after twice their estimates or the share of the prefills (<see cref="CostShare"/>), whichever
+    /// is longer, at least a second, and at most this.</summary>
     public required double Seconds { get; init; }
+
+    /// <summary><see cref="AtUnload"/>: a write estimated at over half of <see cref="Seconds"/> may take twice its estimate, up
+    /// to this.</summary>
+    public double LongestSeconds { get; init; }
 
     /// <summary>Stops the write after the file in flight; at once <see cref="AtUnload"/>.</summary>
     public CancellationToken Cancellation { get; init; }

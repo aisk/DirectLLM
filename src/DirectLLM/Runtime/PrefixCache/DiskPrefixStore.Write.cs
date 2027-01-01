@@ -347,10 +347,8 @@ internal sealed partial class DiskPrefixStore
         {
             return Refused(refusal!, once: true) with { NotWorth = true };
         }
-        // A drive's rates are not measured before it is used; 0.2 GB/s is a slow SATA SSD.
-        const double Slow = 0.2e9;
         var rates = new PrefixRates(job.PrefillTokensPerSecond, PrefixRates.Default.UploadBytesPerSecond,
-            ReadBytesPerSecond ?? (limits is null ? 1e9 : Slow), LatencySeconds);
+            ReadBytesPerSecond ?? (limits is null ? 1e9 : SlowBytesPerSecond), LatencySeconds);
         long read = blocks * blockBytes + DiskFormat.StateBytes(job.Layouts); // with the anchor at its end only
         if (!DiskRestorePolicy.Accepts(job.Length, read, (blocks + perExtent - 1) / perExtent + 1, rates, Options,
             out double cost, out double saved))
@@ -391,9 +389,8 @@ internal sealed partial class DiskPrefixStore
                     anchors.Sum(a => DiskFormat.Pad(a.States.Sum(s => 4L * (s?.Length ?? 0))) + DiskFormat.Page) +
                     (tail ? DiskFormat.Pad(tailBytes) + DiskFormat.Page : 0);
         double deadline = double.PositiveInfinity;
-        double rate = double.IsNaN(_writeRate) ? ReadBytesPerSecond ?? Slow : _writeRate;
         DiskWaits waits = limits?.Waits ?? new DiskWaits();
-        double seconds = PrefixScore.Transfer(need, rate);
+        double seconds = PrefixScore.Transfer(need, WriteRateEstimate);
         if (limits is { AtUnload: true })
         {
             if (seconds > limits.Seconds && job.Layouts.Any(l => l.Kind == KvLayerKind.Recurrent))
@@ -401,7 +398,7 @@ internal sealed partial class DiskPrefixStore
                 // Rows without an anchor after them cannot be restored: to the last one that is worth it instead, or nothing.
                 string late = string.Create(System.Globalization.CultureInfo.InvariantCulture,
                     $"writing {MiB(need)} would take about {seconds:F0} s, and there are {limits.Seconds:F0} s for it");
-                long room = (long)(limits.Seconds * rate);
+                long room = (long)(limits.Seconds * WriteRateEstimate);
                 int reach = aim ? job.Anchors.Where(a => a.Position < job.Length &&
                     PrefixScore.Prefill(a.Position, job.PrefillTokensPerSecond) >= Options.SpillUnprovenSeconds &&
                     BytesTo(a.Position, a.Hash) <= room).Select(a => a.Position).DefaultIfEmpty(0).Max() : 0;
@@ -412,7 +409,7 @@ internal sealed partial class DiskPrefixStore
                 DiskWriteResult r = Write(job.Until(reach, job.Anchors.First(a => a.Position == reach).Hash), limits, aim: false);
                 return r with { Refusal = r.Refusal ?? late };
             }
-            deadline = limits.Seconds;
+            deadline = Math.Max(limits.Seconds, Math.Min(limits.LongestSeconds, 2 * seconds));
         }
         else if (limits is not null)
         {
@@ -423,11 +420,8 @@ internal sealed partial class DiskPrefixStore
                     $"writing {MiB(need)} would take {seconds:F1} s against a {prefill:F1} s prefill") +
                     (waits.Writing > 0 ? ", after the request's other writes" : ""));
             }
-            deadline = Math.Min(limits.Seconds, Math.Max(1, 2 * (waits.Estimated + seconds)) - waits.Writing);
-            if (deadline <= 0)
-            {
-                return Refused(WaitedEnough(waits));
-            }
+            double longest = Math.Max(2 * (waits.Estimated + seconds), limits.CostShare * (waits.Prefill + prefill));
+            deadline = Math.Min(limits.Seconds, Math.Max(1, longest) - waits.Writing);
         }
         DateOnly day = Today;
         bool exempt = job.Trigger == DiskTriggers.StableHead && !Options.HardWriteCap;
@@ -495,9 +489,9 @@ internal sealed partial class DiskPrefixStore
             stopped = null; // with the last file
         }
         double elapsed = Time.GetElapsedTime(start).TotalSeconds;
-        if (limits is not null && spent >= 16L << 20 && elapsed > 0)
+        if (limits is not null)
         {
-            _writeRate = 0.7 * rate + 0.3 * spent / elapsed;
+            RecordWriteRate(spent, elapsed);
         }
         int position = stopped is null ? job.Length
             : !job.Layouts.Any(l => l.Kind == KvLayerKind.Recurrent) ? reached

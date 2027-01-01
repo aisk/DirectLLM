@@ -335,7 +335,7 @@ public sealed class PrefixDiskTests : IDisposable
                 }
             }
         };
-        DiskWriteResult r = s.WriteNow(job, Patient with { Cancellation = cts.Token });
+        DiskWriteResult r = s.WriteNow(job, Patient with { CostShare = 0.01, Cancellation = cts.Token });
         int position = hybrid ? 4000 : 4096;
         Assert.Equal((position, cancel ? "cancelled" : "the disk took longer than 1 s"), (r.Position, r.Refusal));
         Assert.Contains(_log, l => l.Contains($"wrote {position} of 4700 tokens") && l.Contains("replaced, stopped"));
@@ -474,10 +474,60 @@ public sealed class PrefixDiskTests : IDisposable
             Layouts = job.Layouts, Length = job.Length, Root = job.Root, Boundaries = job.Boundaries, EndHash = job.EndHash,
             Trigger = job.Trigger, PrefillTokensPerSecond = 100,
         };
-        DiskWriteResult r = s.WriteNow(job, Patient);
+        DiskWriteResult r = s.WriteNow(job, Patient with { CostShare = 0.01 });
         Assert.Equal((0, 0L, "the disk took longer than 1 s"), (r.Position, r.Bytes, r.Refusal));
         Assert.Empty(s.Nodes);
         Assert.Empty(Directory.EnumerateFiles(_root, "*.tmp", SearchOption.AllDirectories));
+    }
+
+    /// <summary>A disk that is slower than estimated has the whole share of the prefill saved (2.56 s of 10.24 s), not only
+    /// twice the estimate of 1 s.</summary>
+    [Theory]
+    [InlineData(2.4, null)]
+    [InlineData(2.7, "the disk took longer than 3 s")]
+    public void ASlowWriteMayUseTheWholeCostShare(double seconds, string? refusal)
+    {
+        using DiskPrefixStore s = Open();
+        var clock = new ManualClock(Noon);
+        s.Time = clock;
+        s.ReadBytesPerSecond = 4 * DiskFormat.Pad(DiskFormat.BlockBytes(KvOnly, null));
+        DiskWriteJob all = Job(s, Tokens(5, 1024), 1024, KvOnly, DiskTriggers.Replaced);
+        var job = new DiskWriteJob
+        {
+            Rows = (first, end) =>
+            {
+                clock.Advance(TimeSpan.FromSeconds(seconds));
+                return all.Rows(first, end);
+            },
+            Layouts = all.Layouts, Length = all.Length, Root = all.Root, Boundaries = all.Boundaries, EndHash = all.EndHash,
+            Trigger = all.Trigger, PrefillTokensPerSecond = all.PrefillTokensPerSecond,
+        };
+        DiskWriteResult r = s.WriteNow(job, Patient with { CostShare = 0.25 });
+        Assert.Equal((refusal is null ? 1024 : 0, refusal), (r.Position, r.Refusal));
+    }
+
+    /// <summary>Writes are estimated with the rate of the folder's own earlier ones, also after a restart, and before the first
+    /// with the read rate.</summary>
+    [Fact]
+    public void TheEstimateFollowsTheMeasuredWrites()
+    {
+        long block = DiskFormat.Pad(DiskFormat.BlockBytes(KvOnly, null));
+        DiskWriteResult Write(DiskPrefixStore s) =>
+            s.WriteNow(Job(s, Tokens(5, 1024), 1024, KvOnly, DiskTriggers.Replaced), Patient with { CostShare = 0.25 }); // 2.56 s
+        using (DiskPrefixStore s = Open())
+        {
+            Assert.Null(s.WriteBytesPerSecond);
+            s.RecordWriteRate(1 << 20, 100); // too small to count
+            Assert.Null(s.WriteBytesPerSecond);
+            s.RecordWriteRate(16 << 20, (16 << 20) / (double)block);
+            Assert.Equal(block, s.WriteBytesPerSecond!.Value, 3);
+            Assert.Contains("would take 4.", Write(s).Refusal);
+        }
+        using DiskPrefixStore again = Open();
+        Assert.Contains("would take 4.", Write(again).Refusal);
+        again.RecordWriteRate(16 << 20, (16 << 20) / (11.0 * block));
+        Assert.Equal(4 * block, again.WriteBytesPerSecond!.Value, 3);
+        Assert.Null(Write(again).Refusal);
     }
 
     /// <summary>The client leaves while a file is written: a request gives it up before the next block, other writes finish

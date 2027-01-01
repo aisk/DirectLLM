@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace DirectLLM.Runtime.PrefixCache;
 
 /// <summary>The disk tier's state for one engine (docs/design-prefix-cache.md, "Disk files"): the cache folder,
@@ -7,7 +9,8 @@ namespace DirectLLM.Runtime.PrefixCache;
 /// writes on the writer thread. Data files are immutable once named, so a read never sees a half-written file.</summary>
 internal sealed partial class DiskPrefixStore : IDisposable
 {
-    public const string CacheJson = "cache.json", GcLockFile = "gc.lock", IdentityJson = "identity.json";
+    public const string CacheJson = "cache.json", GcLockFile = "gc.lock", IdentityJson = "identity.json",
+        WriteRateFile = "write-rate.txt";
 
     private readonly object _sync = new();
     private readonly Action<string> _log;
@@ -30,7 +33,6 @@ internal sealed partial class DiskPrefixStore : IDisposable
     private long _evictedBytes;
     private bool _drainNow;
     private volatile bool _writingNow; // a request waits for a write (WriteNow): the writer thread makes way
-    private double _writeRate = double.NaN; // of WriteNow, only used by it
     private Task? _measure;
     private double _readRate = double.NaN; // NaN: unknown; one atomic word, see ReadBytesPerSecond
 
@@ -84,6 +86,53 @@ internal sealed partial class DiskPrefixStore : IDisposable
         }
         // Any NaN becomes the one the measurement's compare-exchange looks for (it compares bits).
         set => Volatile.Write(ref _readRate, value is { } rate && !double.IsNaN(rate) ? rate : double.NaN);
+    }
+
+    /// <summary>The rate of this folder's own writes that a request or an unload waited for, the reading back from VRAM
+    /// included: a moving average (0.7 old, 0.3 new), kept in <see cref="WriteRateFile"/> for the next load. Null before the
+    /// first one of 16 MiB. Used under the gate or at unload only.</summary>
+    public double? WriteBytesPerSecond { get; private set; }
+
+    /// <summary>What a write is estimated with: <see cref="WriteBytesPerSecond"/>, else the read rate, else 0.2 GB/s (a slow
+    /// SATA SSD; a drive's rates are not measured before it is used).</summary>
+    private double WriteRateEstimate => WriteBytesPerSecond ?? ReadBytesPerSecond ?? SlowBytesPerSecond;
+
+    private const double SlowBytesPerSecond = 0.2e9;
+
+    /// <summary>Counts a write in <see cref="WriteBytesPerSecond"/>; a small one says little about the drive.</summary>
+    internal void RecordWriteRate(long bytes, double seconds)
+    {
+        if (bytes < 16L << 20 || seconds <= 0)
+        {
+            return;
+        }
+        double rate = bytes / seconds;
+        rate = WriteBytesPerSecond is { } old ? 0.7 * old + 0.3 * rate : rate;
+        WriteBytesPerSecond = rate;
+        try
+        {
+            CacheFile.WriteText(Path.Combine(Root, WriteRateFile), rate.ToString("F0", CultureInfo.InvariantCulture));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The next load estimates with the read rate.
+        }
+    }
+
+    private void LoadWriteRate()
+    {
+        try
+        {
+            if (double.TryParse(File.ReadAllText(Path.Combine(Root, WriteRateFile)), NumberStyles.None, CultureInfo.InvariantCulture,
+                    out double rate) && rate > 0)
+            {
+                WriteBytesPerSecond = rate;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // None yet.
+        }
     }
 
     /// <summary>Time to the first byte of a file.</summary>

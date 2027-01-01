@@ -579,6 +579,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
         var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(50));
         disk.Time = clock;
+        disk.Options = disk.Options with { SpillSeconds = 1 };
         PrefixStore roomy = engine.PrefixStore!;
         roomy.BudgetBytes = 1L << 30;
         using Session s = engine.CreateSession();
@@ -1114,7 +1115,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     }
 
     /// <summary>An unload writes at a rate a test makes up, in time it makes up, a conversation of 43 s of prefill, which
-    /// gets a quarter of that: whole when it takes 8 s; with a warning when it is cut short; not started when the disk would
+    /// gets a quarter of that: whole when it is estimated at 8 s and takes longer than the quarter but under 16 s; with a warning when it is cut short; not started when the disk would
     /// take 15 s, as its rows cannot be restored without the states at their end.</summary>
     [Theory]
     [InlineData("slow")]
@@ -1135,7 +1136,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             disk.ReadBytesPerSecond = WriteBytes(s, 0, a.Length - 4) / (what == "late" ? 15.0 : 8.0);
             disk.FileWrittenForTest = _ =>
             {
-                clock.Advance(TimeSpan.FromSeconds(4));
+                clock.Advance(TimeSpan.FromSeconds(what == "slow" ? 12 : 4));
                 if (what == "cut")
                 {
                     engine.CutSaveShort();
@@ -1214,6 +1215,30 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal(246, Assert.Single(disk.Nodes).End);
         Assert.Equal("warning: prefix-cache: a conversation of 146 tokens was not saved whole (no time was left for it): the next load can restore 0 tokens of it",
             Assert.Single(_log, l => l.StartsWith("warning: prefix-cache", StringComparison.Ordinal)));
+    }
+
+    /// <summary>A long system prompt that no idle moment came for goes at the unload after the conversations that are worth a
+    /// wait, and before the others. The day's cap refuses both, so the order is read from the log.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnUnloadWritesALongSystemPromptAfterWhatIsWorthAWait(bool worth)
+    {
+        using Engine engine = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.StableHead | DiskTriggers.Unload } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { MaxQueuedBytesWithoutRam = 0, SpillUnprovenSeconds = worth ? 0 : 1e6, MaxWriteBytesPerDay = 1, HardWriteCap = true };
+        int[] prompt = [.. LongPrompts.SystemBlock(engine, 1, PrefixAnchor.MinPosition + 50), .. LongPrompts.Random(engine, 2, 20)];
+        using Session s = engine.CreateSession();
+        using (engine.Gate.Enter()) // no idle moment
+        {
+            HeldScenarios.Generate(s, prompt, 1);
+            Assert.DoesNotContain(_log, l => l.Contains("write cap"));
+            engine.SaveAtUnload();
+        }
+        string[] refused = [.. _log.Where(l => l.Contains("write cap"))];
+        Assert.Equal(2, refused.Length);
+        Assert.Contains("was not saved whole", refused[worth ? 0 : 1]);
+        Assert.Contains($"not written to disk ({PrefixAnchor.MinPosition} tokens)", refused[worth ? 1 : 0]);
     }
 
     /// <summary>Without RAM for parked conversations the disk keeps a system prompt (T1) and the live conversation at unload

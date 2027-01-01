@@ -785,9 +785,10 @@ public sealed partial class Engine : IDisposable
             DiskWriteResult r;
             try
             {
+                double rest = o.UnloadTotalSeconds - disk.Time.GetElapsedTime(start).TotalSeconds;
                 r = next.Write(new DiskWriteLimits
                 {
-                    Seconds = Math.Min(seconds, o.UnloadTotalSeconds - disk.Time.GetElapsedTime(start).TotalSeconds),
+                    Seconds = Math.Min(seconds, rest), LongestSeconds = Qualifies(next) ? rest : 0,
                     Cancellation = _saveCut.Token, AtUnload = true,
                 });
             }

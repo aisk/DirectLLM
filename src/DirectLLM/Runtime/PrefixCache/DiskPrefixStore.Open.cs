@@ -75,6 +75,7 @@ internal sealed partial class DiskPrefixStore
         }
         var store = new DiskPrefixStore(root, identity.Key, salt, resolved, explicitDir, options, log, warn);
         store.ReadBytesPerSecond = CostCalibration.TryLoadSsd(CostModel.VolumeOf(root), options.CalibrationDirectory)?.Sequential;
+        store.LoadWriteRate();
         if (background)
         {
             Task.Run(store.Load);
