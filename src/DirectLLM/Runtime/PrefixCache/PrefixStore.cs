@@ -1,3 +1,4 @@
+using DirectLLM.Model;
 using DirectLLM.Runtime.Memory;
 
 namespace DirectLLM.Runtime.PrefixCache;
@@ -62,7 +63,8 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     private readonly Queue<(UInt128 Hash, int Length)> _evicted = new();
     private readonly Queue<(UInt128 Hash, int Resume)> _gone = new();
     private readonly LinkedList<UInt128> _wanted = new();
-    private readonly List<(WeakReference<SessionSnapshot> Snapshot, long Bytes)> _dead = new();
+    // By the layers: a queued write holds them, not the snapshot.
+    private readonly List<(WeakReference<KvLayerState[]> Layers, long Bytes)> _dead = new();
     private long _nextId = 1;
     private long _clock;
     private long _bytes;
@@ -142,23 +144,52 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 
     // ------------------------------------------------------------------ memory of entries that left
 
-    /// <summary>Returns the memory of arrays nothing refers to any more to the OS, and the RAM there is (tests replace
-    /// both).</summary>
-    public Action Collect { get; set; } = Session.ReleaseHostMemory;
+    /// <summary>Frees the arrays nothing refers to any more, returns the free memory to the OS, and asks for the RAM there is
+    /// (tests replace them).</summary>
+    public Action Collect { get; set; } = Session.FreeHostMemory;
+
+    public Action Return { get; set; } = Session.ReleaseHostMemory;
 
     public Func<SystemMemory.Info> Ram { get; set; } = SystemMemory.Query;
 
-    /// <summary>Bytes of entries that left the store and were there at the last <see cref="ReleaseDead"/>, or left since.
-    /// Their arrays keep their commit until a full collection, and one that a longer park replaced is as large as the
-    /// conversation.</summary>
+    /// <summary>Bytes of entries that left the store and that no collection has freed yet. One that a longer park replaced is
+    /// as large as the conversation.</summary>
     public long DeadBytes => _dead.Sum(d => d.Bytes);
 
-    /// <summary>Returns the memory of the entries that left the store to the OS. What the disk writer still holds stays
-    /// counted, without <paramref name="forget"/>. A blocking collection: every thread waits for it.</summary>
-    public void ReleaseDead(bool forget = false)
+    /// <summary>Bytes of entries that left the store since the last <see cref="ReturnDead"/>: collected or not, their commit
+    /// may still be ours.</summary>
+    public long UnreturnedBytes { get; private set; }
+
+    /// <summary>Frees the entries that left the store, for the next park to use: a short blocking collection. What the disk
+    /// writer still holds stays counted.</summary>
+    public void CollectDead()
     {
         Collect();
-        _dead.RemoveAll(d => forget || !d.Snapshot.TryGetTarget(out _));
+        _dead.RemoveAll(d => !d.Layers.TryGetTarget(out _));
+    }
+
+    /// <summary>Returns the memory of the entries that left the store to the OS. The collection moves the live entries, so it
+    /// takes longer the more there are: only for when RAM is short.</summary>
+    public void ReturnDead()
+    {
+        Return();
+        _dead.RemoveAll(d => !d.Layers.TryGetTarget(out _));
+        UnreturnedBytes = 0;
+    }
+
+    /// <summary>For the memory governor, whose checks repeat while RAM is short: <see cref="ReturnDead"/> when enough left
+    /// since the last one (<see cref="PrefixCacheOptions.ReleaseDeadBytes"/>), so the pause is not paid at every check.
+    /// Returns the commit it gave back; <paramref name="ram"/> is then the state after it.</summary>
+    public ulong ReturnDeadOnce(ref SystemMemory.Info ram)
+    {
+        if (UnreturnedBytes < Options.ReleaseDeadBytes)
+        {
+            return 0;
+        }
+        ulong before = ram.CommitAvailable;
+        ReturnDead();
+        ram = Ram();
+        return ram.CommitAvailable > before ? ram.CommitAvailable - before : 0;
     }
 
     /// <summary>Whether <paramref name="bytes"/> could be parked on its own (it fits the budget).</summary>
@@ -519,7 +550,8 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
             OnEviction?.Invoke(e, reason);
         }
         Remove(e);
-        _dead.Add((new WeakReference<SessionSnapshot>(e.Snapshot), e.Snapshot.Bytes));
+        _dead.Add((new WeakReference<KvLayerState[]>(e.Snapshot.Main.Layers), e.Snapshot.Bytes));
+        UnreturnedBytes += e.Snapshot.Bytes;
         evicted.Add(new Eviction(1, e.Snapshot.Length, e.Snapshot.Bytes, reason));
         if (reason != EvictionReason.Superseded && e.Snapshot.Length >= EvictedPrefix)
         {

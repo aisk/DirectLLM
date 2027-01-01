@@ -613,6 +613,45 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Single(_log, l => l.Contains("dropped 200 tokens") && l.Contains("the request waited 1 s for other writes"));
     }
 
+    /// <summary>A disk queue that does not empty holds the collection back for some tries only.</summary>
+    [Fact]
+    public void ReplacedCopiesDoNotWaitForeverForTheDiskQueue()
+    {
+        using Engine engine = Load("qwen3", with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        PrefixStore store = engine.PrefixStore!;
+        int collected = 0;
+        using var atFile = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        PrefixStore small = engine.PrefixStore = new PrefixStore(1L << 30, store.Options with { ReleaseDeadBytes = 1, MaxEntries = 1 })
+        {
+            Chain = store.Chain, Identity = store.Identity, OnEviction = store.OnEviction,
+            Collect = () => Interlocked.Increment(ref collected),
+        };
+        disk.FileWrittenForTest = _ =>
+        {
+            atFile.Set();
+            release.Wait(TimeSpan.FromSeconds(60));
+        };
+        try
+        {
+            using Session s = engine.CreateSession();
+            for (int i = 0; i < 3; i++) // the second park evicts the first, for the writer
+            {
+                s.Sync(LongPrompts.Random(engine, 1 + i, 200), out _);
+            }
+            Assert.True(atFile.Wait(TimeSpan.FromSeconds(60)));
+            BackgroundJob job = Assert.Single(engine.Background.Jobs, j => j.Name == "prefix-cache memory");
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref collected) > 0, TimeSpan.FromSeconds(60)));
+            Assert.Equal((10, true), (job.Steps, disk.Pending > 0));
+            Assert.True(small.DeadBytes > 0);
+        }
+        finally
+        {
+            release.Set();
+        }
+    }
+
     /// <summary>The copy that a longer park of the same conversation replaced is collected once the engine is idle, not while
     /// a reply runs, also between its forward passes.</summary>
     [Fact]
@@ -642,7 +681,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         }
         Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref collected) > 0, TimeSpan.FromSeconds(60)));
         Assert.True(SpinWait.SpinUntil(() => _log.Any(l => l.Contains("of entries that left RAM")), TimeSpan.FromSeconds(60)));
-        Assert.Equal((1, 0L), (collected, store.DeadBytes));
+        Assert.Equal(1, collected);
         Assert.Contains(_log, l => l.Contains("memory of that park") && l.Contains("ms paused"));
     }
 

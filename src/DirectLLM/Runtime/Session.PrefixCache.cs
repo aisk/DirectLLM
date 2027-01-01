@@ -370,19 +370,19 @@ public sealed partial class Session
                         $"{GC.CollectionCount(0) - gen0}/{GC.CollectionCount(1) - gen1}/{GC.CollectionCount(2) - gen2} (gen 0/1/2), " +
                         $"{(GC.GetTotalPauseDuration() - paused).TotalMilliseconds:F0} ms paused";
         store.Add(snapshot, null, evicted, target);
-        _engine.ReleaseDeadWhenIdle();
+        _engine.CollectDeadWhenIdle();
         _engine.Log($"prefix-cache: parked {snapshot.Length} tokens ({snapshot.Bytes >> 20} MiB, " +
                     $"{seconds:F2} s); {store.Count} {(store.Count == 1 ? "entry" : "entries")}, " +
                     $"{store.Bytes / (double)(1L << 30):F1} of {Gib(store.BudgetBytes)}");
         _engine.Log($"prefix-cache: memory of that park: {memory}; {room:F2} s to make room, " +
-                    $"{store.DeadBytes >> 20} MiB of entries that left still to release");
+                    $"{store.DeadBytes >> 20} MiB of entries that left not collected yet");
         ev = ev with { ParkedTokens = snapshot.Length, ParkedBytes = snapshot.Bytes };
         return null;
     }
 
-    /// <summary>Releases what entries that left still hold (<see cref="PrefixStore.DeadBytes"/>), then evicts entries (least
-    /// recently used first, never <paramref name="keep"/>), until a park of <paramref name="bytes"/> leaves the commit headroom and the available RAM above
-    /// <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not. Throws when <paramref name="ct"/> ends
+    /// <summary>Releases what entries that left still hold (<see cref="PrefixStore.UnreturnedBytes"/>), then evicts entries (least
+    /// recently used first, never <paramref name="keep"/>), until a park of <paramref name="bytes"/> leaves the commit headroom and the
+    /// available RAM above <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not. Throws when <paramref name="ct"/> ends
     /// the request: no more entries go for it.</summary>
     internal static string? MakeRoom(PrefixStore store, long bytes, PrefixEntry? keep, List<Eviction> evicted, CancellationToken ct)
     {
@@ -395,9 +395,9 @@ public sealed partial class Session
         // Commit headroom is the hard limit. Our mapped model pages count as available RAM: they are clean, and the OS
         // takes them back first (the cost is a few SSD reads of cold experts against a prefill).
         bool Fits(SystemMemory.Info m) => m.CommitAvailable >= need && m.Available + m.SharedWorkingSet >= need;
-        if (!Fits(ram) && store.DeadBytes > 0)
+        if (!Fits(ram) && store.UnreturnedBytes > 0)
         {
-            store.ReleaseDead();
+            store.ReturnDead();
             ct.ThrowIfCancellationRequested();
             ram = store.Ram();
         }
@@ -405,7 +405,7 @@ public sealed partial class Session
         {
             PrefixEntry victim = store.Entries.Where(e => e != keep).MinBy(e => e.LastUsed)!;
             store.ShrinkTo(store.Bytes - victim.Snapshot.Bytes, keep, EvictionReason.RamPressure, evicted);
-            store.ReleaseDead();
+            store.ReturnDead();
             ct.ThrowIfCancellationRequested();
             ram = store.Ram();
         }
@@ -414,8 +414,14 @@ public sealed partial class Session
               $"{Gib(bytes)} needed above the {Gib((long)store.Options.CommitReserve)} reserve";
     }
 
+    /// <summary>Frees the arrays nothing refers to any more; the heap keeps much of their commit for the next ones.
+    /// Blocking, tens of milliseconds: it moves nothing.</summary>
+    internal static void FreeHostMemory() =>
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+
     /// <summary>Returns the memory of evicted entries to the OS now (their arrays are on the large object heap, which
-    /// a normal collection frees but may keep committed).</summary>
+    /// a normal collection frees but may keep committed). It moves live arrays too, about 0.2 s per GiB of them, and every
+    /// thread waits.</summary>
     internal static void ReleaseHostMemory() =>
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 

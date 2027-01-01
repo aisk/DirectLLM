@@ -892,18 +892,21 @@ On the 9B the hold costs 0.2 s, to allocate and release 530 MiB. On the 35B that
 
 **What would change it.** A run on an idle PC, a temporary KV that stays allocated, or a GPU that prefills much faster.
 
-## Replaced copies of parked conversations: collected on an idle engine
+## Replaced copies of parked conversations: a plain collection on an idle engine
 
-**Decision (2027-01-02).** From 64 MiB of parked copies that left the RAM store, an engine that is idle for 0.5 s runs a blocking full collection. A park that does not fit runs one before it evicts a conversation or is refused.
+**Decision (2027-01-02).** From 64 MiB of parked copies that left the RAM store, an engine that is idle for 0.5 s runs a blocking full collection that does not compact. The heap keeps much of the freed commit, and the next park uses it again. The aggressive collection, which returns all of it to Windows, runs only when RAM is short: before a park evicts a conversation or is refused, and before the memory governor evicts one.
 
-**Evidence** (a program without a model on the dev machine, .NET 10 workstation GC as in the app and `dllm`: a vocabulary of 300K strings with a table of pairs, 48 MiB, and byte arrays of 14 MiB as the copies, every page touched; 3 runs each):
+**Evidence** (a program without a model on the dev machine, .NET 10 workstation GC as in the app and `dllm`; byte arrays of 10 MiB as the copies, dead ones between live ones, every page touched; 2 runs or more each):
 
-| Dead | Live copies | Collection | Private bytes |
-|---|---|---|---|
-| 1 GiB | 0 to 2 GiB | 85 to 133 ms | all of it returned |
-| 3 GiB | 0 to 2 GiB | 220 to 285 ms | all of it returned |
+| Live copies | Dead | Aggressive | Plain | Commit the plain one returns |
+|---|---|---|---|---|
+| 1 GiB | 1 GiB | 287 to 295 ms | 32 to 38 ms | 0.33 GiB |
+| 2 GiB | 1 GiB | 352 to 470 ms | 8 to 93 ms | 0 to 1 GiB |
+| 2 GiB | 2 GiB | 664 to 792 ms | 54 to 60 ms | 0.66 GiB |
+| 4 GiB | 2 GiB | 1122 to 1189 ms | 7 to 14 ms | nearly none |
+| 8 GiB | 2 GiB | 1610 to 1763 ms | 67 to 68 ms | 0.66 GiB |
 
-The time follows the dead bytes, about 90 ms per GiB, not the live ones. One run that also had 1 GiB from the step before took 463 ms. The idle collection keeps the dead bytes near one copy, so a request that arrives during it waits about 0.1 s per GiB of the conversation. Not measured in a loaded engine; each release logs its seconds.
+The aggressive one moves the live arrays, so its pause grows with them, and every thread waits, the app's window as well. The plain one moves nothing. With a park of 1 GiB a turn and a plain collection after each, the private bytes stayed level over 8 turns, and allocating and touching the 1 GiB took 4 to 25 ms instead of 73 to 198 ms in the first turn. Not measured in a loaded engine; each collection logs its seconds.
 
 ## Prefix cache: park at a divergence inside the previous prompt
 **Decision (2026-12-13).** The live conversation is parked when a request would drop 512 tokens or more of it, unless the prompt diverges only after the previous prompt (less 64 tokens), that is in the previous reply.

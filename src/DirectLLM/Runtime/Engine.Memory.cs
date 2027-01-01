@@ -103,13 +103,20 @@ public sealed partial class Engine
         }
         // RAM that is low only because our mapped model pages fill it is not pressure the parked conversations should
         // give way to: the OS reclaims those pages first. Commit headroom is never reclaimed that way.
-        SystemMemory.Info ram = SystemMemory.Query();
-        if (ram.Total > 0 && ram.CommitAvailable >= store.Options.CommitReserve &&
-            ram.Available + ram.SharedWorkingSet >= store.Options.CommitReserve)
+        bool Enough(SystemMemory.Info m) => m.Total > 0 && m.CommitAvailable >= store.Options.CommitReserve &&
+            m.Available + m.SharedWorkingSet >= store.Options.CommitReserve;
+        SystemMemory.Info ram = store.Ram();
+        if (Enough(ram))
         {
             return 0;
         }
-        return EvictForRam(bytes, keepNewest, idle: governor.IsIdleCheck,
+        // The memory of entries that left goes before an entry that is there.
+        ulong returned = store.ReturnDeadOnce(ref ram);
+        if (returned >= bytes || Enough(ram))
+        {
+            return returned;
+        }
+        return returned + EvictForRam(bytes - returned, keepNewest, idle: governor.IsIdleCheck,
             critical: governor.Policy.RamCritical(governor.Last with
             {
                 RamAvailable = ram.Total > 0 ? ram.Available + ram.SharedWorkingSet : governor.Last.RamAvailable,
@@ -151,7 +158,7 @@ public sealed partial class Engine
         }
         if (freed > 0)
         {
-            store.ReleaseDead();
+            store.ReturnDead();
             LogEvictions(evicted, freed, "RAM pressure");
         }
         return (ulong)freed;

@@ -39,7 +39,7 @@ internal sealed record PrefixCacheOptions
     /// and a state that would go below it is not parked.</summary>
     public ulong CommitReserve { get; init; } = 4UL << 30;
 
-    /// <summary>From how many bytes of entries that left the store an idle engine returns their memory to the OS
+    /// <summary>From how many bytes of entries that left the store an idle engine collects them
     /// (<see cref="PrefixStore.DeadBytes"/>).</summary>
     public long ReleaseDeadBytes { get; init; } = 64L << 20;
 }

@@ -188,7 +188,7 @@ public class PrefixStoreTests
     {
         int collected = 0;
         PrefixStore store = Store(1024);
-        store.Collect = () => collected++;
+        store.Return = () => collected++;
         store.Ram = () => new SystemMemory.Info(ulong.MaxValue / 4, 1, collected >= collectionsNeeded ? 1UL << 40 : 0, 0, 0, 0);
         var evicted = new List<Eviction>();
         store.Add(Snap(Tokens(0, 1000), 10), null, evicted);
@@ -208,27 +208,56 @@ public class PrefixStoreTests
         {
             Assert.Contains(refused, refusal);
         }
+        // Nothing left since: the next park that does not fit does not collect again before it evicts.
+        store.Ram = () => new SystemMemory.Info(ulong.MaxValue / 4, 1, 0, 0, 0, 0);
+        collected = 0;
+        Assert.NotNull(Session.MakeRoom(store, 10L * Mib, null, evicted, default));
+        Assert.Equal(left, collected);
+    }
+
+    /// <summary>The governor asks at every check while RAM stays short; the collection that returns the memory runs again only
+    /// when another entry left.</summary>
+    [Fact]
+    public void TheGovernorReturnsTheMemoryOnceNotAtEveryCheck()
+    {
+        int returned = 0;
+        PrefixStore store = new(1024L * Mib, new PrefixCacheOptions { ReleaseDeadBytes = 8L * Mib })
+        {
+            Return = () => returned++,
+            Ram = () => new SystemMemory.Info(0, 1, (ulong)returned * 100, 0, 0, 0),
+        };
+        store.Add(Snap(Tokens(0, 1000), 10), null, []);
+        SystemMemory.Info ram = store.Ram();
+        Assert.Equal(0UL, store.ReturnDeadOnce(ref ram));
+        store.Add(Snap(Tokens(0, 2000), 10), null, []);
+        Assert.Equal(100UL, store.ReturnDeadOnce(ref ram));
+        Assert.Equal(100UL, ram.CommitAvailable);
+        Assert.Equal(0UL, store.ReturnDeadOnce(ref ram));
+        Assert.Equal(1, returned);
+        store.Add(Snap(Tokens(0, 3000), 10), null, []);
+        Assert.Equal(100UL, store.ReturnDeadOnce(ref ram));
+        Assert.Equal(2, returned);
     }
 
     [Fact]
     public void WhatAnotherHolderStillReadsStaysCounted()
     {
         PrefixStore store = Store(1024);
-        SessionSnapshot held = Snap(Tokens(0, 1000), 1);
-        store.Add(held, null, []);
-        AddAndDrop(store);
+        DiskRowSource queued = AddAndDrop(store); // the rows of the first one, as a queued write holds them
+        long held = 1L * Mib + 4 * 1000;
         Assert.Equal(3L * Mib + 4 * 2800, store.DeadBytes);
-        store.ReleaseDead();
-        Assert.Equal(held.Bytes, store.DeadBytes);
-        store.ReleaseDead(forget: true);
-        Assert.Equal(0, store.DeadBytes);
-        GC.KeepAlive(held);
+        store.CollectDead();
+        Assert.Equal((held, 3L * Mib + 4 * 2800), (store.DeadBytes, store.UnreturnedBytes));
+        GC.KeepAlive(queued);
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        static void AddAndDrop(PrefixStore store)
+        static DiskRowSource AddAndDrop(PrefixStore store)
         {
+            SessionSnapshot first = Snap(Tokens(0, 1000), 1);
+            store.Add(first, null, []);
             store.Add(Snap(Tokens(5000, 1800), 2), null, []);
             store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+            return DiskWriteJob.RowsOf(first.Main);
         }
     }
 

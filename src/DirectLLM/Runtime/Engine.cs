@@ -713,27 +713,33 @@ public sealed partial class Engine : IDisposable
 
     private BackgroundJob? _idleRelease;
 
-    /// <summary>Under the gate: once the engine is idle after the turn, returns the memory of parked states that left the
-    /// store, mostly copies that a longer one replaced (<see cref="PrefixStore.DeadBytes"/>). The collection cannot be ended,
-    /// so a request that arrives during it waits for its end; it does not start while one waits. The disk queue
-    /// goes first: what it holds cannot be freed.</summary>
-    internal void ReleaseDeadWhenIdle()
+    /// <summary>How often the collection of dead copies lets the disk writes go first, <see cref="IdleBeforeWrite"/>
+    /// apart.</summary>
+    private const int CollectTries = 10;
+
+    /// <summary>Under the gate: once the engine is idle after the turn, frees the parked states that left the store, mostly
+    /// copies that a longer one replaced (<see cref="PrefixStore.CollectDead"/>). The collection cannot be ended, so a
+    /// request that arrives during it waits for its end; it does not start while one waits. The writes from a live cache and
+    /// the disk queue go first, for some tries: what the queue holds cannot be freed.</summary>
+    internal void CollectDeadWhenIdle()
     {
         if (_idleRelease is { HasEnded: false } || PrefixStore is not { } s || s.DeadBytes < s.Options.ReleaseDeadBytes)
         {
             return;
         }
-        _idleRelease = new BackgroundJob("prefix-cache memory", EngineBackground.Priorities.Memory, IdleBeforeWrite, _ =>
+        int tries = 0;
+        _idleRelease = new BackgroundJob("prefix-cache memory", EngineBackground.Priorities.DeadCopies, IdleBeforeWrite, _ =>
         {
             if (!_disposed && PrefixStore is { } store && store.DeadBytes >= store.Options.ReleaseDeadBytes)
             {
-                if (DiskStore is { Pending: > 0 } || LiveSessions().Any(l => l.InTurn) || Gate.Waiting > 0)
+                if (LiveSessions().Any(l => l.InTurn) || Gate.Waiting > 0 ||
+                    ((_idleWrites is { HasEnded: false } || DiskStore is { Pending: > 0 }) && ++tries < CollectTries))
                 {
                     return BackgroundStep.Again(IdleBeforeWrite);
                 }
                 long bytes = store.DeadBytes, start = System.Diagnostics.Stopwatch.GetTimestamp();
-                store.ReleaseDead(forget: true);
-                _log($"prefix-cache: released {bytes >> 20} MiB of entries that left RAM " +
+                store.CollectDead();
+                _log($"prefix-cache: collected {(bytes - store.DeadBytes) >> 20} of {bytes >> 20} MiB of entries that left RAM " +
                      $"({System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds:F2} s)");
             }
             _idleRelease = null; // under the gate, so the next park makes a new job
@@ -1067,7 +1073,7 @@ public sealed partial class Engine : IDisposable
         long freed = store.Resize((long)plan.PrefixCacheBytes, evicted);
         if (freed > 0)
         {
-            store.ReleaseDead();
+            store.ReturnDead();
             LogEvictions(evicted, freed, "over budget");
         }
     }
