@@ -41,6 +41,7 @@ internal static class SpillScenarios
         })
         {
             Chain = opened.Chain, Identity = opened.Identity, AnchorFloorBytes = opened.AnchorFloorBytes,
+            OnEviction = opened.OnEviction,
         };
         DiskPrefixStore disk = dir.Watch(engine.DiskStore!);
         Assert.True(disk.WaitReady(TimeSpan.FromSeconds(120)));
@@ -352,6 +353,100 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Contains(_log, l => l.Contains("dropped 200 tokens") && l.Contains("for conversations that came back"));
         s.Sync(sub, out _);
         Assert.Equal(first + WriteBytes(s, a.Length - 4, a2.Length - 4, hybrid: false), disk.BytesWritten);
+    }
+
+    /// <summary>A RAM budget for one conversation: what it evicts is written by the rule of what leaves VRAM without a budget,
+    /// so the disk gets the same files: the long conversation, no sub-agent.</summary>
+    [Theory]
+    [InlineData("budget")]
+    [InlineData("full queue")]
+    [InlineData("pressure")]
+    [InlineData("resize")]
+    public void ASmallBudgetWritesWhatNoneWrites(string how)
+    {
+        (HashSet<(DiskNodeKind, int, int)> Files, long Bytes, int Reused) none = Run(false), small = Run(true);
+        Assert.NotEmpty(none.Files);
+        Assert.Equal(256, none.Reused);
+        Assert.Equal(none.Files, small.Files);
+        Assert.Equal((none.Bytes, none.Reused), (small.Bytes, small.Reused));
+
+        (HashSet<(DiskNodeKind, int, int)>, long, int) Run(bool budget)
+        {
+            using var dir = new PrefixDiskDir(nameof(ASmallBudgetWritesWhatNoneWrites), 2L << 20);
+            EngineOptions o = SpillScenarios.Options(dir, ComputeDevice.Cpu, _log.Enqueue);
+            using Engine engine = Engine.Load(SyntheticModels.All["qwen35moe"](),
+                o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Replaced | DiskTriggers.Evicted } });
+            DiskPrefixStore disk = SpillScenarios.Disk(dir, engine);
+            disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(250), MaxQueuedBytes = how == "full queue" ? 0 : 1L << 30 };
+            PrefixStore store = engine.PrefixStore!;
+            store.BudgetBytes = budget ? 1L << 30 : 0;
+            using Session s = engine.CreateSession();
+            int[] main = LongPrompts.Random(engine, 1, 260);
+            s.Sync(main, out _);
+            s.Sync(LongPrompts.Random(engine, 2, 200), out _);
+            if (budget)
+            {
+                Assert.Equal((1, 0L), (store.Count, disk.BytesWritten));
+                if (how is "budget" or "full queue")
+                {
+                    store.BudgetBytes = store.Entries[0].Snapshot.Bytes * 6 / 5;
+                }
+            }
+            for (int i = 0; i < 2; i++)
+            {
+                s.Sync(LongPrompts.Random(engine, 3 + i, 200), out _);
+            }
+            if (budget && how is "pressure" or "resize")
+            {
+                Assert.Equal(budget ? 3 : 0, store.Count);
+                if (how == "pressure")
+                {
+                    store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+                }
+                else
+                {
+                    store.Resize(0, []);
+                }
+            }
+            Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+            int mains = budget ? 1 : 0;
+            Assert.Equal(mains, _log.Count(l => l.Contains("): evicted from RAM")));
+            var files = disk.Nodes.Select(n => (n.Kind, n.First, n.End)).ToHashSet();
+            long bytes = disk.BytesWritten;
+            s.Sync([.. main, 7], out int reused);
+            Assert.Equal(PrefixSource.Disk, s.LastPrefixSource);
+            return (files, bytes, reused);
+        }
+    }
+
+    /// <summary>A short conversation evicted from RAM is written when a request returned to it, not when another one only
+    /// shared its first tokens.</summary>
+    [Theory]
+    [InlineData("returned")]
+    [InlineData("shared")]
+    [InlineData("neither")]
+    public void AnEvictedConversationIsWrittenOnceItCameBack(string what)
+    {
+        bool returned = what == "returned";
+        using Engine engine = Load("qwen3", with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Evicted } });
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(250) };
+        PrefixStore store = engine.PrefixStore!;
+        store.BudgetBytes = 1L << 30;
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 200);
+        s.Sync(a, out _);
+        s.Sync(LongPrompts.Random(engine, 2, 200), out _);
+        Assert.False(Assert.Single(store.Entries).Returned);
+        if (what != "neither")
+        {
+            s.Sync(returned ? [.. a, 7] : [.. a[..120], .. LongPrompts.Random(engine, 3, 60)], out _);
+            Assert.Equal(PrefixSource.Restored, s.LastPrefixSource);
+        }
+        Assert.Equal(returned, store.Entries.Any(e => e.Returned));
+        store.ShrinkTo(0, null, EvictionReason.RamPressure, []);
+        Assert.Equal(returned, disk.BytesWritten > 0);
+        Assert.Contains(_log, l => l.Contains("evicted from RAM are not on disk: no request returned to it so far"));
     }
 
     /// <summary>Two long conversations that take turns write their new blocks only.</summary>

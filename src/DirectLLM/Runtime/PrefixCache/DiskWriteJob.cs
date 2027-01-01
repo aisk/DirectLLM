@@ -46,15 +46,15 @@ internal sealed record DiskTierOptions
     /// <summary>The bound on the queued jobs beside a RAM budget of <paramref name="budget"/>.</summary>
     public long QueueLimit(long budget) => budget > 0 ? MaxQueuedBytes : MaxQueuedBytesWithoutRam;
 
-    /// <summary>T6: a conversation that nobody returned to yet is written only when reading it again takes this long. Else
+    /// <summary>T4 and T6: a conversation that nobody returned to yet is written only when reading it again takes this long. Else
     /// every sub-agent's would be, which ends with its task.</summary>
     public double SpillUnprovenSeconds { get; init; } = 30;
 
-    /// <summary>T6: such a conversation is written only while the day's writes, its own included, stay under this share of the
+    /// <summary>T4 and T6: such a conversation is written only while the day's writes, its own included, stay under this share of the
     /// cap, so that those somebody returns to find room.</summary>
     public double SpillUnprovenCapShare { get; init; } = 0.5;
 
-    /// <summary>A write that a request waits for (T6) may be estimated at this share of the prefill it saves.</summary>
+    /// <summary>A write that a request waits for (T6, and T4 when the queue has no room) may be estimated at this share of the prefill it saves.</summary>
     public double SpillCostShare { get; init; } = 0.25;
 
     /// <summary>The longest a request waits for a write; less when twice the estimate is less.</summary>
@@ -160,6 +160,9 @@ internal sealed class DiskWriteJob
     public Func<float[]?[]>? TailStates { get; init; }
 
     public required DiskTriggers Trigger { get; init; }
+
+    /// <summary>The day's writes may reach this share of their cap with it.</summary>
+    public double CapShare { get; init; } = 1;
 
     /// <summary>Not written before this time (T3).</summary>
     public DateTimeOffset NotBefore { get; init; }

@@ -25,6 +25,11 @@ internal sealed class PrefixEntry(long id, SessionSnapshot snapshot, DateTimeOff
     /// <summary>When the entry was parked or last used.</summary>
     public DateTimeOffset LastUsedTime => Uses.Last;
 
+    /// <summary>A request returned to the conversation after it left the live cache: before the park
+    /// (<see cref="SessionSnapshot.Returned"/>) or to this entry. A restore of a prefix that another conversation shares is
+    /// no return.</summary>
+    public bool Returned { get; set; } = snapshot.Returned;
+
     /// <summary>Whether the disk tier holds the entry's prefix up to its resume point (it is cheap to lose).</summary>
     public bool OnDisk { get; set; }
 }
@@ -114,9 +119,9 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     /// <summary>The measured rates (the score's <c>saved</c>).</summary>
     public Func<PrefixRates> Rates { get; set; } = () => PrefixRates.Default;
 
-    /// <summary>Called with an entry evicted by the budget before its memory is released (the disk tier's trigger
-    /// T4); not for evictions under RAM pressure or by superseding.</summary>
-    public Action<PrefixEntry>? OnBudgetEviction { get; set; }
+    /// <summary>Called with an entry that the budget or RAM pressure evicts, before its memory is released (the disk tier's
+    /// trigger T4); not when a longer entry supersedes it.</summary>
+    public Action<PrefixEntry, EvictionReason>? OnEviction { get; set; }
 
     /// <summary>Tokens compared to tell an evicted conversation's prompt (<see cref="WasEvicted"/>).</summary>
     public const int EvictedPrefix = PrefixChain.BlockTokens;
@@ -286,14 +291,12 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     }
 
     /// <summary>Sets the budget to <paramref name="bytes"/> and evicts what is over it, the newest entry only when it
-    /// alone is. The evictions come first: what they hand to the disk is bounded by the budget they had. Returns the
-    /// bytes freed.</summary>
+    /// alone is. Returns the bytes freed.</summary>
     public long Resize(long bytes, List<Eviction> evicted)
     {
         PrefixEntry? keep = Newest is { } newest && newest.Snapshot.Bytes <= bytes ? newest : null;
-        long freed = ShrinkTo(bytes, keep, EvictionReason.OverBudget, evicted);
-        BudgetBytes = bytes;
-        return freed;
+        BudgetBytes = bytes; // first: the anchors' floor (AnchorFloorBytes) depends on it
+        return ShrinkTo(bytes, keep, EvictionReason.OverBudget, evicted);
     }
 
     /// <summary>The newest entry (the most recently parked or restored), or null.</summary>
@@ -443,9 +446,9 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 
     private void Evict(PrefixEntry e, EvictionReason reason, List<Eviction> evicted)
     {
-        if (reason == EvictionReason.OverBudget)
+        if (reason != EvictionReason.Superseded)
         {
-            OnBudgetEviction?.Invoke(e);
+            OnEviction?.Invoke(e, reason);
         }
         Remove(e);
         evicted.Add(new Eviction(1, e.Snapshot.Length, e.Snapshot.Bytes, reason));

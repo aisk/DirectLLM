@@ -68,6 +68,8 @@ public unsafe class KvFormatTests
         ModelInventory f16 = Dense8B(), q8 = f16 with { Config = f16.Config with { Kv = Q8Head } };
         Assert.Equal(128, f16.Config.HeadDim);
         Assert.Equal(f16.SessionBytes(0, 32768) * 132 / 256, q8.SessionBytes(0, 32768));
+        // A parked conversation too, so a smaller format asks for less RAM and more of them fit the budget.
+        Assert.Equal(f16.SnapshotBytes(32768, mtp: false) * 132 / 256, q8.SnapshotBytes(32768, mtp: false));
 
         // With a manifest (a real file) the format comes through the build's options.
         using GgufFile f = GgufFile.Open(SyntheticModels.Qwen3Grouped);
@@ -75,6 +77,7 @@ public unsafe class KvFormatTests
         ModelInventory inv = ModelBuilder.Options.From(new EngineOptions { Context = 512 }, c, null).Inventory(f);
         Assert.Equal(Mixed, inv.Config.Kv);
         Assert.Equal(1000UL * (ulong)(c.HeadCountKv * (132 + 256)), inv.SessionBytes(0, 1000));
+        Assert.Equal((ulong)inv.Layers * inv.SessionBytes(0, 1000), inv.SnapshotBytes(1000, mtp: false));
     }
 
     /// <summary>A CPU layer of each format moves, saves and loads whole rows, also with a sliding window that dropped some,

@@ -163,8 +163,8 @@ internal static partial class PlacementSolver
         return off with
         {
             KvFirstNote = today > 0 ? $"the RAM split is the same as with it off: {reason}"
-                : $"no RAM for parked conversations: {reason}. Long conversations are kept by the hold in VRAM " +
-                  "beside a short request and by the disk cache, if it is on",
+                : $"no RAM for parked conversations: {reason}. A long conversation is held in VRAM beside " +
+                  "a short request, or written to the disk cache (if it is on) when it came back before or takes long to read",
         };
     }
 

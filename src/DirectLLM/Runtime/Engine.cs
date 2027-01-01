@@ -512,7 +512,7 @@ public sealed partial class Engine : IDisposable
         options.Debug.PrefixDisk && options.PrefixCacheDiskBytes != 0 && options.PrefixCacheDirectory is not null;
 
     /// <summary>Opens the disk tier, with or without RAM for parked conversations: its folder's salt names every prefix
-    /// from now on, and RAM entries evicted by the budget are handed to its writer (T4).</summary>
+    /// from now on, and entries evicted from RAM go through it (T4, <see cref="KeepEvicted"/>).</summary>
     private void OpenDiskTier(EngineOptions options, string? mmproj)
     {
         if (!WantsDiskTier(options) || PrefixStore is not { } store || options.PrefixCacheDirectory is not { } dir)
@@ -552,16 +552,56 @@ public sealed partial class Engine : IDisposable
         Log($"prefix-cache: disk cache in {disk.Root} ({DiskPrefixStore.Gib(disk.BudgetBytes)} for every model, " +
             $"at most {DiskPrefixStore.MiB(disk.WriteCapBytes)} written a day" +
             (disk.ReadBytesPerSecond is { } r ? $", read {r / 1e9:F1} GB/s" : "") + ")");
-        store.OnBudgetEviction = e =>
+        store.OnEviction = KeepEvicted;
+    }
+
+    /// <summary>The longest a write waits that <see cref="KeepEvicted"/> does under RAM pressure; null: as T6.</summary>
+    private double? _evictionSeconds;
+
+    /// <summary>T4, under the gate: a parked conversation that leaves RAM is written when the rule of one that leaves VRAM
+    /// says so (<see cref="Session.NotWorthWriting"/>). The writer thread does it when the budget evicts and its queue has
+    /// room. Otherwise it is written now, as T6 does it: RAM is short or the queue is full, so its memory has to go before
+    /// what it gives way to comes.</summary>
+    private void KeepEvicted(PrefixEntry e, EvictionReason reason)
+    {
+        if (DiskStore is not { Ready: true } disk || PrefixStore is not { } store)
         {
-            DiskTriggers triggers = options.Debug.PrefixDiskWrite ??
-                (options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
-            if ((triggers & DiskTriggers.Evicted) != 0 &&
-                Session.JobFor(e.Snapshot, disk, DiskTriggers.Evicted, PrefixRates.PrefillTokensPerSecond, default) is { } job)
+            return;
+        }
+        DiskTriggers triggers = Options.Debug.PrefixDiskWrite ??
+            (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
+        double rate = PrefixRates.PrefillTokensPerSecond;
+        if ((triggers & DiskTriggers.Evicted) == 0)
+        {
+            return;
+        }
+        string? refusal;
+        try
+        {
+            if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Evicted, rate, default, Session.CapShareOf(e.Returned, disk.Options)) is not { } job)
             {
-                disk.Enqueue(job, Math.Max(disk.Options.QueueLimit(store.BudgetBytes), store.BudgetBytes / 4));
+                return;
             }
-        };
+            refusal = Session.NotWorthWriting(job.Length, e.Returned, rate, disk.Options);
+            if (refusal is null)
+            {
+                long queue = Math.Max(disk.Options.QueueLimit(store.BudgetBytes), store.BudgetBytes / 4);
+                if (reason == EvictionReason.OverBudget && disk.Enqueue(job, queue))
+                {
+                    return;
+                }
+                DiskWriteLimits limits = Session.Waiting(disk, DisposeToken);
+                refusal = disk.WriteNow(job, limits with { Seconds = _evictionSeconds ?? limits.Seconds }).Refusal;
+            }
+        }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException or OutOfMemoryException or InvalidOperationException)
+        {
+            refusal = x.Message;
+        }
+        if (refusal is not null)
+        {
+            _log($"prefix-cache: {e.Snapshot.Length} tokens evicted from RAM are not on disk: {refusal}");
+        }
     }
 
     private bool _savedAtUnload;

@@ -354,7 +354,7 @@ internal sealed partial class DiskPrefixStore
         }
         DateOnly day = Today;
         bool exempt = job.Trigger == DiskTriggers.StableHead && !Options.HardWriteCap;
-        double share = limits?.CapShare ?? 1;
+        double share = Math.Min(limits?.CapShare ?? 1, job.CapShare);
         if (!Ledger.TryReserve(need, share < 1 ? (long)(share * WriteCapBytes) : WriteCapBytes, day, exempt, out refusal))
         {
             return Refused(share < 1 ? $"{refusal}; the rest is for conversations that came back" : refusal!);

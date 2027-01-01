@@ -110,7 +110,17 @@ public sealed partial class Engine
         }
         var evicted = new List<PrefixCache.Eviction>();
         long target = Math.Max(0, store.Bytes - (long)Math.Min(bytes, long.MaxValue));
-        long freed = store.ShrinkTo(target, keepNewest ? store.Newest : null, PrefixCache.EvictionReason.RamPressure, evicted);
+        // This can run between the tokens of a reply, so a write to disk gets no more time than one at the unload.
+        _evictionSeconds = DiskStore?.Options.UnloadWriteSeconds;
+        long freed;
+        try
+        {
+            freed = store.ShrinkTo(target, keepNewest ? store.Newest : null, PrefixCache.EvictionReason.RamPressure, evicted);
+        }
+        finally
+        {
+            _evictionSeconds = null;
+        }
         if (freed > 0)
         {
             Session.ReleaseHostMemory();

@@ -333,8 +333,23 @@ public sealed partial class Session
 
     // ------------------------------------------------------------------ from the live cache
 
+    /// <summary>Why a conversation that leaves VRAM (T6) or RAM (T4) for good is not worth the disk; null: it is. Both ways
+    /// follow this one rule, so that a small RAM budget neither writes more nor loses more than none: a request
+    /// <paramref name="returned"/> to it after it was displaced, or reading its <paramref name="length"/> tokens again takes
+    /// <see cref="DiskTierOptions.SpillUnprovenSeconds"/>.</summary>
+    internal static string? NotWorthWriting(int length, bool returned, double prefillRate, DiskTierOptions o)
+    {
+        double again = PrefixScore.Prefill(length, prefillRate);
+        return returned || again >= o.SpillUnprovenSeconds ? null
+            : string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"no request returned to it so far, and reading its {length} tokens again takes {again:F1} s, under {o.SpillUnprovenSeconds:F0} s");
+    }
+
+    /// <summary>The share of the day's cap such a conversation may be written in.</summary>
+    internal static double CapShareOf(bool returned, DiskTierOptions o) => returned ? 1 : o.SpillUnprovenCapShare;
+
     /// <summary>The limits of a write that a request waits for.</summary>
-    private static DiskWriteLimits Waiting(DiskPrefixStore disk, CancellationToken ct) => new()
+    internal static DiskWriteLimits Waiting(DiskPrefixStore disk, CancellationToken ct) => new()
     {
         CostShare = disk.Options.SpillCostShare, Seconds = disk.Options.SpillSeconds, Cancellation = ct,
     };
@@ -384,15 +399,13 @@ public sealed partial class Session
         {
             return Refused("its index is still loading");
         }
-        if (trigger == DiskTriggers.Replaced && !_returned)
+        if (trigger == DiskTriggers.Replaced)
         {
-            double again = PrefixScore.Prefill(length, _engine.PrefixRates.PrefillTokensPerSecond), least = disk.Options.SpillUnprovenSeconds;
-            if (again < least)
+            if (NotWorthWriting(length, _returned, _engine.PrefixRates.PrefillTokensPerSecond, disk.Options) is { } reason)
             {
-                return Refused(string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"no request returned to it so far, and reading its {length} tokens again takes {again:F1} s, under {least:F0} s"));
+                return Refused(reason);
             }
-            limits = limits with { CapShare = disk.Options.SpillUnprovenCapShare };
+            limits = limits with { CapShare = CapShareOf(_returned, disk.Options) };
         }
         try
         {
@@ -551,7 +564,7 @@ public sealed partial class Session
     /// the states at that point as a tail anchor. Null when it holds no restore point of
     /// <see cref="DiskTierOptions.MinDiskTokens"/> or more, or dropped the first rows of a sliding-window layer.</summary>
     internal static DiskWriteJob? JobFor(SessionSnapshot s, DiskPrefixStore disk, DiskTriggers trigger, double prefillRate,
-        DateTimeOffset notBefore)
+        DateTimeOffset notBefore, double capShare = 1)
     {
         if (s.Layouts is not { } layouts || s.NoDisk || !s.FromStart)
         {
@@ -588,6 +601,7 @@ public sealed partial class Session
             EndHash = end,
             Anchors = anchors,
             Trigger = trigger,
+            CapShare = capShare,
             NotBefore = notBefore,
             PrefillTokensPerSecond = prefillRate,
             HasMedia = key is not null,

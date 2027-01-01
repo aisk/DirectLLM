@@ -16,7 +16,8 @@ internal enum DiskTriggers
     /// <summary>T3, returned to: a parked conversation that was restored at least once.</summary>
     ReturnedTo = 4,
 
-    /// <summary>T4, evicted: a parked conversation the RAM budget evicted.</summary>
+    /// <summary>T4, evicted: a parked conversation that the RAM budget or RAM pressure evicted, by the rule of
+    /// <see cref="Replaced"/> (<see cref="Session.NotWorthWriting"/>).</summary>
     Evicted = 8,
 
     /// <summary>T5, unload: the live conversation and the unwritten parked ones, at a graceful unload or exit.</summary>

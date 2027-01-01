@@ -73,7 +73,7 @@ public class KvFirstPlanTests
         Assert.Equal((0UL, off.ArenaSlots), (none.PrefixCacheBytes, none.ArenaSlots));
         Assert.Equal(PlacementSolver.PrefixCacheMin, tried[^1]);
         Assert.Contains("a budget of 512 MiB would slow decode with the context full by an estimated 25%", none.KvFirstNote);
-        Assert.Contains("the disk cache, if it is on", none.KvFirstNote);
+        Assert.Contains("written to the disk cache (if it is on)", none.KvFirstNote);
         // A budget the plan has without the option stays.
         PlacementPlan kept = Split(5 * G, 0.5, off with { PrefixCacheBytes = G });
         Assert.Equal(G, kept.PrefixCacheBytes);
@@ -272,7 +272,7 @@ public class KvFirstPlanTests
             PrefixStore store = engine.PrefixStore!;
             store.BudgetBytes = atLoad;
             int toDisk = 0;
-            store.OnBudgetEviction = _ => toDisk++;
+            store.OnEviction = (_, _) => toDisk++;
             using Session s = engine.CreateSession();
             foreach (int first in new[] { 10, 60, 110 })
             {

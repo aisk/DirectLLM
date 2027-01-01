@@ -223,6 +223,10 @@ public sealed partial class Session
         LogEvictions(evicted);
         int result = cachePrompt ? LiveCommonPrefix(tokens, media) : 0;
         NoteReturn(result, store.Options.ContinuationSlack);
+        if (target is not null)
+        {
+            target.Returned |= _returned;
+        }
         if (result < PrefixStore.EvictedPrefix && cachePrompt)
         {
             ev = ev with { LostTokens = store.WasEvicted(tokens, media is null ? null : media.KeyAt) };
