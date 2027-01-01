@@ -137,7 +137,7 @@ public sealed partial class Engine
         {
             if (freed > 0)
             {
-                Session.ReleaseHostMemory();
+                store.ReturnDead();
             }
             return (ulong)freed;
         }

@@ -380,7 +380,7 @@ public sealed partial class Session
         return null;
     }
 
-    /// <summary>Releases what entries that left still hold (<see cref="PrefixStore.UnreturnedBytes"/>), then evicts entries (least
+    /// <summary>Releases what entries that left still hold (<see cref="PrefixStore.ReturnableBytes"/>), then evicts entries (least
     /// recently used first, never <paramref name="keep"/>), until a park of <paramref name="bytes"/> leaves the commit headroom and the
     /// available RAM above <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not. Throws when <paramref name="ct"/> ends
     /// the request: no more entries go for it.</summary>
@@ -395,7 +395,9 @@ public sealed partial class Session
         // Commit headroom is the hard limit. Our mapped model pages count as available RAM: they are clean, and the OS
         // takes them back first (the cost is a few SSD reads of cold experts against a prefill).
         bool Fits(SystemMemory.Info m) => m.CommitAvailable >= need && m.Available + m.SharedWorkingSet >= need;
-        if (!Fits(ram) && store.UnreturnedBytes > 0)
+        // The collection is worth its pause from some size on, or when it gives what the park lacks.
+        ulong there = Math.Min(ram.CommitAvailable, ram.Available + ram.SharedWorkingSet);
+        if (!Fits(ram) && (ulong)store.ReturnableBytes >= Math.Min((ulong)store.Options.ReleaseDeadBytes, need - there))
         {
             store.ReturnDead();
             ct.ThrowIfCancellationRequested();

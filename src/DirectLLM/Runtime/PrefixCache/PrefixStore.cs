@@ -156,9 +156,20 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     /// as large as the conversation.</summary>
     public long DeadBytes => _dead.Sum(d => d.Bytes);
 
-    /// <summary>Bytes of entries that left the store since the last <see cref="ReturnDead"/>: collected or not, their commit
-    /// may still be ours.</summary>
-    public long UnreturnedBytes { get; private set; }
+    private long _unreturned;
+
+    /// <summary>Bytes of entries that left the store and whose commit may still be ours, collected or not: no
+    /// <see cref="ReturnDead"/> has returned them yet.</summary>
+    public long UnreturnedBytes => Interlocked.Read(ref _unreturned);
+
+    /// <summary>Host bytes of entries that left and that the disk queue still holds.</summary>
+    public Func<long> HeldBytes { get; set; } = () => 0;
+
+    /// <summary>What <see cref="ReturnDead"/> can return now: not what the disk queue holds.</summary>
+    public long ReturnableBytes => Math.Max(0, UnreturnedBytes - HeldBytes());
+
+    /// <summary>Another collection returned <paramref name="bytes"/> of them (from any thread).</summary>
+    public void Returned(long bytes) => Interlocked.Add(ref _unreturned, -Math.Min(bytes, UnreturnedBytes));
 
     /// <summary>Frees the entries that left the store, for the next park to use: a short blocking collection. What the disk
     /// writer still holds stays counted.</summary>
@@ -174,15 +185,15 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     {
         Return();
         _dead.RemoveAll(d => !d.Layers.TryGetTarget(out _));
-        UnreturnedBytes = 0;
+        Interlocked.Exchange(ref _unreturned, Math.Min(UnreturnedBytes, HeldBytes()));
     }
 
-    /// <summary>For the memory governor, whose checks repeat while RAM is short: <see cref="ReturnDead"/> when enough left
-    /// since the last one (<see cref="PrefixCacheOptions.ReleaseDeadBytes"/>), so the pause is not paid at every check.
+    /// <summary>For the memory governor, whose checks repeat while RAM is short: <see cref="ReturnDead"/> when there is
+    /// enough to return (<see cref="PrefixCacheOptions.ReleaseDeadBytes"/>), so the pause is not paid at every check.
     /// Returns the commit it gave back; <paramref name="ram"/> is then the state after it.</summary>
     public ulong ReturnDeadOnce(ref SystemMemory.Info ram)
     {
-        if (UnreturnedBytes < Options.ReleaseDeadBytes)
+        if (ReturnableBytes < Options.ReleaseDeadBytes)
         {
             return 0;
         }
@@ -551,7 +562,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         }
         Remove(e);
         _dead.Add((new WeakReference<KvLayerState[]>(e.Snapshot.Main.Layers), e.Snapshot.Bytes));
-        UnreturnedBytes += e.Snapshot.Bytes;
+        Interlocked.Add(ref _unreturned, e.Snapshot.Bytes);
         evicted.Add(new Eviction(1, e.Snapshot.Length, e.Snapshot.Bytes, reason));
         if (reason != EvictionReason.Superseded && e.Snapshot.Length >= EvictedPrefix)
         {

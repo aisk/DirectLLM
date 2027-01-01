@@ -578,6 +578,7 @@ public sealed partial class Engine : IDisposable
             $"at most {DiskPrefixStore.MiB(disk.WriteCapBytes)} written a day" +
             (disk.ReadBytesPerSecond is { } r ? $", read {r / 1e9:F1} GB/s" : "") + ")");
         store.OnEviction = KeepEvicted;
+        store.HeldBytes = () => DiskStore?.EvictedBytesHeld ?? 0;
     }
 
     /// <summary>Under the gate: the limits of the writes that what runs now waits for, all of them together; null outside a
@@ -646,8 +647,13 @@ public sealed partial class Engine : IDisposable
                 if (refusal is null)
                 {
                     bool critical = _pressure is { Critical: true };
+                    long bytes = e.Snapshot.Bytes; // the job must not hold the entry
                     job.Released = _pressure is null ? null
-                        : () => Task.Run(Session.ReleaseHostMemory); // not at the writer's low priority
+                        : () => Task.Run(() => // not at the writer's low priority
+                        {
+                            Session.ReleaseHostMemory();
+                            store.Returned(bytes);
+                        });
                     if ((reason == EvictionReason.OverBudget || _pressure is not null) && !critical &&
                         disk.Enqueue(job, disk.Options.EvictionQueue(store.BudgetBytes)))
                     {

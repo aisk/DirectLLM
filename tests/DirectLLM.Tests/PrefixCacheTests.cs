@@ -187,7 +187,7 @@ public class PrefixStoreTests
     public void AParkCollectsReplacedCopiesBeforeItEvicts(int collectionsNeeded, int left, string? refused)
     {
         int collected = 0;
-        PrefixStore store = Store(1024);
+        PrefixStore store = new(1024L * Mib, new PrefixCacheOptions { ReleaseDeadBytes = 8L * Mib });
         store.Return = () => collected++;
         store.Ram = () => new SystemMemory.Info(ulong.MaxValue / 4, 1, collected >= collectionsNeeded ? 1UL << 40 : 0, 0, 0, 0);
         var evicted = new List<Eviction>();
@@ -213,6 +213,50 @@ public class PrefixStoreTests
         collected = 0;
         Assert.NotNull(Session.MakeRoom(store, 10L * Mib, null, evicted, default));
         Assert.Equal(left, collected);
+    }
+
+    /// <summary>A small rest is not worth the pause before an eviction, unless it is all the park lacks.</summary>
+    [Theory]
+    [InlineData(1L << 30, 0)]
+    [InlineData(1L << 20, 1)]
+    public void ASmallRestIsCollectedOnlyWhenItIsEnough(long lacking, int collections)
+    {
+        int returned = 0;
+        PrefixStore store = Store(1024);
+        store.Add(Snap(Tokens(0, 1000), 10), null, []);
+        store.Add(Snap(Tokens(0, 2000), 10), null, []);
+        ulong need = 10UL * Mib + store.Options.CommitReserve;
+        store.Return = () => returned++;
+        store.Ram = () => new SystemMemory.Info(need, 1, need - (ulong)lacking, 0, 0, 0);
+        Assert.NotNull(Session.MakeRoom(store, 10L * Mib, store.Newest, [], default));
+        Assert.Equal(collections, returned);
+    }
+
+    /// <summary>What the disk queue holds cannot be returned: no pause for it, until the queue has let it go.</summary>
+    [Fact]
+    public void WhatTheDiskQueueHoldsIsNotCollectedFor()
+    {
+        int returned = 0;
+        long held = 10L * Mib + 4 * 1000;
+        PrefixStore store = new(1024L * Mib, new PrefixCacheOptions { ReleaseDeadBytes = 8L * Mib })
+        {
+            Return = () => returned++, HeldBytes = () => held, Ram = () => new SystemMemory.Info(0, 1, 0, 0, 0, 0),
+        };
+        store.Add(Snap(Tokens(0, 1000), 10), null, []);
+        store.Add(Snap(Tokens(0, 2000), 10), null, []);
+        SystemMemory.Info ram = store.Ram();
+        store.ReturnDeadOnce(ref ram);
+        Assert.NotNull(Session.MakeRoom(store, 10L * Mib, store.Newest, [], default));
+        Assert.Equal(0, returned);
+        store.Add(Snap(Tokens(0, 3000), 10), null, []); // another one left, which nobody holds
+        store.ReturnDeadOnce(ref ram);
+        Assert.Equal((1, held), (returned, store.UnreturnedBytes));
+        long written = held;
+        held = 0;
+        Assert.Equal(written, store.ReturnableBytes);
+        store.Returned(written); // the writer's own collection
+        store.ReturnDeadOnce(ref ram);
+        Assert.Equal((1, 0L), (returned, store.UnreturnedBytes));
     }
 
     /// <summary>The governor asks at every check while RAM stays short; the collection that returns the memory runs again only
