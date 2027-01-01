@@ -1299,6 +1299,10 @@ Result:
     <value>{0} prompt ({1} restored from RAM)</value>
     <comment>{0}: prompt tokens, {1}: tokens of the conversation the prefix cache brought back from RAM (counts such as 18.4K).</comment>
   </data>
+  <data name="Requests_Held" xml:space="preserve">
+    <value>{0} tok held in VRAM ({1} GiB)</value>
+    <comment>{0}: tokens of the long conversation kept in VRAM while this request ran beside it, {1}: its size.</comment>
+  </data>
   <data name="Requests_PromptEvicted" xml:space="preserve">
     <value>{0} prompt (evicted from RAM)</value>
     <comment>{0}: prompt tokens. The prefix cache had parked this conversation in RAM and dropped it, so the prompt was read again.</comment>

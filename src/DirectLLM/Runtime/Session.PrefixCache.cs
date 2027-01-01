@@ -19,6 +19,7 @@ internal readonly record struct PrefixEvent
     public int LostTokens { get; init; }
     public double SwapSeconds { get; init; }
     public int HeldTokens { get; init; }
+    public long HeldBytes { get; init; }
     public int AnchorTokens { get; init; }
     public double DiskReadSeconds { get; init; }
     public long WrittenBytes { get; init; }
@@ -44,6 +45,9 @@ public sealed partial class Session
     {
         /// <summary>The most tokens of the prompt an entry keeps.</summary>
         public int BestEntryKeep => Entries.Count == 0 ? 0 : Entries.Max(e => e.Keep);
+
+        /// <summary>The tokens the live state loses.</summary>
+        public int Lost => Live.Length - (Decision.RestoreEntryId != 0 || !CachePrompt ? 0 : Live.Keep);
     }
 
     /// <summary>Host bytes a park of the live state would take (an estimate).</summary>
@@ -133,14 +137,19 @@ public sealed partial class Session
         {
             bool back = l.Decision.RestoreEntryId == HeldEntryId;
             string? tooLarge = back ? null : SideKvRefusal(store, SidePositions(n, maxTokens, RestoreLength(store, l)));
-            if (back || tooLarge is not null)
+            mayHold = tooLarge is null;
+            if (tooLarge is not null && cachePrompt && l.Decision.RestoreEntryId == 0 && l.Live.Keep >= store.Options.MinRestoreGain)
+            {
+                // The request goes on with the conversation in the temporary KV: that one stays where it is.
+                GiveWay(n, tooLarge, evicted, ref ev);
+                l = Look(store, prompt, media, LiveCommonPrefix(tokens, media), cachePrompt);
+            }
+            else if (back || tooLarge is not null)
             {
                 if (tooLarge is not null)
                 {
-                    _engine.Log($"prefix-cache: the held conversation gives way ({tooLarge})");
-                    mayHold = false;
+                    _engine.Log($"prefix-cache: the request takes the held conversation's place ({tooLarge})");
                 }
-                // A request that outgrew the temporary KV may continue the state in it: that comes back from RAM.
                 if (_kv.Length >= store.Options.MinParkTokens)
                 {
                     ParkCurrent(store, null, evicted, ref ev);
@@ -203,6 +212,8 @@ public sealed partial class Session
         }
         ev = ev with
         {
+            HeldTokens = Held.Tokens,
+            HeldBytes = Held.Bytes,
             SwapSeconds = sw.Elapsed.TotalSeconds,
             EvictedEntries = evicted.Count(x => x.Reason != EvictionReason.Superseded),
             EvictedTokens = evicted.Where(x => x.Reason != EvictionReason.Superseded).Sum(x => x.Tokens),
@@ -266,20 +277,27 @@ public sealed partial class Session
         {
             if (TryHold(store, positions) is not { } notHeld)
             {
-                ev = ev with { HeldTokens = HeldTokens };
                 return true;
             }
             refused.Add($"not held in VRAM ({notHeld})");
         }
-        string? notParked = l.Decision.ParkLive ? ParkLive(store, l.Live.Bytes, Target(store, l), evicted, ref ev)
-            : OverBudget(l.Live.Bytes, store);
+        KeepOrDrop(store, l.Live.Bytes, l.Lost, Target(store, l), refused, evicted, ref ev);
+        return false;
+    }
+
+    /// <summary>The steps that keep the current state outside VRAM, for every conversation that leaves it (displaced, or held
+    /// and giving way): park it in RAM. When none can, it is dropped, with one log line that gives the reasons in
+    /// <paramref name="refused"/> and of every step here. <paramref name="lost"/>: the tokens that are lost then.</summary>
+    private void KeepOrDrop(PrefixStore store, long bytes, int lost, PrefixEntry? target, List<string> refused,
+        List<Eviction> evicted, ref PrefixEvent ev)
+    {
+        string? notParked = bytes > store.BudgetBytes ? OverBudget(bytes, store) : ParkLive(store, bytes, target, evicted, ref ev);
         if (notParked is null)
         {
-            return false;
+            return;
         }
         refused.Add($"not parked ({notParked})");
-        _engine.Log($"prefix-cache: dropped {l.Live.Length - (l.Decision.RestoreEntryId != 0 || !l.CachePrompt ? 0 : l.Live.Keep)} tokens: {string.Join("; ", refused)}");
-        return false;
+        _engine.Log($"prefix-cache: dropped {lost} tokens: {string.Join("; ", refused)}");
     }
 
     private static string OverBudget(long bytes, PrefixStore store) => store.BudgetBytes == 0 ? "no RAM for it" : $"{Gib(bytes)} is over the {Gib(store.BudgetBytes)} budget";

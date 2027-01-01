@@ -36,6 +36,10 @@ public sealed record RequestRow
     /// have continued (0: none).</summary>
     public int EvictedTokens { get; init; }
 
+    /// <summary>Tokens and bytes of the conversation held in VRAM beside this request (0: none).</summary>
+    public int HeldTokens { get; init; }
+    public long HeldBytes { get; init; }
+
     public int OutputTokens { get; init; }
     public double DecodeTokensPerSecond { get; init; }
     public double PrefillTokensPerSecond { get; init; }
@@ -249,6 +253,8 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
             CachedTokens = s?.ReusedTokens ?? row.CachedTokens,
             Prefix = s?.PrefixSource ?? PrefixSource.None,
             EvictedTokens = s?.LostTokens ?? 0,
+            HeldTokens = s?.HeldTokens ?? 0,
+            HeldBytes = s?.HeldBytes ?? 0,
             OutputTokens = s?.GeneratedTokens ?? row.OutputTokens,
             DecodeTokensPerSecond = s?.DecodeTokensPerSecond ?? 0,
             PrefillTokensPerSecond = s?.PrefillTokensPerSecond ?? 0,
@@ -296,14 +302,15 @@ public sealed class RequestLog(IClock clock) : IRequestObserver
     /// <summary>The log as tab-separated text (Copy, for bug reports): a header line, then one line per row.</summary>
     public static string ToTsv(IEnumerable<RequestRow> rows)
     {
-        var lines = new List<string> { "time\tclient\tendpoint\tstatus\tprompt\tcached\tprefix\toutput\tdecode tok/s\tseconds\tfinish or error" };
+        var lines = new List<string> { "time\tclient\tendpoint\tstatus\tprompt\tcached\tprefix\theld\theld MiB\toutput\tdecode tok/s\tseconds\tfinish or error" };
         foreach (RequestRow r in rows)
         {
             lines.Add(string.Join('\t',
                 r.Time.ToString("HH:mm:ss", CultureInfo.InvariantCulture), r.Client, r.Endpoint,
                 r.IsRunning ? "running" : r.Status.ToString(CultureInfo.InvariantCulture),
                 r.PromptTokens.ToString(CultureInfo.InvariantCulture), r.CachedTokens.ToString(CultureInfo.InvariantCulture),
-                PrefixText(r), r.OutputTokens.ToString(CultureInfo.InvariantCulture),
+                PrefixText(r), r.HeldTokens.ToString(CultureInfo.InvariantCulture),
+                (r.HeldBytes >> 20).ToString(CultureInfo.InvariantCulture), r.OutputTokens.ToString(CultureInfo.InvariantCulture),
                 r.DecodeTokensPerSecond.ToString("F1", CultureInfo.InvariantCulture),
                 r.Duration.TotalSeconds.ToString("F1", CultureInfo.InvariantCulture),
                 r.ErrorCode is { } code ? $"{code}: {r.ErrorMessage}"

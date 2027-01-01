@@ -23,6 +23,10 @@ internal sealed record PrefixCacheOptions
     /// park takes a fraction of a second and costs the expert cache nothing.</summary>
     public long HoldMinBytes { get; init; } = 1L << 30;
 
+    /// <summary>Without a RAM budget nothing can be parked and any size could be held; only a conversation that loses this
+    /// many tokens is (a few seconds of prefill). To be set from HeldConversationTiming's figures.</summary>
+    public int NoRamHoldMinTokens { get; init; } = 2048;
+
     /// <summary>Commit headroom (and available RAM) a park leaves: entries are evicted, oldest first, to keep it,
     /// and a state that would go below it is not parked.</summary>
     public ulong CommitReserve { get; init; } = 4UL << 30;

@@ -227,8 +227,8 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     {
         if (_aside is { } features)
         {
-            _head.LoadFeatures(features);
             _aside = null;
+            _head.LoadFeatures(features);
         }
     }
 
@@ -237,6 +237,7 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
         _kv.Clear();
         _first = 0;
         _count = 0;
+        _aside = null;
     }
 
     /// <summary>Runs the MTP rows of positions [_kv.Length, <paramref name="upTo"/>) (tokens from

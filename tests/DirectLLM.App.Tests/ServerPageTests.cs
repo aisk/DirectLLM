@@ -330,6 +330,22 @@ public class ServerPageTests
     }
 
     [Fact]
+    public void TheLogShowsAConversationHeldInVram()
+    {
+        var log = new RequestLog(new ManualClock(T0));
+        IRequestObserver o = log;
+        o.Started(new RequestStart(9, T0, "POST", "/v1/messages", "claude-cli/2.1.346"));
+        o.Finished(new RequestRecord
+        {
+            Id = 9, Status = 200, FinishReason = "end_turn",
+            Stats = new GenerationStats { PromptTokens = 200, GeneratedTokens = 8, HeldTokens = 41_200, HeldBytes = 3L << 29 },
+        });
+        Assert.StartsWith("41.2K tok held in VRAM (1.5 GiB) · 8 tok", new RequestRowViewModel(log.Rows.First()).Detail);
+        string[] held = RequestLog.ToTsv(log.Rows.Take(1)).Trim().Split(Environment.NewLine);
+        Assert.Equal("41200", held[1].Split('\t')[Array.IndexOf(held[0].Split('\t'), "held")]);
+    }
+
+    [Fact]
     public void TheLogRowsCopyAndClear()
     {
         using var s = new Setup();

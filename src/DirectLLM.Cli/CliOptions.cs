@@ -196,7 +196,8 @@ internal static class CliOptions
     /// <summary>The flags as <see cref="LoadSettings"/>; <paramref name="contextSize"/> overrides --context (parity
     /// sizes the context from the reference file). <paramref name="measurement"/>: a dev measurement command, whose
     /// numbers must not depend on what an earlier run left behind, so the hot-expert preload is off unless
-    /// --hot-experts on asks for it.</summary>
+    /// --hot-experts on asks for it, nor on an earlier prompt held in VRAM, so prefix-hold is off unless a --debug key
+    /// turns it on.</summary>
     public static LoadSettings ToLoadSettings(ParseResult r, ContextSize? contextSize = null, bool measurement = false) => new()
     {
         Context = (contextSize ?? ContextOf(r)).ToString(),
@@ -209,7 +210,7 @@ internal static class CliOptions
         PrefixCacheDiskWrites = r.GetValue(PrefixCacheDiskWrites),
         PrefixCacheDir = r.GetValue(PrefixCacheDir),
         HotExperts = r.GetValue(HotExperts) is { } hot ? LoadSettings.ParseSwitch(hot) : measurement ? false : null,
-        Debug = DebugEntries(r.GetValue(Debug) ?? []),
+        Debug = [.. measurement ? ["prefix-hold=off"] : Array.Empty<string>(), .. DebugEntries(r.GetValue(Debug) ?? [])],
         Speculative = r.GetValue(Speculative).ToString(),
         SpeculativeDepth = r.GetValue(SpeculativeDepth),
         Mmproj = r.GetValue(Mmproj),

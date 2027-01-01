@@ -460,12 +460,15 @@ public sealed class DirectLlmServer : IAsyncDisposable
         };
     }
 
-    /// <summary>The prefix cache of /health: parked conversations, their bytes and the budget (null: off or no model).</summary>
+    /// <summary>The prefix cache of /health: parked conversations, their bytes and the budget, and the
+    /// conversation held in VRAM (null: no model, or no RAM budget and nothing held).</summary>
     internal static JsonObject? PrefixCacheJson(PrefixCacheStatus? p, Runtime.PrefixCache.PrefixDiskStatus? disk = null) => p is null ? null : new JsonObject
     {
         ["entries"] = p.Entries,
         ["bytes"] = p.Bytes,
         ["budget"] = p.BudgetBytes,
+        ["held_tokens"] = p.HeldTokens,
+        ["held_bytes"] = p.HeldBytes,
         ["disk"] = disk is null ? null : new JsonObject
         {
             ["path"] = disk.Path,

@@ -28,13 +28,25 @@ public sealed record MemoryReading
     /// cache's line; null without either.</summary>
     public string? Report { get; init; }
 
-    /// <summary>The prefix cache's parked conversations, their bytes and its budget; null when it is off.</summary>
+    /// <summary>The prefix cache's parked conversations, their bytes and its budget, and what is held in VRAM; null without either.</summary>
     internal Runtime.PrefixCacheStatus? PrefixCache { get; init; }
 
-    /// <summary>"prefix cache: 2 conversations, 1.6 of 8.0 GiB of RAM".</summary>
-    internal static string Describe(Runtime.PrefixCacheStatus p) =>
-        $"prefix cache: {p.Entries} parked {(p.Entries == 1 ? "conversation" : "conversations")}, " +
-        $"{Models.Format.GiBNumber((ulong)p.Bytes)} of {Models.Format.GiBNumber((ulong)p.BudgetBytes)} GiB of RAM";
+    /// <summary>"prefix cache: 2 parked conversations, 1.6 of 8.0 GiB of RAM; 41200 tokens held in VRAM (1.3 GiB)"; without
+    /// a RAM budget the second part only.</summary>
+    internal static string Describe(Runtime.PrefixCacheStatus p)
+    {
+        var parts = new List<string>();
+        if (p.BudgetBytes > 0)
+        {
+            parts.Add($"{p.Entries} parked {(p.Entries == 1 ? "conversation" : "conversations")}, " +
+                      $"{Models.Format.GiBNumber((ulong)p.Bytes)} of {Models.Format.GiBNumber((ulong)p.BudgetBytes)} GiB of RAM");
+        }
+        if (p.HeldTokens > 0)
+        {
+            parts.Add($"{p.HeldTokens} tokens held in VRAM ({Models.Format.GiBNumber((ulong)p.HeldBytes)} GiB)");
+        }
+        return "prefix cache: " + string.Join("; ", parts);
+    }
 
     /// <summary>A reading from the loaded model's <paramref name="status"/> (null: none), its prefix cache
     /// (<paramref name="prefixCache"/>, null: off) and the system's RAM.</summary>

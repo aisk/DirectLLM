@@ -149,6 +149,10 @@ internal static class CommandSupport
         yield return string.Create(CultureInfo.InvariantCulture,
             $"prompt: {s.PromptTokens} tokens ({s.ReusedTokens} reused) in {s.PrefillSeconds:F2}s = {s.PrefillTokensPerSecond:F1} tok/s | " +
             $"decode: {s.GeneratedTokens} tokens, {s.DecodeTokensPerSecond:F2} tok/s | finish: {s.FinishReason?.ToString().ToLowerInvariant()}");
+        if (s.HeldTokens > 0)
+        {
+            yield return string.Create(CultureInfo.InvariantCulture, $"held in VRAM: {s.HeldTokens} tokens ({s.HeldBytes >> 20} MiB)");
+        }
         if (s.DraftedTokens > 0)
         {
             yield return string.Create(CultureInfo.InvariantCulture,
@@ -180,6 +184,11 @@ internal static class CommandSupport
             ["decodeTokensPerSecond"] = s.DecodeTokensPerSecond,
             ["finish"] = s.FinishReason?.ToString().ToLowerInvariant(),
         };
+        if (s.HeldTokens > 0)
+        {
+            o["heldTokens"] = s.HeldTokens;
+            o["heldBytes"] = s.HeldBytes;
+        }
         if (s.DraftedTokens > 0)
         {
             o["speculative"] = new JsonObject

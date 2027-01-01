@@ -109,7 +109,11 @@ public class LoadSettingsTests
         var ctxbench = Program.BuildRoot().Parse("dev ctxbench -m model.gguf --text docs --hot-experts on");
         Assert.Empty(ctxbench.Errors);
         Assert.True(CliOptions.ToEngineOptions(ctxbench, measurement: true).PreloadHotExperts);
-        Assert.False(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("dev ctxbench -m model.gguf --text docs"), measurement: true).PreloadHotExperts);
+        EngineOptions measured = CliOptions.ToEngineOptions(Program.BuildRoot().Parse("dev ctxbench -m model.gguf --text docs"), measurement: true);
+        Assert.Equal((false, false), (measured.PreloadHotExperts, measured.Debug.PrefixHold));
+        Assert.True(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("dev ctxbench -m model.gguf --text docs --debug prefix-hold=on"),
+            measurement: true).Debug.PrefixHold);
+        Assert.True(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("run -m model.gguf -p hi")).Debug.PrefixHold);
         Assert.True(CliOptions.ToEngineOptions(Program.BuildRoot().Parse("run -m model.gguf -p hi")).PreloadHotExperts);
     }
 

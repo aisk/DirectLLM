@@ -13,7 +13,11 @@ public sealed partial class Session
     /// session's current state is then the temporary KV, which is truncated, parked, restored into and replaced like any
     /// live state.</summary>
     private sealed record HeldState(KvCache Kv, MtpSpeculator? Spec, List<PrefixAnchor> Anchors, int PromptLength,
-        bool NoDisk, float[]? LastLogits);
+        bool NoDisk, float[]? LastLogits)
+    {
+        /// <summary>Bytes of its caches, taken when it was set aside (readable from any thread, as its length is).</summary>
+        public long Bytes { get; init; }
+    }
 
     private HeldState? _held;
 
@@ -24,7 +28,10 @@ public sealed partial class Session
     private const int HoldReplyTokens = 4096;
 
     /// <summary>Tokens of the conversation held in VRAM beside the current state; 0 when none is.</summary>
-    internal int HeldTokens => _held?.Kv.Length ?? 0;
+    internal int HeldTokens => Held.Tokens;
+
+    /// <summary>Tokens and bytes of the held conversation; readable from any thread.</summary>
+    internal (int Tokens, long Bytes) Held => _held is { } h ? (h.Kv.Length, h.Bytes) : default;
 
     /// <summary>Test hook: the bytes a temporary KV may take, in VRAM and RAM (null: what the devices have).</summary>
     internal long? SideKvRoomForTest { get; set; }
@@ -43,13 +50,15 @@ public sealed partial class Session
         (int)Math.Min(_kv.Capacity, Math.Max((long)prompt + Math.Clamp(maxTokens ?? HoldReplyTokens, 0, HoldReplyTokens), restore));
 
     /// <summary>Whether the live state, which a request replaces, should rather be held in VRAM than parked: it is large
-    /// (<see cref="PrefixCacheOptions.HoldMinBytes"/>) or over the budget. The temporary KV starts empty, so not when the
+    /// (<see cref="PrefixCacheOptions.HoldMinBytes"/>) or over the budget; without any RAM budget, when it loses
+    /// <see cref="PrefixCacheOptions.NoRamHoldMinTokens"/>. The temporary KV starts empty, so not when the
     /// request would reuse so much of the state (an agent's long system block) that reading that again takes longer than
     /// what the hold avoids: the park and the restore, or, when it cannot be parked, reading the lost rest again.</summary>
     private bool PrefersHold(PrefixStore store, in Lookup l)
     {
         if (!_engine.Options.KvFirst || !_engine.Options.Debug.PrefixHold ||
-            l.Live.Bytes <= Math.Min(store.BudgetBytes, store.Options.HoldMinBytes))
+            l.Live.Bytes <= Math.Min(store.BudgetBytes, store.Options.HoldMinBytes) ||
+            (store.BudgetBytes == 0 && l.Lost < store.Options.NoRamHoldMinTokens))
         {
             return false;
         }
@@ -60,7 +69,7 @@ public sealed partial class Session
         }
         if (!l.Decision.ParkLive)
         {
-            return reused <= l.Live.Length - l.Live.Keep;
+            return reused <= l.Lost;
         }
         PrefixRates rates = _engine.PrefixRates;
         return PrefixScore.Prefill(reused, rates.PrefillTokensPerSecond) <=
@@ -170,7 +179,7 @@ public sealed partial class Session
                 }
             }
         }
-        _held = CurrentState();
+        _held = CurrentState() with { Bytes = _kv.AllocatedBytes + (_spec?.Kv.AllocatedBytes ?? 0) };
         UseState(new HeldState(kv, spec, [], 0, false, null));
         _engine.Log($"prefix-cache: holding {_held.Kv.Length} tokens in VRAM, this request runs in a temporary KV " +
                     $"({(SideKvBytes(positions) is var size ? size.Vram + size.Host : 0) >> 20} MiB)");
@@ -190,11 +199,11 @@ public sealed partial class Session
     }
 
     /// <summary>Before a forward pass of <paramref name="tokens"/> tokens: when the temporary KV cannot grow for it (a reply
-    /// past what it was sized for), the held conversation gives way, so the request never fails for a hold: it is parked in
-    /// RAM if it fits there and its VRAM is released.</summary>
+    /// past what it was sized for), the held conversation gives way (<see cref="GiveWay"/>), so the request never fails for
+    /// a hold.</summary>
     private void GrowBesideHeld(int tokens)
     {
-        if (_held is not { } held)
+        if (_held is null)
         {
             return;
         }
@@ -211,8 +220,20 @@ public sealed partial class Session
         }
         catch (ContextOverflowException e)
         {
-            _engine.Log($"prefix-cache: the held conversation gives way ({e.Message})");
+            var evicted = new List<Eviction>();
+            var ev = new PrefixEvent();
+            GiveWay(positions, e.Message, evicted, ref ev);
+            LogEvictions(evicted);
         }
+    }
+
+    /// <summary>Under the gate: ends the hold in favour of the temporary KV, which stays the current state and grows to
+    /// <paramref name="positions"/> positions if it can. The held conversation goes through the same steps as any
+    /// displaced one (<see cref="KeepOrDrop"/>), and its memory is released.</summary>
+    private void GiveWay(int positions, string why, List<Eviction> evicted, ref PrefixEvent ev)
+    {
+        HeldState held = _held!;
+        _engine.Log($"prefix-cache: the held conversation gives way ({why})");
         _engine.Model.FlushDevices();
         _spec?.SetAside();
         HeldState side = CurrentState();
@@ -222,10 +243,7 @@ public sealed partial class Session
             if (_engine.PrefixStore is { } store)
             {
                 _spec?.Resume();
-                var evicted = new List<Eviction>();
-                var ev = new PrefixEvent();
                 ParkCurrent(store, null, evicted, ref ev);
-                LogEvictions(evicted);
                 _engine.Model.FlushDevices();
             }
         }
@@ -233,9 +251,33 @@ public sealed partial class Session
         {
             _held = CurrentState();
             UseState(side);
-            DropHeld();
+            ulong freed = DropHeld(giveBack: false);
+            try
+            {
+                _spec?.Resume();
+                // Before the expert cache grows back into what was freed.
+                _kv.Reserve(positions);
+                _spec?.Reserve(positions);
+            }
+            catch (ContextOverflowException)
+            {
+                // The forward pass that needs the positions reports it.
+            }
+            finally
+            {
+                GiveBack(freed);
+            }
         }
-        _spec?.Resume();
+    }
+
+    /// <summary>Tells the expert cache that <paramref name="vram"/> bytes of a session's caches are free again.</summary>
+    private void GiveBack(ulong vram)
+    {
+        if (vram > 0 && _generation == _engine.Generation && !_engine.IsDeviceLost && !_engine.IsDisposed &&
+            GpuOfModel is { Device.IsLost: false })
+        {
+            _engine.Model.KvReclaim?.Returned(vram);
+        }
     }
 
     /// <summary>Under the gate: releases the temporary KV and makes the held conversation the current state again.</summary>
@@ -256,16 +298,13 @@ public sealed partial class Session
         {
             spec?.Dispose();
             kv.Dispose();
+            _spec?.Resume();
         }
-        _spec?.Resume();
         if (_kv.IsRecurrent && !_kv.HoldsLength)
         {
             Truncate(_kv.Length);
         }
-        if (vram > 0)
-        {
-            _engine.Model.KvReclaim?.Returned(vram);
-        }
+        GiveBack(vram);
         _engine.Log($"prefix-cache: back on the held conversation ({_kv.Length} tokens, kept in VRAM)");
     }
 
@@ -287,19 +326,14 @@ public sealed partial class Session
         ReturnToHeld();
     }
 
-    /// <summary>Parks the current state unless an entry covers it or it is over the budget.</summary>
+    /// <summary>Keeps the current state outside VRAM (<see cref="KeepOrDrop"/>) unless an entry covers it.</summary>
     private void ParkCurrent(PrefixStore store, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev)
     {
-        long bytes = ParkBytes();
         if (store.Entries.Any(e => CoversLive(e.Snapshot, store.Options.ContinuationSlack)))
         {
             return;
         }
-        string? refusal = bytes > store.BudgetBytes ? OverBudget(bytes, store) : ParkLive(store, bytes, target, evicted, ref ev);
-        if (refusal is not null)
-        {
-            _engine.Log($"prefix-cache: dropped {_kv.Length} tokens: not parked ({refusal})");
-        }
+        KeepOrDrop(store, ParkBytes(), _kv.Length, target, [], evicted, ref ev);
     }
 
     /// <summary>At the end of a request, also a failed or cancelled one: a temporary state too short to park (a title) goes at
@@ -334,19 +368,26 @@ public sealed partial class Session
         }
     }
 
-    /// <summary>Releases the held conversation (its device was lost, or the session ends).</summary>
-    private void DropHeld()
+    /// <summary>Releases the held conversation (it gave way, its device was lost, or the session ends) and returns its
+    /// bytes of VRAM; <paramref name="giveBack"/>: the expert cache grows back into them now.</summary>
+    private ulong DropHeld(bool giveBack = true)
     {
         if (_held is not { } held)
         {
-            return;
+            return 0;
         }
         _held = null;
+        ulong vram = held.Kv.VramBytes + (held.Spec?.Kv.VramBytes ?? 0);
         foreach (PrefixAnchor a in held.Anchors)
         {
             _engine.PrefixStore?.ReleaseLive(a);
         }
         held.Spec?.Dispose();
         held.Kv.Dispose();
+        if (giveBack)
+        {
+            GiveBack(vram);
+        }
+        return vram;
     }
 }

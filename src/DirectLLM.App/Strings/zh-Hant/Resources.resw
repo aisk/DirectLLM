@@ -1189,6 +1189,9 @@
   <data name="Requests_PromptRestored" xml:space="preserve">
     <value>提示 {0}（從記憶體還原 {1}）</value>
   </data>
+  <data name="Requests_Held" xml:space="preserve">
+    <value>顯示記憶體中保留 {0} tok（{1} GiB）</value>
+  </data>
   <data name="Requests_PromptEvicted" xml:space="preserve">
     <value>提示 {0}（已從記憶體逐出）</value>
   </data>

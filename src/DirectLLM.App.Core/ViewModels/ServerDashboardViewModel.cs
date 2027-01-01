@@ -48,6 +48,10 @@ public sealed class RequestRowViewModel(RequestRow row)
         get
         {
             var parts = new List<string>();
+            if (Row.HeldTokens > 0)
+            {
+                parts.Add(Loc.Format("Requests_Held", Count(Row.HeldTokens), Models.Format.GiBNumber((ulong)Row.HeldBytes)));
+            }
             if (Row.OutputTokens > 0)
             {
                 parts.Add($"{Count(Row.OutputTokens)} tok");

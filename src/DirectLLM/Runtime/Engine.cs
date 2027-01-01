@@ -191,7 +191,12 @@ public sealed record EngineOptions
 
 /// <summary>The prefix cache's state (<see cref="Engine.PrefixCacheStatus"/>): parked conversations, their host bytes and the
 /// budget.</summary>
-internal sealed record PrefixCacheStatus(int Entries, long Bytes, long BudgetBytes);
+internal sealed record PrefixCacheStatus(int Entries, long Bytes, long BudgetBytes)
+{
+    /// <summary>Tokens and bytes of the conversations held in VRAM beside a request's temporary KV.</summary>
+    public int HeldTokens { get; init; }
+    public long HeldBytes { get; init; }
+}
 
 /// <summary>A loaded model: the memory-mapped GGUF, its tokenizer and the forward driver.
 /// Sessions (each with its own KV cache) are created from it.
@@ -629,8 +634,27 @@ public sealed partial class Engine : IDisposable
     /// <see cref="Gate"/>; it outlives device loss and layer rebuilds (its states fit any build of this model).</summary>
     internal PrefixStore? PrefixStore { get; set; }
 
-    /// <summary>The prefix cache's entries, bytes and budget; null when it has no RAM. Readable from any thread.</summary>
-    internal PrefixCacheStatus? PrefixCacheStatus => PrefixStore is { BudgetBytes: > 0 } p ? new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) : null;
+    /// <summary>The prefix cache's entries, bytes and budget, and what sessions hold in VRAM; null without RAM for it
+    /// and nothing held. Readable from any thread.</summary>
+    internal PrefixCacheStatus? PrefixCacheStatus
+    {
+        get
+        {
+            if (PrefixStore is not { } p)
+            {
+                return null;
+            }
+            (int tokens, long bytes) = (0, 0);
+            foreach (Session s in LiveSessions())
+            {
+                (int t, long b) = s.Held;
+                tokens += t;
+                bytes += b;
+            }
+            return p.BudgetBytes == 0 && tokens == 0 ? null
+                : new PrefixCacheStatus(p.Count, p.Bytes, p.BudgetBytes) { HeldTokens = tokens, HeldBytes = bytes };
+        }
+    }
 
     /// <summary>The resolved build options (threads resolved; the context fixed by the first build).</summary>
     private ModelBuilder.Options _build;

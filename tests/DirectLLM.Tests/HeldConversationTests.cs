@@ -264,8 +264,8 @@ public class HeldConversationTests(ITestOutputHelper output)
         Assert.Equal((a.Length, 0), (reused, s.HeldTokens));
     }
 
-    /// <summary>A request the temporary KV has no room for is served as without a hold, also when it outgrows it while
-    /// the long conversation is held: then its own state moves over through RAM.</summary>
+    /// <summary>A request the temporary KV has no room for is served as without a hold. When the conversation in the temporary
+    /// KV outgrows it, it stays there and the held one gives way: parked, or dropped when nothing can be.</summary>
     [Fact]
     public void ARequestOverTheRoomFallsThrough()
     {
@@ -274,16 +274,16 @@ public class HeldConversationTests(ITestOutputHelper output)
         PrefixStore store = HeldScenarios.SmallStore(engine);
         using Session s = engine.CreateSession();
         KvCache kv = s.Kv;
-        long Room(int positions) => (long)(kv.SizeOfNew(positions) is var b ? b.Vram + b.Host : 0);
         KvCache.StepForTest = 64;
+        long room = (long)(kv.SizeOfNew(128) is var size ? size.Vram + size.Host : 0);
         try
         {
             int[] a = LongPrompts.Random(engine, 1, 500), b = LongPrompts.Random(engine, 2, 100);
             s.Sync(a, out _);
-            s.SideKvRoomForTest = Room(128);
+            s.SideKvRoomForTest = room;
             HeldScenarios.Generate(s, b, 64); // 164 positions
             Assert.Equal((0, 0, a.Length), (s.HeldTokens, s.LastStats.HeldTokens, s.LastStats.ParkedTokens));
-            store.BudgetBytes = 0;
+            store.BudgetBytes = 1;
             store.Clear(EvictionReason.OverBudget, []);
             log.Clear();
             s.Sync(a, out _);
@@ -300,9 +300,23 @@ public class HeldConversationTests(ITestOutputHelper output)
             Assert.Equal(a.Length, s.HeldTokens);
             int[] more = [.. b, .. LongPrompts.Random(engine, 3, 100)];
             HeldScenarios.Generate(s, more, 8);
-            Assert.Equal((0, PrefixSource.Restored, b.Length), (s.HeldTokens, s.LastStats.PrefixSource, s.LastStats.ReusedTokens));
-            Assert.Same(kv, s.Kv);
+            Assert.Equal((0, PrefixSource.Live, b.Length), (s.HeldTokens, s.LastStats.PrefixSource, s.LastStats.ReusedTokens));
+            Assert.NotSame(kv, s.Kv);
             Assert.Contains(store.Entries, e => e.Snapshot.Length == a.Length);
+
+            // Nothing can be parked: only the held conversation is lost.
+            store.BudgetBytes = 1;
+            store.Clear(EvictionReason.OverBudget, []);
+            s.SideKvRoomForTest = null;
+            s.Clear();
+            s.Sync(a, out _);
+            s.SideKvRoomForTest = room;
+            HeldScenarios.Generate(s, b, 8);
+            Assert.Equal(a.Length, s.HeldTokens);
+            log.Clear();
+            HeldScenarios.Generate(s, more, 8);
+            Assert.Equal((0, PrefixSource.Live, b.Length), (s.HeldTokens, s.LastStats.PrefixSource, s.LastStats.ReusedTokens));
+            Assert.StartsWith($"prefix-cache: dropped {a.Length} tokens", Assert.Single(log, l => l.Contains("dropped")));
         }
         finally
         {
@@ -323,7 +337,7 @@ public class HeldConversationTests(ITestOutputHelper output)
         EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu, log: log);
         return Engine.Load(SyntheticModels.Qwen35Moe, o with
         {
-            PrefixCacheBytes = auto ? null : 0, RamLimit = auto ? 1L << 30 : null, KvFirst = kvFirst,
+            Context = 4096, PrefixCacheBytes = auto ? null : 0, RamLimit = auto ? 1L << 30 : null, KvFirst = kvFirst,
             PrefixCacheDiskBytes = null, PrefixCacheDirectory = Path.Combine(Path.GetTempPath(), "dllm-tests", "never-opened"),
             Debug = o.Debug with { PrefixHold = key },
         });
@@ -343,14 +357,21 @@ public class HeldConversationTests(ITestOutputHelper output)
         Assert.Null(engine.DiskStore);
         using Session s = engine.CreateSession();
         s.SideKvRoomForTest = long.MaxValue; // not the machine's free RAM
-        int[] a = LongPrompts.Random(engine, 1, 1200);
+        int[] a = LongPrompts.Random(engine, 1, 2200);
         float[] logits = (float[])s.Sync(a, out _).Clone();
         foreach (int length in (int[])[40, 700])
         {
             HeldScenarios.Generate(s, LongPrompts.Random(engine, 2, length), 4);
             Assert.Equal((a.Length, 0), (s.LastStats.HeldTokens, s.LastStats.ParkedTokens));
+            Assert.Equal(s.Kv.AllocatedBytes, s.LastStats.HeldBytes);
+            if (length > 512)
+            {
+                // Still held between the sub-agent's turns: /health shows it although there is no RAM budget.
+                Assert.Equal(new PrefixCacheStatus(0, 0, 0) { HeldTokens = a.Length, HeldBytes = s.LastStats.HeldBytes }, engine.PrefixCacheStatus);
+            }
             Assert.Equal(logits, s.Sync(a, out int reused));
             Assert.Equal((a.Length, PrefixSource.Live, 0), (reused, s.LastPrefixSource, s.HeldTokens));
+            Assert.Null(engine.PrefixCacheStatus);
         }
         Assert.Contains("not parked (no RAM for it)", Assert.Single(log, l => l.Contains("dropped")));
         Assert.Equal((0, 0L), (engine.PrefixStore.Count, engine.PrefixStore.Bytes));
@@ -381,7 +402,7 @@ public class HeldConversationTests(ITestOutputHelper output)
     {
         var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
         using Engine engine = LoadWithoutRam(auto: false, log.Enqueue);
-        int[] a = LongPrompts.Random(engine, 1, 700), b = LongPrompts.Random(engine, 2, 100);
+        int[] a = LongPrompts.Random(engine, 1, 2200), b = LongPrompts.Random(engine, 2, 100);
         int[] expected;
         using (Session alone = engine.CreateSession())
         {
@@ -398,22 +419,185 @@ public class HeldConversationTests(ITestOutputHelper output)
         Assert.Equal((0, PrefixSource.None), (reused, s.LastPrefixSource));
     }
 
-    /// <summary>When nothing can be parked, a request that reuses more of the conversation than it drops runs on it: in a
-    /// temporary KV it would read more again than the hold saves.</summary>
+    /// <summary>When nothing can be parked, only a conversation that loses 2048 tokens is held, and not when the request
+    /// reuses more of it than it drops: in a temporary KV it would read more again than the hold saves.</summary>
     [Theory]
-    [InlineData(700, 600, false)]
-    [InlineData(600, 700, true)]
-    public void WithoutRamAHoldMustSaveMoreThanItReadsAgain(int shared, int rest, bool held)
+    [InlineData(700, 600, 100, false)]
+    [InlineData(600, 700, 100, true)]
+    [InlineData(0, 2047, null, false)]
+    [InlineData(0, 2048, null, true)]
+    public void WithoutRamAHoldMustSaveMoreThanItReadsAgain(int shared, int rest, int? minTokens, bool held)
     {
         EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu);
-        using Engine engine = Engine.Load(SyntheticModels.Qwen3, o with { PrefixCacheBytes = 0 });
+        using Engine engine = Engine.Load(SyntheticModels.Qwen3, o with { PrefixCacheBytes = 0, Context = 4096 });
+        if (minTokens is { } min)
+        {
+            engine.PrefixStore = new PrefixStore(0, new PrefixCacheOptions { NoRamHoldMinTokens = min });
+        }
         using Session s = engine.CreateSession();
         s.SideKvRoomForTest = long.MaxValue;
         int[] system = LongPrompts.Random(engine, 1, shared);
         s.Sync([.. system, .. LongPrompts.Random(engine, 2, rest)], out _);
         s.Sync([.. system, .. LongPrompts.Random(engine, 3, 50)], out int reused);
         Assert.Equal(held ? shared + rest : 0, s.HeldTokens);
-        Assert.Equal(held, reused < shared);
+        Assert.Equal(held ? 0 : shared, reused);
+    }
+
+    /// <summary>The model was replaced twice and the session saw neither: what it held belongs to the first model and does not
+    /// come back.</summary>
+    [Fact]
+    public void ARebuildAfterAMissedReplacementDropsTheHold()
+    {
+        using Engine engine = Load();
+        HeldScenarios.SmallStore(engine);
+        int[] a = LongPrompts.Random(engine, 1, 300), a2 = [.. a, 7];
+        using Session s = engine.CreateSession();
+        s.Sync(a, out _);
+        s.Sync(LongPrompts.Random(engine, 2, 100), out _);
+        Assert.Equal(a.Length, s.HeldTokens);
+        engine.RecoverDevice(force: true);
+        engine.RebuildLayers(more: false, 0, "test");
+        Assert.Equal((0, 0), (s.HeldTokens, s.Kv.Length));
+        float[] logits = s.Sync(a2, out int reused);
+        Assert.Equal((0, PrefixSource.None), (reused, s.LastPrefixSource));
+        using Session fresh = engine.CreateSession();
+        Assert.Equal(fresh.Sync(a2, out _), logits);
+    }
+
+    /// <summary><see cref="Session.GenerateAsync"/> cancelled beside a held conversation, in its prefill and after its first
+    /// token, brings the long one back.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACancelledAsyncReplyBringsTheHeldConversationBack(bool inPrefill)
+    {
+        using Engine engine = Load();
+        HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 300);
+        float[] logits = s.Sync(a, out _);
+        KvCache kv = s.Kv;
+        using var cts = new CancellationTokenSource();
+        int held = 0, pieces = 0;
+        if (inPrefill)
+        {
+            engine.Model.Trace = (_, _) =>
+            {
+                held = s.HeldTokens;
+                cts.Cancel();
+            };
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (TokenPiece _ in s.GenerateAsync(LongPrompts.Random(engine, 2, 40), SamplingOptions.Greedy,
+                new GenerationOptions { MaxTokens = 16 }, cts.Token))
+            {
+                held = s.HeldTokens;
+                pieces++;
+                cts.Cancel();
+            }
+        });
+        engine.Model.Trace = null;
+        Assert.Equal((a.Length, inPrefill ? 0 : 1), (held, pieces));
+        Assert.Same(kv, s.Kv);
+        Assert.Equal(0, s.HeldTokens);
+        Assert.Equal(logits, s.Sync(a, out int reused));
+        Assert.Equal(a.Length, reused);
+    }
+
+    /// <summary>An unload during a hold writes the long conversation, and the other one from RAM: the next load restores it
+    /// from disk.</summary>
+    [Fact]
+    public void AnUnloadDuringAHoldWritesTheLongConversation()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "dllm-tests", "hold-unload-" + Guid.NewGuid().ToString("N")[..8]);
+        Engine LoadDisk()
+        {
+            EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu);
+            Engine e = Engine.Load(SyntheticModels.Qwen3, o with
+            {
+                PrefixCacheDiskBytes = 64L << 20, PrefixCacheDirectory = dir,
+                Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.Unload },
+            });
+            PrefixStore store = HeldScenarios.SmallStore(e);
+            store.Chain = e.DiskStore!.Chain;
+            Assert.True(e.DiskStore.WaitReady(TimeSpan.FromSeconds(60)));
+            e.DiskStore.Options = new DiskTierOptions
+            {
+                MinDiskTokens = 64, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
+            };
+            e.DiskStore.ReadBytesPerSecond = 2e9;
+            return e;
+        }
+        try
+        {
+            int[] a, b;
+            using (Engine engine = LoadDisk())
+            {
+                a = LongPrompts.Random(engine, 1, 600);
+                b = LongPrompts.Random(engine, 2, 300);
+                using Session s = engine.CreateSession();
+                s.Sync(a, out _);
+                s.Sync(b, out _);
+                Assert.Equal(a.Length, s.HeldTokens);
+                engine.QueueUnloadWrites();
+                Assert.Equal((0, a.Length), (s.HeldTokens, s.Kv.Length));
+                Assert.Equal(b.Length, Assert.Single(engine.PrefixStore!.Entries).Snapshot.Length);
+            }
+            using Engine again = LoadDisk();
+            using Session next = again.CreateSession();
+            next.Sync([.. a, 7], out int reused);
+            Assert.Equal(PrefixSource.Disk, next.LastPrefixSource);
+            Assert.InRange(reused, a.Length - Session.RecurrentCheckpointTail, a.Length);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                output.WriteLine($"{new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length) >> 10} KiB on disk");
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    /// <summary>A held conversation with an image keeps its media keys and its M-RoPE positions; the same text with another
+    /// image does not continue it.</summary>
+    [Fact]
+    public void AHeldConversationKeepsItsImage()
+    {
+        using Engine engine = Load();
+        int width = engine.Config.EmbeddingLength;
+        const int Start = 40, Grid = 4;
+        int[] text = LongPrompts.Random(engine, 1, 300), more = [.. text, .. LongPrompts.Random(engine, 3, 20)];
+        Prompt With(int[] tokens, ulong key)
+        {
+            var rng = new Random((int)key);
+            float[] rows = [.. Enumerable.Range(0, Grid * Grid * width).Select(_ => rng.NextSingle() - 0.5f)];
+            return new Prompt(tokens, new PromptMedia([new MediaSpan(Start, Grid, Grid, key, () => rows)]));
+        }
+        (float[] Logits, int Reused, int Next) Run(bool title)
+        {
+            HeldScenarios.SmallStore(engine);
+            using Session s = engine.CreateSession();
+            s.Sync(With(text, 7), out _);
+            if (title)
+            {
+                HeldScenarios.Generate(s, LongPrompts.Random(engine, 2, 40), 4);
+                Assert.Equal(text.Length, s.LastStats.HeldTokens);
+                // Another image: a second conversation, in the temporary KV.
+                s.Sync(With(more, 8), out int other);
+                Assert.Equal((text.Length, 0), (s.HeldTokens, other));
+            }
+            float[] logits = s.Sync(With(more, 7), out int reused);
+            Assert.Equal((PrefixSource.Live, 0), (s.LastPrefixSource, s.HeldTokens));
+            Assert.Equal((7UL, 0UL), (s.Kv.MediaKey(Start), s.Kv.MediaKey(Start + Grid * Grid)));
+            return (logits, reused, s.Kv.NextPosition);
+        }
+        var plain = Run(title: false);
+        var held = Run(title: true);
+        Assert.Equal((text.Length, more.Length - Grid * Grid + Grid), (plain.Reused, plain.Next));
+        Assert.Equal((plain.Reused, plain.Next), (held.Reused, held.Next));
+        Assert.Equal(plain.Logits, held.Logits);
     }
 
     /// <summary>A small conversation is parked, and so is every one with KV first or the debug key off.</summary>

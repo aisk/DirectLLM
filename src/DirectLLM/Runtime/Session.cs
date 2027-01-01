@@ -92,8 +92,9 @@ public sealed record GenerationStats
     /// rate).</summary>
     internal double SwapSeconds { get; set; }
 
-    /// <summary>Tokens of the live conversation held in VRAM while this request ran in a temporary KV.</summary>
+    /// <summary>Tokens and bytes of the conversation held in VRAM while this request ran in a temporary KV.</summary>
     internal int HeldTokens { get; set; }
+    internal long HeldBytes { get; set; }
 
     /// <summary>Seconds of the disk read when the prefix came from disk (within <see cref="SwapSeconds"/>).</summary>
     internal double DiskReadSeconds { get; set; }
@@ -257,6 +258,8 @@ public sealed partial class Session : IDisposable
         {
             return;
         }
+        // A session that missed an earlier replacement of the model still holds caches of the old one.
+        DropHeld();
         // If this throws (no memory for the cache), the generation stays behind and the next forward pass makes a
         // new cache as after a device loss.
         _spec?.Dispose();
@@ -381,7 +384,15 @@ public sealed partial class Session : IDisposable
                 }
                 else
                 {
-                    ReturnToHeld();
+                    try
+                    {
+                        ReturnToHeld();
+                    }
+                    catch
+                    {
+                        ClearLive();
+                        throw;
+                    }
                 }
             }
             ClearLive();
@@ -426,7 +437,7 @@ public sealed partial class Session : IDisposable
             if (cachePrompt && lcp == tokens.Count && lcp == _kv.Length && _lastLogits != null)
             {
                 reused = lcp;
-                _lastPrefix = new PrefixEvent { Source = PrefixSource.Live };
+                _lastPrefix = new PrefixEvent { Source = PrefixSource.Live, HeldTokens = Held.Tokens, HeldBytes = Held.Bytes };
                 return _lastLogitsShared ? (float[])_lastLogits.Clone() : _lastLogits;
             }
             if (_engine.PrefixStore is { } store)
@@ -817,6 +828,7 @@ public sealed partial class Session : IDisposable
         stats.LostTokens = p.LostTokens;
         stats.SwapSeconds = p.SwapSeconds;
         stats.HeldTokens = p.HeldTokens;
+        stats.HeldBytes = p.HeldBytes;
         stats.DiskReadSeconds = p.DiskReadSeconds;
         stats.PrefillSeconds = Math.Max(0, sw.Elapsed.TotalSeconds - p.SwapSeconds);
         experts = _engine.ExpertStats;

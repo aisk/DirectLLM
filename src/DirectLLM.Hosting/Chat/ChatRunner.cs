@@ -255,6 +255,8 @@ internal static class ChatRunner
         PromptTokens = a.PromptTokens,
         ReusedTokens = a.ReusedTokens,
         PrefillSeconds = a.PrefillSeconds,
+        HeldTokens = a.HeldTokens,
+        HeldBytes = a.HeldBytes,
         GeneratedTokens = a.GeneratedTokens + b.GeneratedTokens,
         DecodeSeconds = a.DecodeSeconds + b.PrefillSeconds + b.DecodeSeconds,
         DecodeEvals = a.DecodeEvals + b.DecodeEvals,
