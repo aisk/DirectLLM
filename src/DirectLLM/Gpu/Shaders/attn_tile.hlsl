@@ -21,13 +21,17 @@
 // With WINDOW a token attends to the last `window` slots up to its own: the group starts at the first of them its
 // tile's first token reads, and each row masks the keys before its own.
 // Keys past the chunk end repeat the last key and get p = 0. Every row of a tile gets its own causal limit or mask.
+// KFMT, VFMT (KvFormat): 0 = rows of fp16, 1 = q8 as in attn.hlsl: a KV head of a row is its fp16 scale (4 bytes) and HD
+// int8. The int8 are staged as fp16 too (exactly), so the scores and P.V stay those of fp16 rows, DOT2 included; the
+// K scale multiplies the key's score after the dot, the V scale its probability in P.V (the running sum l is without
+// it). Rotated rows need the query rotated before and the output after (fwht.hlsl).
 // Define HD (head dim), G (query heads per KV head), TQ (tokens per tile), TK (keys per staged tile), SK (threads per
 // row), DS (dim slices in the scores), WINDOW (0 or 1), WAVE (0: unpinned; 4..128: [WaveSize(WAVE)]
 // under cs_6_6, a pin for speed only, nothing depends on it). THREADS = TQ * G * SK.
 // Constants: n_head, kv_dim, q_dim, chunk_len (a multiple of TK), n_chunks, scale (float bits), n_tokens, pos0,
 // window (WINDOW).
 // Grid: (n_kv, n_chunks, ceil(n_tokens / TQ)).
-// Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache fp16 [slots][kv_dim], t2 = V cache fp16;
+// Bindings: t0 = Q fp32 [n][q_dim], t1 = K cache [slots][kv_dim values], t2 = V cache;
 // u0 = partials fp32 [n][n_head][n_chunks][HD + 2] (o[HD], m, l).
 #include "common.hlsl"
 
@@ -58,6 +62,26 @@
 #define OD (HD / SK)
 #define U4 (HD / 8)
 #define LOADS ((TK * U4 + THREADS - 1) / THREADS)
+#ifndef KFMT
+#define KFMT 0
+#endif
+#ifndef VFMT
+#define VFMT 0
+#endif
+// A q8 head's bytes, and the tile scales a thread copies (at most).
+#define HEAD_BYTES (HD + 4u)
+#define SLOADS ((TK + THREADS - 1) / THREADS)
+// What a thread loads for 8 values of a row.
+#if KFMT
+#define KV8 uint2
+#else
+#define KV8 uint4
+#endif
+#if VFMT
+#define VV8 uint2
+#else
+#define VV8 uint4
+#endif
 #define NEG_BIG (-1e30)
 
 #if HD % 8 != 0
@@ -111,6 +135,9 @@ RWByteAddressBuffer Part : register(u0);
 
 // The staged K or V tile as fp16, row c = key j0 + c (U4 uint4 of 8 values each).
 groupshared uint4 kvs[TK * U4];
+#if KFMT || VFMT
+groupshared float rsc[TK]; // the scales of the staged q8 rows
+#endif
 
 float4 lo4(uint2 v)
 {
@@ -131,17 +158,50 @@ groupshared float sp[DS * TK * R]; // score slices [slice][key][row]
 #endif
 
 // The K and V rows of tile [j0, j0 + TK) this thread copies (uint4 elements gi + k * THREADS of the tile's TK x U4),
-// rows past `end` clamped to the last key.
-void load_tile(uint g, uint gi, uint j0, uint end, out uint4 kr[LOADS], out uint4 vr[LOADS])
+// rows past `end` clamped to the last key. q8 rows: also the scales of keys j0 + gi + k * THREADS.
+void load_tile(uint g, uint gi, uint j0, uint end, out KV8 kr[LOADS], out VV8 vr[LOADS]
+#if KFMT
+    , out float ks[SLOADS]
+#endif
+#if VFMT
+    , out float vs[SLOADS]
+#endif
+    )
 {
+#if KFMT || VFMT
+    [unroll]
+    for (uint i = 0; i < SLOADS; i++)
+    {
+        uint row = min(j0 + min(gi + i * THREADS, TK - 1u), end - 1u) * (kv_dim / HD) + g;
+#if KFMT
+        ks[i] = half_lo(KC.Load(row * HEAD_BYTES));
+#endif
+#if VFMT
+        vs[i] = half_lo(VC.Load(row * HEAD_BYTES));
+#endif
+    }
+#endif
     [unroll]
     for (uint k = 0; k < LOADS; k++)
     {
         uint e = min(gi + k * THREADS, TK * U4 - 1u);
         uint slot = min(j0 + e / U4, end - 1u);
+#if !KFMT || !VFMT
         uint addr = (slot * kv_dim + g * HD) * 2u + (e % U4) * 16u;
+#endif
+#if KFMT || VFMT
+        uint addr8 = (slot * (kv_dim / HD) + g) * HEAD_BYTES + 4u + (e % U4) * 8u;
+#endif
+#if KFMT
+        kr[k] = KC.Load2(addr8);
+#else
         kr[k] = KC.Load4(addr);
+#endif
+#if VFMT
+        vr[k] = VC.Load2(addr8);
+#else
         vr[k] = VC.Load4(addr);
+#endif
     }
 }
 
@@ -157,6 +217,41 @@ void stage(uint gi, uint4 v[LOADS])
         }
     }
 }
+
+#if KFMT || VFMT
+// Four int8 as two dwords of fp16.
+uint2 s8_halves(uint v)
+{
+    uint4 h = f32tof16(s8x4(v));
+    return uint2(h.x | h.y << 16, h.z | h.w << 16);
+}
+
+void stage_q8(uint gi, uint2 v[LOADS], float s[SLOADS])
+{
+    uint4 h[LOADS];
+    [unroll] for (uint k = 0; k < LOADS; k++) h[k] = uint4(s8_halves(v[k].x), s8_halves(v[k].y));
+    stage(gi, h);
+    [unroll]
+    for (uint i = 0; i < SLOADS; i++)
+    {
+        uint key = gi + i * THREADS;
+        if (key < TK)
+        {
+            rsc[key] = s[i];
+        }
+    }
+}
+#endif
+
+#if KFMT && VFMT
+#define LOAD_TILE(first) load_tile(g, gi, first, end, kr, vr, ksr, vsr)
+#elif KFMT
+#define LOAD_TILE(first) load_tile(g, gi, first, end, kr, vr, ksr)
+#elif VFMT
+#define LOAD_TILE(first) load_tile(g, gi, first, end, kr, vr, vsr)
+#else
+#define LOAD_TILE(first) load_tile(g, gi, first, end, kr, vr)
+#endif
 
 #if WAVE > 0
 [WaveSize(WAVE)]
@@ -219,11 +314,22 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
         }
 #endif
 
-        uint4 kr[LOADS], vr[LOADS];
-        load_tile(g, gi, start, end, kr, vr);
+        KV8 kr[LOADS];
+        VV8 vr[LOADS];
+#if KFMT
+        float ksr[SLOADS];
+#endif
+#if VFMT
+        float vsr[SLOADS];
+#endif
+        LOAD_TILE(start);
         for (uint j0 = start; j0 < end; j0 += TK)
         {
+#if KFMT
+            stage_q8(gi, kr, ksr);
+#else
             stage(gi, kr);
+#endif
             GroupMemoryBarrierWithGroupSync();
 
             float s[SKEYS];
@@ -279,6 +385,9 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
 #else
             [unroll] for (uint k3 = 0; k3 < MKEYS; k3++) sv[k3] = s[k3];
 #endif
+#if KFMT
+            [unroll] for (uint k7 = 0; k7 < MKEYS; k7++) sv[k7] *= rsc[j + SK * k7];
+#endif
             float lmax = NEG_BIG;
             [unroll]
             for (uint k4 = 0; k4 < MKEYS; k4++)
@@ -305,10 +414,14 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
                 ps[(j + SK * k5) * R + r] = sv[k5] > 0.5 * NEG_BIG ? exp(sv[k5] - new_m) : 0.0;
             }
             // Every K read is done (the barrier above): V replaces K, and the next tile's loads are issued.
+#if VFMT
+            stage_q8(gi, vr, vsr);
+#else
             stage(gi, vr);
+#endif
             if (j0 + TK < end)
             {
-                load_tile(g, gi, j0 + TK, end, kr, vr);
+                LOAD_TILE(j0 + TK);
             }
             GroupMemoryBarrierWithGroupSync();
 
@@ -320,6 +433,9 @@ void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
             {
                 float p = ps[c1 * R + r];
                 psum += p;
+#if VFMT
+                p *= rsc[c1];
+#endif
                 [unroll]
                 for (uint i4 = 0; i4 < OD / 8; i4++)
                 {

@@ -230,9 +230,9 @@ internal sealed partial class GpuKernels
         LastAttentionUsedDml = false;
         int keys = pos0 + n - KvWindow.FirstKey(pos0, window);
         PrefillAttentionKernel kernel = PrefillAttention.KernelFor(nHead, nKv, hd, n, keys, Paths);
-        if (Paths.QuantizedKv && kernel is not (PrefillAttentionKernel.PerHead or PrefillAttentionKernel.Grouped))
+        if (Paths.QuantizedKv && kernel == PrefillAttentionKernel.DirectML)
         {
-            throw new InvalidOperationException($"attention: the {kernel} kernel reads fp16 KV rows, not {Paths.Kv.Id}");
+            throw new InvalidOperationException($"attention: DirectML reads fp16 KV rows, not {Paths.Kv.Id}");
         }
         RotateHeads(Paths.Kv.K, q, n, nHead, hd);
         if (kernel == PrefillAttentionKernel.DirectML)

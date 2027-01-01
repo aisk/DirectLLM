@@ -19,7 +19,8 @@ using DirectLLM.Model;
 //   [attnq8 --keys 1024,16384,65536 --models 8B,30B-A3B,35B-A3B] [kvpack --models 8B,30B-A3B,35B-A3B]
 // Causal prefill attention, the grouped or per-head kernel against every candidate tile shape of attn_tile.hlsl, at
 // pos0 = keys - rows (the last batch of a prompt of `keys` tokens):
-//   [attntile --rows 512 --keys 2048,8192,32768 --models 0.6B,8B,30B-A3B,9B,35B-A3B,1B]
+//   [attntile --rows 512 --keys 2048,8192,32768 --models 0.6B,8B,30B-A3B,9B,35B-A3B,1B], the same over q8 KV rows, the
+//   rotations included: [attntileq8] (BENCH_TILE=default: only the shape the engine picks)
 // Grouped routed-expert GEMMs (Qwen4-35B-A3B's experts), the cost of a row by tile shape, tiles full:
 //   [expertgemm --types Q4_K,Q6_K,Q8_0]
 // D3D12 predication for MoE decode without a route wait, on a device of its own (options: PredicationBench.cs):
@@ -246,9 +247,9 @@ if (sections.Contains("attndecode"))
         args.Contains("--models") ? dmlModels : ["0.6B", "8B", "30B-A3B", "35B-A3B"]);
 }
 
-if (sections.Contains("attntile"))
+foreach (string section in new[] { "attntile", "attntileq8" }.Where(sections.Contains))
 {
-    AttentionTile(args.Contains("--rows") ? sweepRows : [512], args.Contains("--keys") ? sweepKeys : [2048, 8192, 32768],
+    AttentionTile(section == "attntileq8" ? KvFormats.Q8Head : KvFormats.F16, args.Contains("--rows") ? sweepRows : [512], args.Contains("--keys") ? sweepKeys : [2048, 8192, 32768],
         args.Contains("--models") ? dmlModels : ["0.6B", "8B", "30B-A3B", "9B", "35B-A3B"]);
 }
 
@@ -447,17 +448,18 @@ unsafe void AttentionQ8(int[] keyCounts, string[] models)
 
 // Prefill attention time per call at (rows, keys): the grouped kernel (per-head where it does not cover the shape),
 // then each tile shape of attn_tile.hlsl, its TFLOP/s (4 * head dim flops per causal query-key pair and head) and its
-// largest relative difference from the grouped kernel's output.
-void AttentionTile(int[] rowsList, int[] keysList, string[] models)
+// largest relative difference from the grouped kernel's output. The rows of `kv` are random bytes.
+void AttentionTile(KvFormats kv, int[] rowsList, int[] keysList, string[] models)
 {
     var shapes = new Dictionary<string, (int Heads, int Kv, int Hd)>
     {
         ["0.6B"] = (16, 8, 128), ["8B"] = (32, 8, 128), ["30B-A3B"] = (32, 4, 128), ["Muse"] = (32, 2, 128), ["9B"] = (16, 4, 256),
         ["35B-A3B"] = (16, 2, 256), ["1B"] = (32, 8, 64),
     };
-    KernelPaths unbounded = kernels.Paths with { AttentionWorkBudget = long.MaxValue };
+    KernelPaths unbounded = kernels.Paths.WithKv(kv) with { AttentionWorkBudget = long.MaxValue };
     GpuKernels own = kernels.With(unbounded with { TiledAttention = TiledAttentionMode.Off });
     GpuKernels tiled = kernels.With(unbounded with { TiledAttention = TiledAttentionMode.On });
+    Console.WriteLine($"KV rows {kv.Id}");
     Console.WriteLine("| model | rows | keys | kernel | ms | TFLOP/s | x own | max rel diff |");
     Console.WriteLine("|---|---|---|---|---|---|---|---|");
     foreach (string model in models)

@@ -96,6 +96,13 @@ public abstract class GroupedAttentionChecks(DeviceFixture gpu, ITestOutputHelpe
         }
         float[] grouped = OnGpu(TiledAttentionMode.Off), perHead = OnGpu(TiledAttentionMode.PerHead);
 
+        if (wave < 0)
+        {
+            double tiledErr = ErrorMetrics.L2Rel(OnGpu(TiledAttentionMode.On), perHead);
+            output.WriteLine($"rms rel err: tiled vs per-head {tiledErr:E2}");
+            Assert.True(tiledErr < (q8 ? 1e-3 : 1e-4), $"tiled vs per-head: {tiledErr}");
+        }
+
         float[] cpu;
         using (Engine c = Engine.Load(path, Options(ComputeDevice.Cpu, q8: q8)))
         {

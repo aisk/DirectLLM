@@ -97,16 +97,10 @@ internal sealed record KernelPaths
 
     public bool QuantizedKv => Kv != KvFormats.F16;
 
-    /// <summary>These paths over a cache of <paramref name="kv"/> rows. Quantized ones are read by attn_group.hlsl and
-    /// attn.hlsl, so no batch runs tiled or through DirectML, whatever the debug keys and selectors chose for fp16
-    /// rows.</summary>
-    public KernelPaths WithKv(KvFormats kv) => kv == KvFormats.F16 ? this with { Kv = kv }
-        : this with
-        {
-            Kv = kv,
-            TiledAttention = TiledAttention == TiledAttentionMode.PerHead ? TiledAttentionMode.PerHead : TiledAttentionMode.Off,
-            PrefillAttention = PrefillAttentionPath.Own,
-        };
+    /// <summary>These paths over a cache of <paramref name="kv"/> rows. Only the own kernels read quantized
+    /// ones, so no batch runs through DirectML, whatever was chosen for fp16 rows.</summary>
+    public KernelPaths WithKv(KvFormats kv) =>
+        this with { Kv = kv, PrefillAttention = kv == KvFormats.F16 ? PrefillAttention : PrefillAttentionPath.Own };
 
     /// <summary>Where the load puts its weights (selector <c>weight-buffers</c>): device memory, or on a UMA adapter
     /// CPU-visible system memory (<see cref="WeightBuffers.DirectKind"/>).</summary>

@@ -58,9 +58,11 @@ internal sealed partial class GpuKernels
 
     /// <summary>attn_tile.hlsl for the shape, pinned to <paramref name="wave"/> lanes (cs_6_6) when not 0; a pin the
     /// driver rejects falls back to the unpinned kernel (it has no wave intrinsics, so the result is the same).</summary>
-    private ComputeKernel TileKernelBuild(int hd, int g, int wave, AttnTileConfig config, AttentionKeys keys)
+    private ComputeKernel TileKernelBuild(int hd, int g, int wave, AttnTileConfig config, AttentionKeys keys,
+        int formats)
     {
-        Dictionary<string, string> defines = WithKeys(Defines([("HD", hd), ("G", g), .. config.Defines()]), keys);
+        Dictionary<string, string> defines =
+            WithRows(WithKeys(Defines([("HD", hd), ("G", g), .. config.Defines()]), keys), formats);
         return PinnedKernel("attn_tile.hlsl", defines, wave, config.Profile);
     }
 
@@ -74,7 +76,7 @@ internal sealed partial class GpuKernels
         {
             throw new ArgumentException($"attn_tile: {config} for head dim {hd}, group {g}: {reason}");
         }
-        return Kernel(KernelId.AttnTile, hd, g, TiledAttentionWave, config.Pack(), (int)keys);
+        return Kernel(KernelId.AttnTile, hd, g, TiledAttentionWave, config.Pack(), (int)keys | RowFormats << 2);
     }
 
     /// <summary>Builds the kernels of batches that a sliding window cuts, for the shape. Only the batches past the
