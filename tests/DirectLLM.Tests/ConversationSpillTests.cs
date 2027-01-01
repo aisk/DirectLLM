@@ -1353,16 +1353,16 @@ public abstract class ConversationSpillDeviceChecks(DeviceFixture fixture, strin
         GC.SuppressFinalize(this);
     }
 
-    private EngineOptions Options(int? gpuLayers)
+    private EngineOptions Options(int? gpuLayers, KvType kv = KvType.F16)
     {
         fixture.RequireAdapter();
         EngineOptions o = SpillScenarios.Options(_dir, ComputeDevice.Gpu);
-        return o with { AdapterIndex = fixture.AdapterIndex, Debug = o.Debug with { GpuLayers = gpuLayers } };
+        return o with { AdapterIndex = fixture.AdapterIndex, KvType = kv, Debug = o.Debug with { GpuLayers = gpuLayers } };
     }
 
-    private void Check(string path, int? gpuLayers, bool draftHead)
+    private void Check(string path, int? gpuLayers, bool draftHead, KvType kv)
     {
-        EngineOptions o = Options(gpuLayers);
+        EngineOptions o = Options(gpuLayers, kv);
         SpillScenarios.TwoConversationsAlternate(output, _dir, path,
             draftHead ? o with { Speculative = new SpeculativeOptions { Mode = SpeculativeMode.On, Depth = 2 } } : o);
     }
@@ -1371,9 +1371,12 @@ public abstract class ConversationSpillDeviceChecks(DeviceFixture fixture, strin
     [SkippableTheory]
     [InlineData("qwen3", null)]
     [InlineData("qwen3", 1)]
+    [InlineData("qwen3", 1, KvType.Q8)]
     [InlineData("qwen35moe", null)]
     [InlineData("qwen35moe", 2)]
-    public void TwoConversationsAlternateBitForBit(string model, int? gpuLayers) => Check(SyntheticModels.All[model](), gpuLayers, draftHead: false);
+    [InlineData("qwen35moe", 2, KvType.Q8)]
+    public void TwoConversationsAlternateBitForBit(string model, int? gpuLayers, KvType kv = KvType.F16) =>
+        Check(SyntheticModels.All[model](), gpuLayers, draftHead: false, kv);
 
     [SkippableTheory]
     [InlineData("qwen3", null)]
@@ -1388,7 +1391,9 @@ public abstract class ConversationSpillDeviceChecks(DeviceFixture fixture, strin
     [Trait("Category", "Model")]
     [InlineData(null)]
     [InlineData(1)]
-    public void TheTinyQwen4AlternatesBitForBit(int? gpuLayers) => Check(TestModels.Require(TestModels.Qwen4Wide), gpuLayers, draftHead: true);
+    [InlineData(null, KvType.Q8)]
+    public void TheTinyQwen4AlternatesBitForBit(int? gpuLayers, KvType kv = KvType.F16) =>
+        Check(TestModels.Require(TestModels.Qwen4Wide), gpuLayers, draftHead: true, kv);
 }
 
 /// <summary><see cref="ConversationSpillDeviceChecks"/> on WARP (<see cref="WarpGate"/>).</summary>

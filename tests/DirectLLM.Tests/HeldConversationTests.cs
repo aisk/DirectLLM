@@ -695,16 +695,16 @@ public class HeldConversationMtpTests(ITestOutputHelper output)
 /// VRAM, device loss.</summary>
 public abstract class HeldConversationDeviceChecks(DeviceFixture fixture, ITestOutputHelper output)
 {
-    protected Engine Load(string path, bool draftHead = true)
+    protected Engine Load(string path, bool draftHead = true, KvType kv = KvType.F16)
     {
         fixture.RequireAdapter();
-        EngineOptions o = HeldScenarios.Options(ComputeDevice.Gpu, fixture.AdapterIndex);
+        EngineOptions o = HeldScenarios.Options(ComputeDevice.Gpu, fixture.AdapterIndex) with { KvType = kv };
         return Engine.Load(path, draftHead ? o : o with { Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off } });
     }
 
-    protected void Check(string path)
+    protected void Check(string path, KvType kv = KvType.F16)
     {
-        using Engine engine = Load(path);
+        using Engine engine = Load(path, kv: kv);
         HeldScenarios.ContinuesBitForBit(engine, output, keepReply: false);
         HeldScenarios.ContinuesBitForBit(engine, output, keepReply: true);
         HeldScenarios.FailuresGiveEverythingBack(engine);
@@ -712,15 +712,21 @@ public abstract class HeldConversationDeviceChecks(DeviceFixture fixture, ITestO
         Assert.Equal(0UL, HeldScenarios.Backend(engine)!.KvHeldBytes);
     }
 
-    [SkippableFact]
-    public void HybridContinuesBitForBitAndGivesTheVramBack() => Check(SyntheticModels.Qwen35Moe);
+    [SkippableTheory]
+    [InlineData(KvType.F16)]
+    [InlineData(KvType.Q8)]
+    public void HybridContinuesBitForBitAndGivesTheVramBack(KvType kv) => Check(SyntheticModels.Qwen35Moe, kv);
 
-    [SkippableFact]
-    public void KvOnlyContinuesBitForBitAndGivesTheVramBack() => Check(SyntheticModels.Qwen3);
+    [SkippableTheory]
+    [InlineData(KvType.F16)]
+    [InlineData(KvType.Q8)]
+    public void KvOnlyContinuesBitForBitAndGivesTheVramBack(KvType kv) => Check(SyntheticModels.Qwen3, kv);
 
-    [SkippableFact]
+    [SkippableTheory]
     [Trait("Category", "Model")]
-    public void TheDraftHeadContinuesBitForBit() => Check(TestModels.Require(TestModels.Qwen4Wide));
+    [InlineData(KvType.F16)]
+    [InlineData(KvType.Q8)]
+    public void TheDraftHeadContinuesBitForBit(KvType kv) => Check(TestModels.Require(TestModels.Qwen4Wide), kv);
 
     [SkippableFact]
     public void DeviceLossDropsBothStates()

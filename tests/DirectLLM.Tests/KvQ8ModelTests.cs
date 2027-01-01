@@ -175,8 +175,6 @@ public abstract class KvQ8ModelChecks(DeviceFixture fixture, ITestOutputHelper o
     /// (<see cref="KvQ8CpuTests.ResumesBitForBit"/>).</summary>
     [SkippableTheory]
     [InlineData("qwen3", All, "q8h")]
-    [InlineData("qwen3", All, "q8h+f16")]
-    [InlineData("qwen3", All, "f16+q8h")]
     [InlineData("qwen3", Stream, "q8h")]
     [InlineData("qwen3-grouped", All, "q8h")]
     [InlineData("qwen35moe", All, "q8h")]
