@@ -12,7 +12,7 @@ namespace DirectLLM.Tests;
 /// identity. No kernel writes a quantized row yet: the layers only move bytes here.</summary>
 public unsafe class KvFormatTests
 {
-    private static readonly KvFormats Q8Head = new(KvFormat.Q8Head(-1), KvFormat.Q8Head(64));
+    private static readonly KvFormats Q8Head = KvFormats.Q8Head;
 
     /// <summary>K and V rows of different sizes.</summary>
     private static readonly KvFormats Mixed = new(KvFormat.Q8Head(-1), KvFormat.F16);
