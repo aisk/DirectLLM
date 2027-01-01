@@ -116,7 +116,7 @@ public unsafe class KvFormatTests
             var whole = new KvLayerState { Length = rows, K = state.K, V = state.V };
             var cache = new KvCacheState { Length = rows, Capacity = capacity, FirstLayer = 0, Log = new int[rows], Layers = [whole] };
             byte[] block = new byte[DiskFormat.BlockBytes(layouts, null)];
-            DiskFormat.PackBlock(cache, layouts, 0, rows, block);
+            DiskFormat.PackBlock(cache.Layers, layouts, 0, rows, block);
             var read = new DiskFormat.Assembly(layouts, rows);
             DiskFormat.UnpackBlock(block, layouts, read, 0, rows);
             Assert.Equal(state.K, read.States(rows, null)[0].K);

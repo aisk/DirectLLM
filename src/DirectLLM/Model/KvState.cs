@@ -59,7 +59,8 @@ internal sealed class KvLayerState
     }
 
     /// <summary><paramref name="reuse"/> when it has <paramref name="length"/> elements, else a new array; the caller
-    /// overwrites every element.</summary>
+    /// overwrites every element. A range of another size (the last one of a cache) so takes a second set of arrays while
+    /// the first is alive: reading a cache in ranges holds at most two of them.</summary>
     internal static T[] Room<T>(T[]? reuse, long length) =>
         reuse?.LongLength == length ? reuse : GC.AllocateUninitializedArray<T>(checked((int)length));
 

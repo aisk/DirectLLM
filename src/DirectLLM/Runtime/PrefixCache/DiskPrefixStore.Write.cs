@@ -289,10 +289,10 @@ internal sealed partial class DiskPrefixStore
                 block.Clear();
                 int start = first + i * DiskFormat.BlockTokens;
                 int rows = header.TokensOf(i);
-                DiskFormat.PackBlock(job.Main, job.Layouts, start, rows, block[..(int)mainBytes]);
+                DiskFormat.PackBlock(job.Main.Layers, job.Layouts, start, rows, block[..(int)mainBytes]);
                 if (draftLayouts is not null)
                 {
-                    DiskFormat.PackBlock(job.Draft!, draftLayouts, start, rows, block[(int)mainBytes..(int)header.BlockBytes]);
+                    DiskFormat.PackBlock(job.Draft!.Layers, draftLayouts, start, rows, block[(int)mainBytes..(int)header.BlockBytes]);
                 }
                 header.BlockChecksums[i] = DiskFormat.Checksum(block[..(int)header.BlockBytes]);
                 RandomAccess.Write(h, block, header.OffsetOf(i));

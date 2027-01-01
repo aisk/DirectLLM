@@ -512,6 +512,12 @@ public sealed partial class Engine : IDisposable
         {
             return;
         }
+        if (Config.Qwen4 is { CompressRatio: > 0 and var ratio } && PrefixChain.BlockTokens % ratio != 0)
+        {
+            // A block of 256 positions would cut a pool of indexer keys, which the files hold whole.
+            Log($"prefix-cache: the disk cache is off: this model pools {ratio} positions, which does not divide {PrefixChain.BlockTokens}");
+            return;
+        }
         SnapshotIdentity identity;
         try
         {

@@ -225,6 +225,11 @@ internal sealed class KvCache : IDisposable
             {
                 continue;
             }
+            if (_loaded > 0)
+            {
+                // A resize copies Length rows, of which there are none yet.
+                throw new InvalidOperationException($"{_loaded} loaded positions are not adopted yet: reserve before loading");
+            }
             int step = Math.Max(positions, l.Allocated + l.Allocated / 8);
             int target = Math.Min(Capacity, (step + Step - 1) / Step * Step);
             while (true)
@@ -478,6 +483,7 @@ internal sealed class KvCache : IDisposable
         // Not Clear(): a GPU layer would record the zeroing of its state in the open list, before which no upload may
         // run. Each layer's Load replaces its whole state; the others drop their rows, so Reserve counts from 0.
         Length = 0;
+        _loaded = 0;
         foreach (IKvLayer l in _layers.Where(l => l.Origin > 0))
         {
             l.Truncate(0);
@@ -551,40 +557,56 @@ internal sealed class KvCache : IDisposable
         return _layers.Select((l, i) => l.SaveRows(first, end, reuse?[i])).ToArray();
     }
 
+    /// <summary>The end of the rows <see cref="LoadRows"/> wrote that <see cref="Adopt"/> has not made positions yet.</summary>
+    private int _loaded;
+
     /// <summary>Writes a range <see cref="SaveRows"/> copied from a cache of the same layers into this empty one, which
-    /// <see cref="Reserve"/> has given room for it. The rows count once <see cref="Adopt"/> says how many there are. GPU
-    /// layers upload: the caller submits the open list first.</summary>
+    /// <see cref="Reserve"/> has given room for it (the cache cannot grow between the first range and
+    /// <see cref="Adopt"/>). The rows count once <see cref="Adopt"/> says how many there are; when a range fails, those
+    /// before it are forgotten too. GPU layers upload: the caller submits the open list first.</summary>
     public void LoadRows(IReadOnlyList<KvLayerState> rows)
     {
         CheckEmpty(rows.Count);
+        int loaded = _loaded;
+        _loaded = 0;
         for (int i = 0; i < _layers.Length; i++)
         {
             _layers[i].LoadRows(rows[i]);
         }
+        _loaded = rows.Count == 0 ? loaded : Math.Max(loaded, rows.Max(r => r.Length));
     }
 
     /// <summary>Makes this empty cache hold the positions [0, log.Length), whose rows <see cref="LoadRows"/> has written:
     /// their token ids, per recurrent layer its state there (<paramref name="recurrent"/>, null without such layers) and the
-    /// M-RoPE positions from <paramref name="media"/>, the prompt they are a prefix of (null: text only). GPU layers
-    /// upload: the caller submits the open list first.</summary>
+    /// M-RoPE positions from <paramref name="media"/>, the prompt they are a prefix of (null: text only). When it fails
+    /// the cache is cleared. GPU layers upload: the caller submits the open list first.</summary>
     public void Adopt(ReadOnlySpan<int> log, IReadOnlyList<float[]?>? recurrent, PromptMedia? media = null)
     {
         CheckEmpty(recurrent?.Count ?? _layers.Length);
-        if (log.Length > Allocated)
+        try
         {
-            throw new ArgumentOutOfRangeException(nameof(log), $"{log.Length} positions, room for {Allocated}");
-        }
-        for (int i = 0; i < _layers.Length; i++)
-        {
-            if (_layers[i].IsRecurrent)
+            if (log.Length > Allocated)
             {
-                LoadRecurrent(i, log.Length, recurrent);
+                throw new ArgumentOutOfRangeException(nameof(log), $"{log.Length} positions, room for {Allocated}");
             }
+            for (int i = 0; i < _layers.Length; i++)
+            {
+                if (_layers[i].IsRecurrent)
+                {
+                    LoadRecurrent(i, log.Length, recurrent);
+                }
+            }
+            log.CopyTo(_log);
+            (_rope, _next, _keys) = (null, null, null);
+            StagePositions(log.Length, media, 0);
+            Length = log.Length;
+            _loaded = 0;
         }
-        log.CopyTo(_log);
-        (_rope, _next, _keys) = (null, null, null);
-        StagePositions(log.Length, media, 0);
-        Length = log.Length;
+        catch (Exception e) when (e is not Gpu.DeviceRemovedException)
+        {
+            Clear(); // the recurrent layers before the failed one hold a state of log.Length tokens
+            throw;
+        }
     }
 
     private void CheckEmpty(int layers)
@@ -632,6 +654,7 @@ internal sealed class KvCache : IDisposable
     public void Clear()
     {
         Length = 0;
+        _loaded = 0;
         _rope = null;
         _next = null;
         _keys = null;

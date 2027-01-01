@@ -157,6 +157,79 @@ public abstract class KvRowRangeChecks
     [InlineData("muse-glimmer")]
     public void ACacheReadInRangesContinuesTheSame(string model) => Continues(SyntheticModels.All[model](), 600, 512);
 
+    /// <summary>More positions than a GPU layer starts with: the cache grows before the rows are loaded (a small step, as
+    /// the synthetic models end at 4096 positions).</summary>
+    [SkippableTheory]
+    [InlineData("qwen3")]
+    [InlineData("qwen35moe")]
+    public void AGrownCacheReadInRangesContinuesTheSame(string model)
+    {
+        KvCache.StepForTest = 256;
+        try
+        {
+            Continues(SyntheticModels.All[model](), 1500, 4096);
+        }
+        finally
+        {
+            KvCache.StepForTest = 0;
+        }
+    }
+
+    /// <summary>A growth would lose the rows that are loaded and not adopted, and a layer that fails leaves no part of a
+    /// conversation: the cache is empty and takes the next one.</summary>
+    [SkippableFact]
+    public void AFailureBetweenTheRowsAndTheirAdoptionLeavesAnEmptyCache()
+    {
+        KvCache.StepForTest = 512;
+        try
+        {
+            FailsBetweenTheRowsAndTheirAdoption();
+        }
+        finally
+        {
+            KvCache.StepForTest = 0;
+        }
+    }
+
+    private void FailsBetweenTheRowsAndTheirAdoption()
+    {
+        using Engine engine = Engine.Load(SyntheticModels.All["qwen35moe"](), Device with { Context = 4096, Log = _ => { } });
+        using Session session = engine.CreateSession(), restored = engine.CreateSession();
+        int[] tokens = Enumerable.Range(0, 300).Select(i => 3 + i % 190).ToArray();
+        float[] expected = session.Eval(tokens).ToArray();
+        engine.Model.FlushDevices();
+        KvCache from = session.Kv, to = restored.Kv;
+        KvLayerState[] rows = from.SaveRows(0, tokens.Length);
+        float[]?[] states = from.SaveRecurrent();
+        int lastKv = Array.FindLastIndex(rows, r => r.K is not null);
+        int lastRecurrent = Array.FindLastIndex(states, s => s is not null);
+        Assert.True(Array.FindIndex(states, s => s is not null) < lastRecurrent);
+        KvLayerState good = rows[lastKv];
+        KvLayerState[] badRows = [.. rows];
+        badRows[lastKv] = new KvLayerState { Length = good.Length, K = good.K![..^1], V = good.V };
+        float[]?[] badStates = [.. states];
+        badStates[lastRecurrent] = null;
+
+        to.Reserve(tokens.Length);
+        to.LoadRows(rows);
+        if (to.Allocated < to.Capacity)
+        {
+            Assert.Throws<InvalidOperationException>(() => to.Reserve(to.Capacity));
+        }
+        Assert.Throws<InvalidOperationException>(() => to.LoadRows(badRows));
+        to.Reserve(tokens.Length + 1); // nothing is loaded any more
+        to.LoadRows(rows);
+        Assert.Throws<ArgumentException>(() => to.Adopt(tokens, badStates));
+        Assert.Equal(0, to.Length);
+        to.Reserve(to.Capacity);
+        Assert.Equal(expected, restored.Eval(tokens).ToArray());
+        to.Clear();
+        engine.Model.FlushDevices();
+        to.LoadRows(rows);
+        to.Adopt(tokens, states);
+        Assert.Equal(session.Eval([5]), restored.Eval([5]));
+    }
+
     /// <summary>Past the dense range, where the pools pick what is read, and not at a pool's end.</summary>
     [SkippableFact]
     [Trait("Category", "Model")]
@@ -247,6 +320,25 @@ public abstract class KvRowRangeDeviceChecks(DeviceFixture fixture) : KvRowRange
 
     private protected override IKvLayer Qsa(ModelConfig c, int capacity, bool indexed) =>
         new GpuQsaKvLayer(fixture.Require(), 0, capacity, c, indexed);
+
+    /// <summary>A range larger than one staging copy (32 MiB) that does not start at the buffer's first row.</summary>
+    [SkippableFact]
+    public void ARangeOfSeveralStagingCopiesKeepsItsPlace()
+    {
+        const int rowBytes = 4096, first = 100, rows = (40 << 20) / rowBytes;
+        using var layer = new GpuKvLayer(fixture.Require(), 0, first + rows + 8, rowBytes, rowBytes, window: new KvWindow(first + rows + 8, 0));
+        layer.Resize(first + rows + 8, 0);
+        var random = new Random(5);
+        byte[] k = new byte[rows * rowBytes], v = new byte[rows * rowBytes];
+        random.NextBytes(k);
+        random.NextBytes(v);
+        layer.LoadRows(new KvLayerState { Start = first, Length = first + rows, K = k, V = v });
+        KvLayerState back = layer.SaveRows(first, first + rows);
+        Assert.True(k.AsSpan().SequenceEqual(back.K));
+        Assert.True(v.AsSpan().SequenceEqual(back.V));
+        KvLayerState tail = layer.SaveRows(first + rows - 3, first + rows);
+        Assert.True(k.AsSpan(^(3 * rowBytes)..).SequenceEqual(tail.K));
+    }
 
     protected override EngineOptions Device
     {

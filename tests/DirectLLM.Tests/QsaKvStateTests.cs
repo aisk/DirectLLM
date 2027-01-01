@@ -85,10 +85,27 @@ public unsafe class QsaKvStateTests
             Length = state.Length, Capacity = Capacity, FirstLayer = 0, Log = new int[state.Length], Layers = [state],
         };
         byte[] block = new byte[DiskFormat.BlockBytes(layouts, null)];
-        DiskFormat.PackBlock(cache, layouts, 0, state.Length, block);
+        DiskFormat.PackBlock(cache.Layers, layouts, 0, state.Length, block);
         var read = new DiskFormat.Assembly(layouts, state.Length);
         DiskFormat.UnpackBlock(block, layouts, read, 0, state.Length);
         return read.States(state.Length, null)[0];
+    }
+
+    /// <summary>A block cut from a range of rows is the one cut from the whole state; rows the range does not hold, or a
+    /// range that starts inside a pool, are an error and not zeros on the disk.</summary>
+    [Fact]
+    public void ABlockOfARangeIsTheBlockOfTheWhole()
+    {
+        using CpuQsaKvLayer layer = Poisoned(indexed: true);
+        KvRowLayout[] layouts = [layer.Layout];
+        byte[] whole = new byte[DiskFormat.BlockBytes(layouts, null)], part = new byte[whole.Length];
+        DiskFormat.PackBlock([layer.Save(24)], layouts, 2 * Ratio, 10, whole);
+        KvLayerState[] range = [layer.SaveRows(Ratio, 24)];
+        DiskFormat.PackBlock(range, layouts, 2 * Ratio, 10, part);
+        Assert.Equal(whole, part);
+        Assert.Throws<InvalidOperationException>(() => DiskFormat.PackBlock(range, layouts, 0, 8, part));
+        Assert.Throws<InvalidOperationException>(() => DiskFormat.PackBlock(range, layouts, 2 * Ratio, 24, part));
+        Assert.Throws<InvalidOperationException>(() => DiskFormat.PackBlock([layer.SaveRows(Ratio + 1, 24)], layouts, 2 * Ratio, 8, part));
     }
 
     private static void AssertSame(KvLayerState expected, KvLayerState actual)

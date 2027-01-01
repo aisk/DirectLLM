@@ -57,14 +57,14 @@ internal static class DiskFormat
     };
 
     /// <summary>Copies the rows of positions [<paramref name="start"/>, start + <paramref name="rows"/>) of
-    /// <paramref name="state"/>'s layers into a block (<paramref name="block"/>, <see cref="BlockBytes"/> long, zeroed
-    /// beyond the rows).</summary>
-    public static void PackBlock(KvCacheState state, KvRowLayout[] layers, int start, int rows, Span<byte> block)
+    /// <paramref name="states"/> (one per layer, whole or a range that holds them) into a block
+    /// (<paramref name="block"/>, <see cref="BlockBytes"/> long, zeroed beyond the rows).</summary>
+    public static void PackBlock(KvLayerState[] states, KvRowLayout[] layers, int start, int rows, Span<byte> block)
     {
         int at = 0;
         for (int i = 0; i < layers.Length; i++)
         {
-            at += PackLayer(state.Layers[i], layers[i], start, rows, block[at..]);
+            at += PackLayer(states[i], layers[i], start, rows, block[at..]);
         }
     }
 
@@ -75,20 +75,26 @@ internal static class DiskFormat
             return 0;
         }
         int size = (int)LayerBlockBytes(l);
+        int ratio = Math.Max(1, l.PoolRatio);
+        // Rows that are not there would be written as zeros, under a checksum that says they are right.
+        if (start < s.Start || start + rows > s.Length || (s.Start | start) % ratio != 0)
+        {
+            throw new InvalidOperationException(
+                $"rows [{start}, {start + rows}) of a state that holds [{s.Start}, {s.Length}), pools of {ratio}");
+        }
         dst = dst[..size];
         dst.Clear();
-        int at = 0;
-        Rows(s.K!, l.KRowBytes, start, rows, dst[at..]);
+        int at = 0, first = start - s.Start;
+        Rows(s.K!, l.KRowBytes, first, rows, dst[at..]);
         at += BlockTokens * l.KRowBytes;
-        Rows(s.V!, l.VRowBytes, start, rows, dst[at..]);
+        Rows(s.V!, l.VRowBytes, first, rows, dst[at..]);
         at += BlockTokens * l.VRowBytes;
         if (l.Kind == KvLayerKind.Qsa)
         {
             int rowBytes = 2 * l.IndexRowElements;
-            Rows(MemoryMarshal.AsBytes(s.IndexRaw.AsSpan()), rowBytes, start, rows, dst[at..]);
+            Rows(MemoryMarshal.AsBytes(s.IndexRaw.AsSpan()), rowBytes, first, rows, dst[at..]);
             at += BlockTokens * rowBytes;
-            int ratio = Math.Max(1, l.PoolRatio);
-            Rows(MemoryMarshal.AsBytes(s.IndexPooled.AsSpan()), rowBytes, start / ratio, rows / ratio, dst[at..]);
+            Rows(MemoryMarshal.AsBytes(s.IndexPooled.AsSpan()), rowBytes, first / ratio, rows / ratio, dst[at..]);
         }
         return size;
     }
