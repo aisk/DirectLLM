@@ -42,6 +42,11 @@ internal sealed record KernelChoice(string Selector, string Candidate, ChoiceSou
     /// [<see cref="MinSpeedOverSafe"/>, <see cref="MaxSpeedOverSafe"/>]; else null.</summary>
     public double? SpeedOverSafe { get; init; }
 
+    /// <summary>Seconds of the selector's timed workload the candidate saves against the safe one (negative: it is
+    /// slower), from the calibration under the current source stamp, for a forced candidate too; 0 when either was not
+    /// timed.</summary>
+    public double SavedSeconds { get; init; }
+
     /// <summary>"measured 1.23x over tree", "prior, not measured yet", "forced", "only candidate".</summary>
     public string SourceText => Detail.Length == 0 ? SourceName : $"{SourceName}, {Detail}";
 
@@ -111,6 +116,12 @@ internal sealed record KernelChoices
     /// timed on: 1.56 on a UHD Graphics 630 (GpuBench gemmwave, 256 and 512 rows), the one device measured.</summary>
     public const double Wave16Speedup = 1.5;
 
+    /// <summary>What the decode readback of this load saves per layer against <see cref="DecodeReadbackSelector.Copies"/>,
+    /// the selector's safe candidate and what the decode estimate was fitted to
+    /// (<see cref="CostModel.ReadbackSavedSeconds"/>).</summary>
+    public double ReadbackSavedSeconds =>
+        Choices.FirstOrDefault(c => c.Selector == DecodeReadbackSelector.SelectorId)?.SavedSeconds ?? 0;
+
     /// <summary>The gemm-q4k workload's int8 speed-up over fp32 on the RX 6800, which the planner's prefill fit holds.
     /// Estimated from the prefill rates (Qwen3-8B 1082 tok/s int8 against 691 fp32, attention included) until a
     /// <c>dllm calibrate --full</c> on the RX 6800 measures it.</summary>
@@ -147,21 +158,23 @@ internal sealed record KernelChoices
     private static KernelChoice ResolveOne(IKernelSelector s, DeviceCaps caps, string adapterName, string adapterId,
         DebugOptions debug, KernelFile? cache, string stamp, IReadOnlyList<AdapterRow>? rows)
     {
+        SelectorRecord? rec = cache?.Selector(s.Id);
+        bool current = rec is not null && rec.Stamp == stamp;
+        double Saved(string c) => current && rec!.Candidate(s.Safe)?.Seconds is double safe &&
+            rec.Candidate(c)?.Seconds is double t && double.IsFinite(safe - t) ? safe - t : 0;
         if (debug.Kernels.LastOrDefault(k => k.Selector == s.Id) is { } forced)
         {
             if (s.ForceGate(caps, forced.Candidate) is { } reason)
             {
                 throw new ArgumentException($"debug key kernel={s.Id}:{forced.Candidate}: {reason}");
             }
-            return new KernelChoice(s.Id, forced.Candidate, ChoiceSource.Forced, "");
+            return new KernelChoice(s.Id, forced.Candidate, ChoiceSource.Forced, "") { SavedSeconds = Saved(forced.Candidate) };
         }
         string def = s.Default(caps);
         if (debug.KernelDefaults)
         {
             return new KernelChoice(s.Id, def, ChoiceSource.Defaults, "");
         }
-        SelectorRecord? rec = cache?.Selector(s.Id);
-        bool current = rec is not null && rec.Stamp == stamp;
         // Not yet checked and its last check threw or crashed: not used until a calibration passes it.
         bool Excluded(string c) =>
             rec?.Candidate(c) is { } r && (r.Status == CandidateStatus.Blacklisted ||
@@ -182,6 +195,7 @@ internal sealed record KernelChoices
             {
                 SpeedOverSafe = rec.Candidate(s.Safe)?.Seconds is double safe && rec.Candidate(chosen)?.Seconds is double t &&
                                 t > 0 ? Math.Clamp(safe / t, KernelChoice.MinSpeedOverSafe, KernelChoice.MaxSpeedOverSafe) : null,
+                SavedSeconds = Saved(chosen),
             };
         }
         string pending = !current ? "not measured yet"

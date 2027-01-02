@@ -922,6 +922,23 @@ public class PlannerTests
         Assert.Equal(baseCpu + 16 * m.MappedRowSeconds + 48 * 75e-6, Run(family, ExpertMode.Cpu).Seconds, 9);
     }
 
+    /// <summary>A direct decode readback saves its calibrated time per Cache-mode layer, and nothing where decode does
+    /// not read the routing back for CPU misses.</summary>
+    [Fact]
+    public void TheDirectReadbackSavesItsTimePerCacheLayer()
+    {
+        ModelInventory inv = Moe30B();
+        CostModel copies = Machine(15.2, 32, Measured).Cost, direct = copies with { ReadbackSavedSeconds = 20e-6 };
+        double Seconds(CostModel m, ExpertMode mode, ExpertMissPolicy miss) =>
+            PlacementSolver.Estimate(inv, m, 48, true, mode, 2000, miss, cacheHitRate: 0.9).Seconds;
+        Assert.Equal(48 * 20e-6, Seconds(copies, ExpertMode.Cache, ExpertMissPolicy.Cpu) -
+            Seconds(direct, ExpertMode.Cache, ExpertMissPolicy.Cpu), 9);
+        Assert.Equal(Seconds(copies, ExpertMode.Cache, ExpertMissPolicy.Upload),
+            Seconds(direct, ExpertMode.Cache, ExpertMissPolicy.Upload), 9);
+        Assert.Equal(Seconds(copies, ExpertMode.Cpu, ExpertMissPolicy.Cpu),
+            Seconds(direct, ExpertMode.Cpu, ExpertMissPolicy.Cpu), 9);
+    }
+
     /// <summary>Decode's background uploads cost their GPU copy in line with the decode kernels, per upload, and
     /// nothing on the copy queue; admission scales how many a CPU-path layer starts, and the plan takes both from its
     /// options.</summary>

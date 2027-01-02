@@ -59,8 +59,12 @@ internal static partial class ModelBuilder
             options.RebuildHeld);
         hw = hw with
         {
-            // The prefill GEMM rate of the paths this load runs.
-            Kernels = kernels, Cost = hw.Cost with { GpuGemmPathScale = kernels.GemmPathScale },
+            // The prefill GEMM rate and the decode readback of the paths this load runs.
+            Kernels = kernels,
+            Cost = hw.Cost with
+            {
+                GpuGemmPathScale = kernels.GemmPathScale, ReadbackSavedSeconds = kernels.ReadbackSavedSeconds,
+            },
             DmlGemmBytes = device.HasDml ? DmlGemmBytes(inventory.Config, kernels) : 0,
         };
         if (ProbeForTest.Value is { } fix)

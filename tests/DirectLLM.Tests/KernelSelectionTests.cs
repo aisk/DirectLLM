@@ -390,6 +390,10 @@ public class KernelSelectionTests : KernelSelectionHarness
         KernelChoice c = Resolve(new DebugOptions(), null, s).Choices.Single();
         Assert.Equal("b", c.Candidate);
         Assert.Equal(3, c.SpeedOverSafe!.Value, 6);
+        // The seconds it saves count for a forced candidate too, and are nothing for the safe one.
+        Assert.Equal(2e-3, c.SavedSeconds, 9);
+        Assert.Equal(2e-3, Resolve(new DebugOptions { Kernels = [new("s", "b")] }, null, s).Choices.Single().SavedSeconds, 9);
+        Assert.Equal(0, Resolve(new DebugOptions { Kernels = [new("s", "a")] }, null, s).Choices.Single().SavedSeconds, 9);
         var wild = new Fake("w", ["a", "b"]) { TimeFn = c => c == "a" ? 100e-3 : 1e-3 };
         Run(new KernelCalibration.Request(), wild);
         Assert.Equal(KernelChoice.MaxSpeedOverSafe, Resolve(new DebugOptions(), null, wild).Choices.Single().SpeedOverSafe);

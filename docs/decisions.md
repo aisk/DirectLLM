@@ -1957,12 +1957,43 @@ A kernel profile of Qwen4-35B-A3B says 20-25 FLOPs for the recurrence, but exper
 
 **Plan changes**: 19 of 1056 (eight models at 0 to 16 GiB in half-GiB steps, 12 and 24 GiB of RAM, `auto` and `auto:agents`), all in agent plans, by the reading time of 10 minutes: 13 of the 35B models reach 4096 to 20480 tokens further, some with another batch, and the 6 of Qwen3.5-9B go from 184320 to 176128. By its measured speeds 184320 takes 10.3 minutes to read and 176128 9.6, so the longer one broke the limit. On the RX 6800 that is the only default that moves. With the 75% rule alone two plans had got a shorter context without such a reason. Outside that grid, Muse Glimmer on a 24 GiB card goes from 114688 back to 122880 through `GemmScale`; no prefill of that model was measured.
 
-### Estimate changes held back
-Measured on 2026-12-24; both wait for a run on the GPU.
-- **The hit rate of per-layer partitions**, `1 - exp(-0.44 s / k)` for s slots a layer: Qwen3-30B-A3B's decode at `--vram-limit 3G` is estimated 21-27% high, 4-9% with it. It changes 43 plans at 4 to 10 GiB, 9 of them to a shorter context, among them Qwen4-35B-A3B's agent plan at 6 GiB (65536 to 32768).
-- **The direct decode readback's saving** (the calibrated 21.4 us a layer on the RX 6800): it helps at the measured hit rates (4% rms against 5% after the first segment), not at the estimated ones, and makes the first segment after a load worse, whose extra cost the decode estimate does not model; that comes first. It changes 57 plans, 30 of them to a shorter context: Qwen3-30B-A3B's automatic one from 16384 to 8192 at 10 to 15.2 GiB.
+### The hit rate of a partitioned cache, measured
+Per-layer partitions (under 2 x layers x k slots) have a hit curve of their own (5.7, 0.75), fitted to Qwen3-30B-A3B before admission. It is mostly too high. Decode hit rates of ctxbench (RX 6800; the first five rows older runs of 512 and 2K, the others means of 1K, 2K and 4K of the docs with 256 tokens each, or as noted):
 
-## Expert copies on a copy queue, with route-ahead
+| Model | Slots a layer | Measured | In the code | `1 - exp(-0.44 s / k)` | Family's global curve |
+|---|---|---|---|---|---|
+| Qwen3-30B-A3B | 3.7 | 20% | 33% | 18% | 14% |
+| | 9.3 | 37%, 42% | 55% | 40% | 32% |
+| | 10.7 | 38% | 59% | 45% | 36% |
+| Qwen4-35B-A3B | 2.5 | 12% | 16% | 13% | 12% |
+| | 2.6 | 13% | 17% | 13% | 12% |
+| | 8 | 28% | 35% | 36% | 27% |
+| | 14 | 40% | 48% | 54% | 39% |
+| | 15.2 (`--vram-limit 6G`, 64 tokens a point) | 51% | 50% | 57% | 41% |
+| Qwen3-30B-A3B | 14.2 | 51% | 67% | 54% | 45% |
+| Qwen3.5-35B-A3B | 8 | 23% | 35% | 36% | 24% |
+| | 14 | 34% | 48% | 54% | 35% |
+| rms error, points | | | 12.2 | 8.7 | 5.2 |
+
+**Refuted**: the curve in slots per pick, `1 - exp(-0.44 s / k)`, fitted to Qwen3-30B-A3B on 2026-12-24. It is 8 to 20 points high on the two models with flatter routing, and it hit more just under the threshold than the global cache just above it, so the planner could prefer fewer slots.
+
+### The direct decode readback in the estimate
+**Decision (2027-01-02).** The decode estimate was fitted to the copies. A decode layer with cached experts and CPU misses now costs less by what the calibration measured between the two candidates of `decode-readback` (`KernelChoices.ReadbackSavedSeconds`; 21.4 us a layer on the RX 6800). Every GPU gets its own figure; where a load copies, or nothing was timed, nothing is saved.
+
+**Evidence** (RX 6800, `ctxbench --speculative off --decode 256`, slots pinned, copies and direct in turn, 4 runs each; median of the time a token):
+
+| Model, slots | At | Direct, tok/s | Copies, tok/s | Saved a layer |
+|---|---|---|---|---|
+| Qwen4-35B-A3B, 3000 | 2K | 49.3-51.0 | 44.7-48.6 | 24 us |
+| | 8K | 52.0-55.1 | 48.7-53.7 | 15 us |
+| Qwen3.5-35B-A3B, 5000 | 2K | 48.3-68.2 | 62.1-63.6 | 3 us |
+| | 8K | 64.0-74.1 | 61.6-67.7 | 27 us |
+
+The mean, 17 us, agrees with the calibration within the spread; the slowest direct runs of Qwen3.5-35B-A3B were the first after another model's, so a partly cold file is likely. Over the 30 decode points of that day with a global cache (2000 slots up, 2K to 16K) the error of the estimate falls from 13.3 to 10.3% rms at the measured hit rates and from 18.1 to 16.1% at the estimated ones; it still is low on average. Against the runs of 2026-12-24 it was mixed: first segments after a load came out further too high, 16K closer.
+
+**Plan changes**: 15 of 1056, mostly the prefill batch. One context gets longer and four get shorter, all of plain `auto` and none of `auto:agents`: with 12 GiB of RAM Qwen3.5-35B-A3B at 3 GiB and Qwen4-35B-A3B at 3.5 GiB (16384 to 4096, the experts now cached instead of on the CPU) and Qwen4-35B-A3B at 13 GiB (131072 to 65536), with 24 GiB of RAM Qwen4-35B-A3B at 9.5 GiB (131072 to 65536). These decode at 10 to 38 tok/s with the context full, where the 75% still decides. On a grid of 0.1 GiB (three MoE models, `auto`) 11 of 786 get a shorter one. Under the 75% rule alone it was 121, Qwen3-30B-A3B's default on 10 to 15 GiB among them; that is what [the fixed 7.5 ms](#context-size-from-the-decode-estimate) is for. The defaults on the RX 6800 stay.
+
+Plans made without the device, such as the recommendation of the model catalogue, have no calibration of the kernel paths and do not know the saving: about 5% at 50 tok/s with 48 layers.
 **Decision (2026-12-21).** `copy-queue=auto` (on for a discrete GPU, off for an integrated or software adapter, where the copy and the kernels share the memory or the engine and nothing measured shows a gain; an `AdapterDefaults` row may override) and `route-ahead=on` are the defaults: a pipelined prefill layer's expert uploads run on a D3D12 copy queue next to the compute queue, and in a super-batch a layer's first MoE block records the layer's other sub-batches' token mixers between submitting its routing readback and waiting for it ([design](design.md#moe-expert-cache)). The planner counts route-ahead's copy of the FFN input (one batch of the embedding width) with the sub-batches' hidden states when the experts go through the slot cache, one Qwen4-35B-A3B slot less on the golden machines. Pre-staging (worker threads copying layer L+1's uncached experts into staging buffers of their own while layer L runs) was built, measured and removed, and so was promoting the scan inserts a prompt's last super-batch hits again.
 
 **Why.** With super-batches the GPU, not the CPU, bounds Qwen4-35B-A3B's prefill: a profiled prefill to 16K (`profile=all`, batches of 2048) counted 8.6 s of kernels in 13.0 s, and the expert copies (about 170 misses of 3 MiB per layer and super-batch) ran in line with them on the one queue. Route-ahead alone could only reorder work on that queue, so it measured neutral; the copy queue alone takes the copies off it but leaves the compute queue idle while the CPU resolves a layer's routing; together the compute queue has the later sub-batches' attention to run while the copies run beside it: the same profile counts 8.8 s of kernels in 10.3 s (85%), and the CPU's wait for the routing fell from 7.6 to 4.0 s. In batch-major order the copy queue gained 2% (474 against 463 tok/s at 32K) because the memcpy, not the GPU, bounded the prefill then. Both change only when work runs: `dllm dev parity` gave the same reports as batch-major without either (Qwen4-35B-A3B, Qwen3.5-35B-A3B and Qwen3-30B-A3B at c3072 in batches of 512 under super-batches of 4096, and at c256 in batches of 64 under 256; Qwen4-35B-A3B also batch-major with the copy queue), and `SuperBatchTests` compares the logits bit for bit with the copy queue in both orders and with route-ahead off.

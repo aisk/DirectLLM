@@ -40,6 +40,13 @@ internal sealed record CostModel
     [System.Text.Json.Serialization.JsonIgnore]
     public double GpuGemmPathScale { get; init; } = 1;
 
+    /// <summary>Seconds the decode readback a load runs saves per Cache-mode MoE layer against the copies the decode
+    /// estimate was fitted to (the calibrated difference of the <c>decode-readback</c> candidates:
+    /// <see cref="Selection.KernelChoices.ReadbackSavedSeconds"/>; 0 where it copies or was not timed); set when a plan
+    /// resolves its kernel paths, never stored.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public double ReadbackSavedSeconds { get; init; }
+
     /// <summary>The prefill matmul rate of the path a load runs: <see cref="GpuGemmFlops"/> (or its default) times
     /// <see cref="GpuGemmPathScale"/>.</summary>
     public double GpuMatmulFlops => (GpuGemmFlops > 0 ? GpuGemmFlops : DefaultGpuGemmFlops) * GpuGemmPathScale;

@@ -302,7 +302,10 @@ internal static partial class PlacementSolver
                 ulong hitBytes = (ulong)(hit * experts), missBytes = experts - hitBytes;
                 vramRead += hitBytes;
                 gpu += hitBytes / m.VramBandwidth;
-                host += m.SyncSeconds + 2 * m.SubmitSeconds;
+                // The round trip and the rest of the step were fitted to the copies; the direct readback, which only
+                // decode with CPU misses runs, saves its share of it.
+                double saved = missPolicy == ExpertMissPolicy.Cpu ? m.ReadbackSavedSeconds : 0;
+                host += Math.Max(0, m.SyncSeconds + 2 * m.SubmitSeconds - saved);
                 if (missPolicy == ExpertMissPolicy.Upload)
                 {
                     pcie += missBytes;
