@@ -686,7 +686,7 @@ public sealed partial class Engine : IDisposable
                     job.Released = _pressure is null ? null
                         : () => Task.Run(() => // not at the writer's low priority
                         {
-                            Session.ReleaseHostMemory();
+                            store.Return();
                             store.Returned(bytes);
                         });
                     if ((reason == EvictionReason.OverBudget || _pressure is not null) && !critical &&
