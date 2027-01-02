@@ -26,7 +26,7 @@ public class QsaPoolTraceTests
     public void TheTierEvictsTheLeastRecentlyUsedPool()
     {
         // 16 pools: the tiers hold 2, 4 and 8. Three pools in turn never stay in the smallest one.
-        QsaRow[] run = [.. Enumerable.Range(0, 9).Select(i => new QsaRow(63, [i % 3]) with { Position = 63 })];
+        QsaRow[] run = [.. Enumerable.Range(0, 9).Select(i => new QsaRow(63, [i % 3]))];
         QsaReuse r = QsaPoolTrace.Analyze([], run, 4);
         Assert.Equal([0, 6 / 9.0, 6 / 9.0], r.Lru);
         Assert.Equal(6 / 9.0, r.Fixed[0], 9);

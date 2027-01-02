@@ -91,7 +91,39 @@ internal sealed unsafe class QsaPoolTrace(GpuDevice device, int layer, int strid
         return true;
     }
 
+    /// <summary>Writes the figures and releases the buffer. Never throws: a release after a lost device or a failed run
+    /// says in the file why the figures are missing.</summary>
     public void Dispose()
+    {
+        string text;
+        try
+        {
+            string? why = _entries.Count == 0 ? null
+                : device.IsLost ? "the device was lost"
+                : _rows.Epoch == device.OpenEpoch || !device.IsComplete(_rows.LastUseFence) ? "the GPU had not finished the copies"
+                : null;
+            text = why is null ? Report() : $"# layer {layer}: no figures, {why}{Environment.NewLine}";
+        }
+        catch (Exception e)
+        {
+            text = $"# layer {layer}: no figures, {e.Message.ReplaceLineEndings(" ")}{Environment.NewLine}";
+        }
+        _rows.Dispose();
+        if (text.Length == 0)
+        {
+            return;
+        }
+        try
+        {
+            File.AppendAllText(path, text);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // A diagnostic: a release must not fail for it.
+        }
+    }
+
+    private string Report()
     {
         var text = new StringBuilder();
         var warm = new List<QsaRow>();
@@ -128,11 +160,7 @@ internal sealed unsafe class QsaPoolTrace(GpuDevice device, int layer, int strid
         {
             text.AppendLine($"# layer {layer}: {_dropped} batches past the buffer were not recorded");
         }
-        _rows.Dispose();
-        if (text.Length > 0)
-        {
-            File.AppendAllText(path, text.ToString());
-        }
+        return text.ToString();
     }
 
     private QsaRow Read(Entry e, int row)
