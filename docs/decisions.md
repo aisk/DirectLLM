@@ -1022,7 +1022,7 @@ The aggressive one moves the live arrays, so its pause grows with them, and ever
 
 - The summary asked for at the end took 4.4 s (A) and 12.0 s (B, 727 new tokens) to its first token. Free RAM fell to 0.1 GiB and the commit headroom to 9.3 GiB, without an error.
 - **The restore is exact.** One conversation of 56,834 tokens with `decode-miss=upload` and `--speculative off`: the 300 greedy tokens after a restart are those from before the exit, and those of the first read.
-- **With speculation and CPU misses, the defaults, the replies before and after the restart differ** (from the 96th character of A and the 355th of B on) and stay coherent. The likely cause is that an expert runs on the CPU or the GPU, which round differently, depending on what the cache holds at that moment, and that speculation changes which rows are computed together. This is inferred: the run above, with both switched off, shows that the saved state is not the cause, but no reply was repeated with both on and without a restart. Asking one server for the same greedy reply several times would settle it.
+- **With speculation and CPU misses, the defaults, the replies before and after the restart differ** (from the 96th character of A and the 355th of B on) and stay coherent. The restart is not the reason: one server that got the same prompt (57K tokens) four times differed from its own first reply in one of three repeats with the defaults, and in all three with `--speculative off` (from the 174th character on at the earliest; af2d5d29). With `decode-miss=upload` as well, every repeat was the same (the run above). So experts computed on the CPU are enough to cause it: they round differently than on the GPU, and which ones run there depends on what the cache holds at that moment. Whether speculation alone also does it was not run.
 - A conversation read again in one go also gave another reply than the restored one with both switched off. Its states were computed in other batches than those of the one built turn by turn, which is the likely reason.
 - Both runs together wrote 6.7 GiB, deleted afterwards.
 - **Until the exit, almost nothing of the two was on disk** (126 MiB, the 2560 tokens they share). A conversation that a request returns to is written in the background only when its copy fits the writer's queue of 1 GiB (`MaxQueuedBytes`); these took 1.8 to 2.4 GiB, the log said `the queue has no room`, and a crash would have lost them. The unload also wrote 132 MiB for an older parked copy of B that the live one already continued.
@@ -1148,7 +1148,19 @@ With the model file in the page cache the 35B read the prompt in 45 s with eithe
 - The 9B fails three of the tasks with every seed and either type, so those cannot tell the types apart.
 - Not run: fp16 against itself, which would show how much two runs differ anyway; thinking; other models; and, because of a time limit, 8 more pairs of the 9B's short tasks. Speed was not measured, since CPU work ran beside the 35B.
 
-**Still open in the quality gate.** The MTP acceptance over a long run. The top-1 agreement failed (above), and a few dozen tasks do not outweigh that, so there is no `auto` that picks q8 for a family, and `f16` stays the default.
+**Draft acceptance (2027-01-02).** The same with q8 as with fp16 on Qwen4-35B-A3B Q4_K_M, which passes this part of the gate (2 points). Four greedy replies of 1200 tokens, a draft at every step (`dllm run --speculative on --context 40960 --temperature 0 --reasoning-effort off`, draft head on the GPU, RX 6800, af2d5d29):
+
+| Prompt | fp16 | q8 |
+|---|---|---|
+| A tutorial with code (61 tokens) | 557 of 644 (86.5%) | 565 of 635 (89.0%) |
+| An essay (52 tokens) | 477 of 724 (65.9%) | 458 of 742 (61.7%) |
+| Explain code (22,924 tokens) | 569 of 632 (90.0%) | 568 of 632 (89.9%) |
+| Summarize a document (35,417 tokens) | 566 of 634 (89.3%) | 575 of 625 (92.0%) |
+| All | 2169 of 2634 (82.3%) | 2166 of 2634 (82.2%) |
+
+One prompt moves by up to 4 points, in both directions, since the two texts part. The chance error of the difference of the totals is about 1 point (one standard error), so a real loss of 2 points is unlikely but not excluded. Not measured for Qwen3.5-9B: the file used here has no draft head, and its agent tasks above ran without speculation too.
+
+**Still open in the quality gate.** The top-1 agreement failed (above), and a few dozen tasks do not outweigh that, so there is no `auto` that picks q8 for a family, and `f16` stays the default.
 
 **The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions). Since the format is built, `kv-sim` is needed only for formats without kernels (K or V alone, a scale per 32 values); the gate runs on `type:q8`. Since 2027-01-02 `attn_group.hlsl` reads q8 rows itself: `attnq8` times the engine's kernels, rotations included, and the draft kernel the table above was measured with (`attn_group_q8.hlsl`, scales in buffers of their own, no rotation) is gone. If q8 KV is dropped, they go, and the tables above stay as its record.
 
