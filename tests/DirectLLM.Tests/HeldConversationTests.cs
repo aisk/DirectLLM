@@ -584,6 +584,7 @@ public class HeldConversationTests(ITestOutputHelper output)
             {
                 engine.LayerRebuild = monitor; // the pressure came during the reply
                 a.Sync(q, out int _);
+                a.Sync([.. q, 5], out int _);
                 Assert.Same(request, monitor.Pending);
                 Assert.Single(log, l => l.Contains("no layer rebuild yet"));
             }

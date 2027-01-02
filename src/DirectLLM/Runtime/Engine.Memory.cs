@@ -402,6 +402,9 @@ public sealed partial class Engine
         }
     }
 
+    /// <summary>The request last said to wait (<see cref="ConsiderRebuild"/>): said once.</summary>
+    private Memory.RebuildRequest? _postponed;
+
     /// <summary>At the start of a turn of <paramref name="starting"/>, under the gate: plans for the memory free now and
     /// rebuilds when <see cref="Memory.MemoryPolicy.RebuildRefusal"/> has no objection. Not while another session replies
     /// beside a held conversation: the rebuild would end the hold, and the reply would go on in the wrong cache. The request
@@ -411,7 +414,11 @@ public sealed partial class Engine
         Memory.LayerRebuildMonitor monitor = _rebuild!;
         if (LiveSessions().Any(s => s != starting && s.InTurn && s.HeldTokens > 0))
         {
-            _log($"memory: no layer rebuild yet ({request.Reason}): another session replies beside a held conversation");
+            if (_postponed != request)
+            {
+                _postponed = request;
+                _log($"memory: no layer rebuild yet ({request.Reason}): another session replies beside a held conversation");
+            }
             return;
         }
         if (Placement is not { } live || Model.Memory is not { } governor)
