@@ -380,8 +380,8 @@ public sealed partial class Session
         return null;
     }
 
-    /// <summary>Releases what entries that left still hold (<see cref="PrefixStore.ReturnableBytes"/>), then evicts entries (least
-    /// recently used first, never <paramref name="keep"/>), until a park of <paramref name="bytes"/> leaves the commit headroom and the
+    /// <summary>Releases what entries that left still hold (<see cref="PrefixStore.ReturnableBytes"/>), then evicts entries (the
+    /// lowest score first, never <paramref name="keep"/>; each time the bytes of the least recently used one), until a park of <paramref name="bytes"/> leaves the commit headroom and the
     /// available RAM above <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not. Throws when <paramref name="ct"/> ends
     /// the request: no more entries go for it.</summary>
     internal static string? MakeRoom(PrefixStore store, long bytes, PrefixEntry? keep, List<Eviction> evicted, CancellationToken ct)

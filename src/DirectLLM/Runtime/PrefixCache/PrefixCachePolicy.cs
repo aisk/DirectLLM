@@ -35,8 +35,8 @@ internal sealed record PrefixCacheOptions
     /// neither can, it stays held and is tried again after as long.</summary>
     public TimeSpan HoldLimit { get; init; } = TimeSpan.FromMinutes(30);
 
-    /// <summary>Commit headroom that a park leaves, and as much available RAM: entries are evicted to keep both, the least
-    /// recently used first (<see cref="Session.MakeRoom"/>), and a state that would go below either is not parked. The memory
+    /// <summary>Commit headroom that a park leaves, and as much available RAM: entries are evicted to keep both, the lowest
+    /// score first (<see cref="Session.MakeRoom"/>), and a state that would go below either is not parked. The memory
     /// governor takes no entry while both are there.</summary>
     public ulong CommitReserve { get; init; } = 4UL << 30;
 

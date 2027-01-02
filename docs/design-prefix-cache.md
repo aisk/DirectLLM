@@ -254,7 +254,7 @@ At a 256K context the experts and the KV leave no RAM to park in, and the conver
 - **Cancellation.** When the client leaves, the write ends before its next block, the file at hand is given up, and the conversation is still live (or held). Of the parked ones only the one being evicted is lost.
 - **Refused** by the cap, the room, the cost, the deadline or an IO error, or for a conversation with a `cache_prompt: false` prompt or dropped window rows: the conversation is dropped as before, and its log line gives the reason.
 
-The restore still assembles the prefix in host memory before the upload. One larger than the RAM budget is restored only when that leaves 1 GiB of RAM and commit.
+A restore needs no more host memory than the write did: it goes from the files into the live cache an extent at a time ([Read](#restore-from-disk)).
 
 ### Saving at unload
 
