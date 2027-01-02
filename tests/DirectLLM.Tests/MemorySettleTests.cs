@@ -11,7 +11,8 @@ public class MemorySettleTests
 
     /// <summary>Waits on a clock that only the pauses move. <paramref name="at"/>: the free memory at a time in
     /// seconds.</summary>
-    private static (MemorySettle.Outcome Outcome, int Pauses) Run(MemorySettle.Free first, Func<double, MemorySettle.Free> at)
+    private static (MemorySettle.Outcome Outcome, int Pauses) Run(MemorySettle.Free first, Func<double, MemorySettle.Free> at,
+        ulong low = 0)
     {
         TimeSpan now = TimeSpan.Zero;
         int pauses = 0;
@@ -19,7 +20,7 @@ public class MemorySettleTests
         {
             now += t;
             pauses++;
-        }, () => now);
+        }, () => now, ram => ram < low);
         return (o, pauses);
     }
 
@@ -30,6 +31,22 @@ public class MemorySettleTests
     {
         (MemorySettle.Outcome o, int pauses) = Run(new((ulong)firstMiB * M, 14 * G), _ => new((ulong)thenMiB * M, 14 * G));
         Assert.Equal((0, TimeSpan.Zero, true), (pauses, o.Waited, o.Steady));
+    }
+
+    /// <summary>As measured after a kill: nothing for a second, then 2.5 GiB a second. Little free RAM is watched that long; the
+    /// whole wait stays within 3 s.</summary>
+    [Fact]
+    public void LittleFreeRamIsWatchedForTheFirstGrowth()
+    {
+        Func<double, MemorySettle.Free> at = t => new((ulong)((7 + 2.5 * Math.Max(0, t - 0.5)) * G), null);
+        (MemorySettle.Outcome o, _) = Run(new(7 * G, null), at, low: 19 * G);
+        Assert.Equal((true, false, TimeSpan.FromSeconds(3)), (o.Rose, o.Steady, o.Waited));
+        Assert.Equal(13.25, o.Last.Ram / (double)G, 2);
+
+        (o, _) = Run(new(7 * G, null), at); // not little here: no wait
+        Assert.Equal((false, TimeSpan.Zero), (o.Rose, o.Waited));
+        (o, _) = Run(new(7 * G, null), _ => new(7 * G, null), low: 19 * G); // little, and it stays so
+        Assert.Equal((false, MemorySettle.Watch), (o.Rose, o.Waited));
     }
 
     [Fact]

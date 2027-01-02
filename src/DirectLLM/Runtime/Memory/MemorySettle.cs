@@ -7,7 +7,8 @@ namespace DirectLLM.Runtime.Memory;
 /// <summary>Free memory at the start of a load and before its plan. A process that just ended (the server before a
 /// restart) gives its memory back over a second or so, and a plan made meanwhile keeps a small context and expert arena
 /// until the next load: when the free memory grew between the two samples, the load waits until it is steady
-/// (<see cref="WaitSteady"/>). Otherwise it costs the second sample only.
+/// (<see cref="WaitSteady"/>). Otherwise it costs the second sample only, unless little RAM is free: Windows begins to
+/// give back the RAM of a killed server only 1 to 1.4 s after the kill, so such a load watches for <see cref="Watch"/>.
 ///
 /// VRAM that comes back alone may be missed: its counters are refreshed about once a second, so two samples within one
 /// refresh show no growth, and waiting for the next one would delay every load. A process that ends gives its RAM back at
@@ -17,8 +18,8 @@ internal sealed class MemorySettle : IDisposable
     /// <summary>Free RAM and VRAM (null: not read).</summary>
     internal readonly record struct Free(ulong Ram, ulong? Vram);
 
-    /// <summary>What <see cref="WaitSteady"/> found. <see cref="Waited"/> is zero when nothing was being given back.</summary>
-    internal readonly record struct Outcome(Free First, Free Last, TimeSpan Waited, bool Steady);
+    /// <summary>What <see cref="WaitSteady"/> found. <see cref="Rose"/>: memory was being given back.</summary>
+    internal readonly record struct Outcome(Free First, Free Last, TimeSpan Waited, bool Rose, bool Steady);
 
     /// <summary>Growth between the two samples that counts as a process giving memory back: more than what the free RAM
     /// of a busy PC moves by in the second a load takes to its plan (up to 380 MiB in 250 ms beside a test run).</summary>
@@ -33,17 +34,26 @@ internal sealed class MemorySettle : IDisposable
     /// (<see cref="PdhGpuCounters"/>).</summary>
     internal static readonly TimeSpan SteadyRam = TimeSpan.FromMilliseconds(300), SteadyVram = TimeSpan.FromMilliseconds(1200);
 
+    /// <summary>The longest wait, <see cref="Watch"/> included.</summary>
     internal static readonly TimeSpan Longest = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long a load with little free RAM looks for the first growth.</summary>
+    internal static readonly TimeSpan Watch = TimeSpan.FromSeconds(1);
 
     /// <summary>How long the plan waits for the VRAM counters, opened in the background while the file is read.</summary>
     private static readonly TimeSpan CounterWait = TimeSpan.FromMilliseconds(50);
 
-    private readonly ulong _ram = Ram();
+    private readonly ulong _ram, _total;
     private readonly Task<VramCounter?> _vram;
 
     /// <summary>Takes the first sample. <paramref name="gpu"/> (in the background): whether the load uses a GPU, the one at
     /// <paramref name="adapterIndex"/>.</summary>
-    public MemorySettle(Func<bool> gpu, int adapterIndex) => _vram = Task.Run(() => gpu() ? VramCounter.TryOpen(adapterIndex) : null);
+    public MemorySettle(Func<bool> gpu, int adapterIndex)
+    {
+        SystemMemory.Info ram = Query();
+        (_ram, _total) = (ram.Available, ram.Total);
+        _vram = Task.Run(() => gpu() ? VramCounter.TryOpen(adapterIndex) : null);
+    }
 
     /// <summary>Takes the second sample, and waits while memory is given back.</summary>
     public Outcome Wait(CancellationToken ct)
@@ -54,28 +64,35 @@ internal sealed class MemorySettle : IDisposable
         Free Sample() => new(Ram(), Vram()?.Read());
         if (ClockForTest.Value is { } fake)
         {
-            return WaitSteady(first, Sample, fake.Pause, fake.Now);
+            return WaitSteady(first, Sample, fake.Pause, fake.Now, IsLow);
         }
         var clock = Stopwatch.StartNew();
         return WaitSteady(first, Sample, pause =>
         {
             ct.WaitHandle.WaitOne(pause);
             ct.ThrowIfCancellationRequested();
-        }, () => clock.Elapsed);
+        }, () => clock.Elapsed, IsLow);
     }
 
     /// <summary>Tests: the clock of a load's wait (in this async flow).</summary>
     internal static readonly AsyncLocal<(Action<TimeSpan> Pause, Func<TimeSpan> Now)?> ClockForTest = new();
 
-    internal static Outcome WaitSteady(Free first, Func<Free> sample, Action<TimeSpan> pause, Func<TimeSpan> now)
+    /// <param name="low">Whether that much free RAM is little for this PC.</param>
+    internal static Outcome WaitSteady(Free first, Func<Free> sample, Action<TimeSpan> pause, Func<TimeSpan> now, Func<ulong, bool> low)
     {
         Free last = sample();
-        if (!Grew(first, last, Rising))
+        TimeSpan began = now();
+        while (!Grew(first, last, Rising))
         {
-            return new Outcome(first, last, TimeSpan.Zero, Steady: true);
+            if (!low(last.Ram) || now() - began >= Watch)
+            {
+                return new Outcome(first, last, now() - began, Rose: false, Steady: true);
+            }
+            first = first with { Ram = Math.Min(first.Ram, last.Ram) };
+            pause(Interval);
+            last = sample();
         }
-        TimeSpan began = now(), grew = began;
-        TimeSpan end = began + Longest;
+        TimeSpan grew = now(), end = began + Longest;
         Free mark = last;
         while (true)
         {
@@ -91,7 +108,7 @@ internal sealed class MemorySettle : IDisposable
             bool steady = t - grew >= (last.Vram is null ? SteadyRam : SteadyVram);
             if (steady || t >= end)
             {
-                return new Outcome(first, last, t - began, steady);
+                return new Outcome(first, last, t - began, Rose: true, steady);
             }
         }
     }
@@ -108,7 +125,12 @@ internal sealed class MemorySettle : IDisposable
             $"memory: what ran before was still giving memory back; waited {o.Waited.TotalSeconds:F1} s before planning (free RAM {G(o.First.Ram)} -> {G(o.Last.Ram)} GiB{vram}{(o.Steady ? "" : ", still growing")})");
     }
 
-    private static ulong Ram() => (HardwareInfo.RamForTest.Value?.Invoke() ?? SystemMemory.Query()).Available;
+    private static SystemMemory.Info Query() => HardwareInfo.RamForTest.Value?.Invoke() ?? SystemMemory.Query();
+
+    private static ulong Ram() => Query().Available;
+
+    /// <summary>Less than two thirds of what an idle PC has free (12.8 of 32 GiB).</summary>
+    private bool IsLow(ulong ram) => ram < HardwareInfo.IdleRam(_total) / 3 * 2;
 
     public void Dispose() => _vram.ContinueWith(t => t.Result?.Dispose(), CancellationToken.None,
         TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);

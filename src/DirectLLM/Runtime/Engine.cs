@@ -398,7 +398,7 @@ public sealed partial class Engine : IDisposable
             Threads = _build.Threads;
 
             step = LoadStep.Build;
-            if (settle?.Wait(ct) is { } memory && memory.Waited > TimeSpan.Zero)
+            if (settle?.Wait(ct) is { Rose: true } memory)
             {
                 log(MemorySettle.Describe(memory));
             }
