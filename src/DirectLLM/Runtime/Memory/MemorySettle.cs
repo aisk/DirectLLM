@@ -67,24 +67,25 @@ internal sealed class MemorySettle : IDisposable
     public Outcome Wait(CancellationToken ct)
     {
         _vram.Wait(CounterWait, ct);
-        return Run(TimeSpan.Zero, ct);
+        return Run(TimeSpan.Zero, IsLow, ct);
     }
 
-    /// <summary>After a plan whose context is short: watches for memory that only now comes back, as far as the
-    /// limit leaves time. Not again once nothing came.</summary>
+    /// <summary>After a plan whose context is short: watches for memory that only now comes back or still
+    /// does, as far as <see cref="LongestLow"/> leaves time: the short context says that little is free. Not again once nothing
+    /// came.</summary>
     public Outcome WaitForMore(CancellationToken ct)
     {
-        TimeSpan left = (IsLow(_last?.Ram ?? _ram) ? LongestLow : Longest) - _waited;
+        TimeSpan left = LongestLow - _waited;
         if (_nothingCame || left <= TimeSpan.Zero)
         {
             return default;
         }
-        Outcome o = Run(left < Watch ? left : Watch, ct);
+        Outcome o = Run(left < Watch ? left : Watch, _ => true, ct);
         _nothingCame = !o.Rose;
         return o;
     }
 
-    private Outcome Run(TimeSpan watch, CancellationToken ct)
+    private Outcome Run(TimeSpan watch, Func<ulong, bool> low, CancellationToken ct)
     {
         VramCounter? Vram() => _vram.IsCompletedSuccessfully ? _vram.Result : null; // late counters join a wait
         Free first = _last ?? new(_ram, Vram()?.First);
@@ -95,7 +96,7 @@ internal sealed class MemorySettle : IDisposable
             ct.WaitHandle.WaitOne(t);
             ct.ThrowIfCancellationRequested();
         }, () => clock.Elapsed);
-        Outcome o = WaitSteady(first, Sample, pause, now, IsLow, watch, _waited);
+        Outcome o = WaitSteady(first, Sample, pause, now, low, watch, _waited);
         _last = o.Last;
         _waited += o.Waited;
         return o;

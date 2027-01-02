@@ -118,9 +118,10 @@ public class MemorySettleTests
         Assert.InRange(o.Waited.TotalSeconds, 0.25, 0.45);
     }
 
-    /// <summary>A load that has waited as long as it may does not watch after its plan; one with time left does.</summary>
+    /// <summary>A load that has waited 8 s does not watch after its plan; one with time left does, and then goes on up to 8 s
+    /// while the RAM grows, as its short context says that it is not enough.</summary>
     [Theory]
-    [InlineData(14.0, 1.0, 3.0, 0.0)] // not little: 3 s
+    [InlineData(14.0, 1.0, 3.0, 5.0)] // not little by itself: 3 s, and the rest after the plan
     [InlineData(3.0, 0.5, 8.0, 0.0)] // little and growing: 8 s
     [InlineData(3.0, 0.0, 0.0, 1.0)]
     public void AUsedUpLimitLeavesNoWatch(double start, double perSecond, double waits, double watches)
@@ -135,7 +136,7 @@ public class MemorySettleTests
             second = true;
             Assert.Equal(waits > 0, settle.Wait(default).Rose);
             Assert.Equal(waits, now.TotalSeconds, 3);
-            Assert.False(settle.WaitForMore(default).Rose);
+            Assert.Equal(watches > 1, settle.WaitForMore(default).Rose);
             Assert.Equal(waits + watches, now.TotalSeconds, 3);
         }
         finally
