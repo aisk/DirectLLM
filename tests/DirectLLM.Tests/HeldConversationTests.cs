@@ -27,11 +27,14 @@ internal static class HeldScenarios
     };
 
     /// <summary>A store that holds any replaced conversation of <see cref="ParkTokens"/> tokens or more.</summary>
-    public static PrefixStore SmallStore(Engine engine, long holdMinBytes = 0, long budget = 2L << 30) =>
+    public static PrefixStore SmallStore(Engine engine, long holdMinBytes = 0, long budget = 2L << 30, TimeProvider? time = null) =>
         engine.PrefixStore = new PrefixStore(budget, new PrefixCacheOptions
         {
             MinParkTokens = ParkTokens, MinRestoreGain = 32, ContinuationSlack = 8, CommitReserve = 0, HoldMinBytes = holdMinBytes,
-        });
+        })
+        {
+            Time = time ?? TimeProvider.System,
+        };
 
     public static int[] Generate(Session s, IReadOnlyList<int> prompt, int max, CancellationToken ct = default) =>
         s.Generate(prompt, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = max }, ct).Select(p => p.Token).ToArray();
@@ -648,6 +651,7 @@ public class HeldConversationTests(ITestOutputHelper output)
     public void AnUnloadDuringAHoldWritesTheLongConversation(KvType kv)
     {
         using var dir = new PrefixDiskDir(nameof(AnUnloadDuringAHoldWritesTheLongConversation), 1L << 20);
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
         Engine LoadDisk(DiskTriggers triggers)
         {
             EngineOptions o = HeldScenarios.Options(ComputeDevice.Cpu, log: output.WriteLine);
@@ -656,7 +660,7 @@ public class HeldConversationTests(ITestOutputHelper output)
                 PrefixCacheDiskBytes = 64L << 20, PrefixCacheDirectory = dir.Path, KvType = kv,
                 Debug = o.Debug with { PrefixDiskWrite = triggers },
             });
-            PrefixStore store = HeldScenarios.SmallStore(e);
+            PrefixStore store = HeldScenarios.SmallStore(e, time: clock);
             store.Chain = e.DiskStore!.Chain;
             Assert.True(e.DiskStore.WaitReady(TimeSpan.FromSeconds(60)));
             e.DiskStore.Options = new DiskTierOptions
@@ -670,13 +674,27 @@ public class HeldConversationTests(ITestOutputHelper output)
         int[] a, b;
         using (Engine engine = LoadDisk(DiskTriggers.Unload))
         {
-            a = LongPrompts.Random(engine, 1, 255);
-            b = LongPrompts.Random(engine, 2, 200);
+            a = LongPrompts.Random(engine, 1, 200);
+            b = LongPrompts.Random(engine, 2, 255); // saved first, for its length
             using Session s = engine.CreateSession();
             s.Sync(a, out _);
             s.Sync(b, out _);
             Assert.Equal(a.Length, s.HeldTokens);
+            // The hold is over its time, and an idle check that would end it between the two saves is due.
+            clock.Advance(TimeSpan.FromMinutes(31));
+            var idle = new BackgroundJob("idle check", EngineBackground.Priorities.Memory, TimeSpan.Zero, _ =>
+            {
+                s.ExpireHold(default);
+                return BackgroundStep.Done;
+            });
+            int jobs = -1;
+            engine.DiskStore!.FileWrittenForTest = _ =>
+            {
+                engine.Background.Add(idle);
+                jobs = Math.Max(jobs, engine.Background.Jobs.Count);
+            };
             engine.SaveAtUnload();
+            Assert.Equal((0, 0), (jobs, idle.Steps)); // the background work ended before the first save
             Assert.Equal((a.Length, b.Length), (s.HeldTokens, s.Kv.Length)); // each was written from its own caches
         }
         using Engine again = LoadDisk(DiskTriggers.None); // what it restores is not written again

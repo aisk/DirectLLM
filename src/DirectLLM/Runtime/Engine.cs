@@ -820,7 +820,8 @@ public sealed partial class Engine : IDisposable
     /// for (<see cref="ScheduleIdleWrites"/>) come next and have 5 s together with the other conversations, and all of them
     /// <see cref="DiskTierOptions.UnloadTotalSeconds"/>; <see cref="Dispose"/> then gives what else is queued 5 s more.
     /// A warning names each that is not kept whole. A host that disposes its sessions before the engine calls this first;
-    /// <see cref="Dispose"/> calls it when nobody did. Does nothing without a disk tier, or the second time.</summary>
+    /// <see cref="Dispose"/> calls it when nobody did. It ends the background work for good, so the engine is only to be
+    /// disposed afterwards. Does nothing without a disk tier, or the second time.</summary>
     internal void SaveAtUnload()
     {
         if (DiskStore is not { } disk || _savedAtUnload)
@@ -836,8 +837,16 @@ public sealed partial class Engine : IDisposable
         double rate = PrefixRates.PrefillTokensPerSecond;
         DiskTierOptions o = disk.Options;
         List<PrefixEntry> parked;
-        using (Gate.Enter()) // the memory governor's idle check may evict meanwhile
+        using (Gate.Enter())
         {
+            // Before anything is listed, and for good: the saves below leave the gate between two conversations, and the
+            // memory governor's idle check would evict entries of the list there, or end a hold, whose write would then
+            // save the current conversation in its place and whose copy in RAM no one would write. A step under way sees
+            // this wait for the gate as a request and ends; what the idle writes still had to do is done below.
+            if (!Background.Stop(BackgroundStopTimeout))
+            {
+                _log("warning: background work did not stop in time");
+            }
             parked = [.. (conversations ? PrefixStore?.Entries : null) ?? []];
         }
         List<UnloadSave> left = LiveSessions().SelectMany(s => s.UnloadSaves(disk, parked)).ToList(), live = [.. left];
