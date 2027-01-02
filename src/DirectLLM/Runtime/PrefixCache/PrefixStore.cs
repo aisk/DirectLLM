@@ -146,9 +146,9 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
 
     /// <summary>Frees the arrays nothing refers to any more, returns the free memory to the OS, and asks for the RAM there is
     /// (tests replace them).</summary>
-    public Action Collect { get; set; } = Session.FreeHostMemory;
+    public Action Collect { get; set; } = FreeHostMemory;
 
-    public Action Release { get; set; } = Session.ReleaseHostMemory;
+    public Action Release { get; set; } = ReleaseHostMemory;
 
     public Func<SystemMemory.Info> Ram { get; set; } = SystemMemory.Query;
 
@@ -202,6 +202,54 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         ram = Ram();
         return ram.CommitAvailable > before ? ram.CommitAvailable - before : 0;
     }
+
+    /// <summary>Releases what entries that left still hold (<see cref="ReturnableBytes"/>), then evicts entries (the
+    /// lowest score first, never <paramref name="keep"/>; each time the bytes of the least recently used one), until a park of
+    /// <paramref name="bytes"/> leaves the commit headroom and the available RAM above
+    /// <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not. Throws when
+    /// <paramref name="ct"/> ends the request: no more entries go for it.</summary>
+    public string? MakeRoom(long bytes, PrefixEntry? keep, List<Eviction> evicted, CancellationToken ct)
+    {
+        ulong need = (ulong)bytes + Options.CommitReserve;
+        SystemMemory.Info ram = Ram();
+        if (ram.Total == 0)
+        {
+            return null; // unknown (not Windows): the budget is the only bound
+        }
+        // Commit headroom is the hard limit. Our mapped model pages count as available RAM: they are clean, and the OS
+        // takes them back first (the cost is a few SSD reads of cold experts against a prefill).
+        bool Fits(SystemMemory.Info m) => m.CommitAvailable >= need && m.Available + m.SharedWorkingSet >= need;
+        // The collection is worth its pause from some size on, or when it gives what the park lacks.
+        ulong there = Math.Min(ram.CommitAvailable, ram.Available + ram.SharedWorkingSet);
+        if (!Fits(ram) && (ulong)ReturnableBytes >= Math.Min((ulong)Options.ReleaseDeadBytes, need - there))
+        {
+            ReturnDead();
+            ct.ThrowIfCancellationRequested();
+            ram = Ram();
+        }
+        while (!Fits(ram) && _entries.Any(e => e != keep))
+        {
+            PrefixEntry victim = _entries.Where(e => e != keep).MinBy(e => e.LastUsed)!;
+            ShrinkTo(Bytes - victim.Snapshot.Bytes, keep, EvictionReason.RamPressure, evicted);
+            ReturnDead();
+            ct.ThrowIfCancellationRequested();
+            ram = Ram();
+        }
+        return Fits(ram) ? null
+            : $"{DiskPrefixStore.Gib((long)ram.CommitAvailable)} of commit headroom and {DiskPrefixStore.Gib((long)(ram.Available + ram.SharedWorkingSet))} of RAM available, " +
+              $"{DiskPrefixStore.Gib(bytes)} needed above the {DiskPrefixStore.Gib((long)Options.CommitReserve)} reserve";
+    }
+
+    /// <summary>Frees the arrays nothing refers to any more; the heap keeps much of their commit for the next ones.
+    /// Blocking, tens of milliseconds: it moves nothing.</summary>
+    private static void FreeHostMemory() =>
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
+
+    /// <summary>Returns the memory of evicted entries to the OS now (their arrays are on the large object heap, which
+    /// a normal collection frees but may keep committed). It moves live arrays too, about 0.2 s per GiB of them, and every
+    /// thread waits.</summary>
+    private static void ReleaseHostMemory() =>
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
     /// <summary>Whether <paramref name="bytes"/> could be parked on its own (it fits the budget).</summary>
     public bool Fits(long bytes) => bytes <= BudgetBytes;

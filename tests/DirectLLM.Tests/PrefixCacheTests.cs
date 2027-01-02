@@ -197,7 +197,7 @@ public class PrefixStoreTests
         store.Add(Snap(Tokens(0, 2000), 20), null, evicted);
         Assert.Equal(10L * Mib + 4 * 1000, store.DeadBytes);
 
-        string? refusal = Session.MakeRoom(store, 10L * Mib, null, evicted, default);
+        string? refusal = store.MakeRoom(10L * Mib, null, evicted, default);
         Assert.Equal(left, store.Count);
         Assert.Equal(2 - left + 1, collected);
         if (refused is null)
@@ -211,7 +211,7 @@ public class PrefixStoreTests
         // Nothing left since: the next park that does not fit does not collect again before it evicts.
         store.Ram = () => new SystemMemory.Info(ulong.MaxValue / 4, 1, 0, 0, 0, 0);
         collected = 0;
-        Assert.NotNull(Session.MakeRoom(store, 10L * Mib, null, evicted, default));
+        Assert.NotNull(store.MakeRoom(10L * Mib, null, evicted, default));
         Assert.Equal(left, collected);
     }
 
@@ -228,7 +228,7 @@ public class PrefixStoreTests
         ulong need = 10UL * Mib + store.Options.CommitReserve;
         store.Release = () => returned++;
         store.Ram = () => new SystemMemory.Info(need, 1, need - (ulong)lacking, 0, 0, 0);
-        Assert.NotNull(Session.MakeRoom(store, 10L * Mib, store.Newest, [], default));
+        Assert.NotNull(store.MakeRoom(10L * Mib, store.Newest, [], default));
         Assert.Equal(collections, returned);
     }
 
@@ -246,7 +246,7 @@ public class PrefixStoreTests
         store.Add(Snap(Tokens(0, 2000), 10), null, []);
         SystemMemory.Info ram = store.Ram();
         store.ReturnDeadOnce(ref ram);
-        Assert.NotNull(Session.MakeRoom(store, 10L * Mib, store.Newest, [], default));
+        Assert.NotNull(store.MakeRoom(10L * Mib, store.Newest, [], default));
         Assert.Equal(0, returned);
         store.Add(Snap(Tokens(0, 3000), 10), null, []); // another one left, which nobody holds
         store.ReturnDeadOnce(ref ram);

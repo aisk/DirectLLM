@@ -321,14 +321,14 @@ public sealed partial class Session
 
     private static string OverBudget(long bytes, PrefixStore store) => store.BudgetBytes == 0 ? "no RAM for it" : $"{Gib(bytes)} is over the {Gib(store.BudgetBytes)} budget";
 
-    /// <summary>Parks the live state as the newest entry, after making room for it in RAM (<see cref="MakeRoom"/>);
+    /// <summary>Parks the live state as the newest entry, after making room for it in RAM (<see cref="PrefixStore.MakeRoom"/>);
     /// <paramref name="target"/> (the entry about to be restored) is not evicted. Returns null, or why it is not
     /// parked.</summary>
     private string? ParkLive(PrefixStore store, long bytes, PrefixEntry? target, List<Eviction> evicted, ref PrefixEvent ev,
         CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
-        if (MakeRoom(store, bytes, target, evicted, ct) is { } refusal)
+        if (store.MakeRoom(bytes, target, evicted, ct) is { } refusal)
         {
             return refusal;
         }
@@ -361,53 +361,6 @@ public sealed partial class Session
         ev = ev with { ParkedTokens = snapshot.Length, ParkedBytes = snapshot.Bytes };
         return null;
     }
-
-    /// <summary>Releases what entries that left still hold (<see cref="PrefixStore.ReturnableBytes"/>), then evicts entries (the
-    /// lowest score first, never <paramref name="keep"/>; each time the bytes of the least recently used one), until a park of <paramref name="bytes"/> leaves the commit headroom and the
-    /// available RAM above <see cref="PrefixCacheOptions.CommitReserve"/>. Returns null when it fits, else why not. Throws when <paramref name="ct"/> ends
-    /// the request: no more entries go for it.</summary>
-    internal static string? MakeRoom(PrefixStore store, long bytes, PrefixEntry? keep, List<Eviction> evicted, CancellationToken ct)
-    {
-        ulong need = (ulong)bytes + store.Options.CommitReserve;
-        SystemMemory.Info ram = store.Ram();
-        if (ram.Total == 0)
-        {
-            return null; // unknown (not Windows): the budget is the only bound
-        }
-        // Commit headroom is the hard limit. Our mapped model pages count as available RAM: they are clean, and the OS
-        // takes them back first (the cost is a few SSD reads of cold experts against a prefill).
-        bool Fits(SystemMemory.Info m) => m.CommitAvailable >= need && m.Available + m.SharedWorkingSet >= need;
-        // The collection is worth its pause from some size on, or when it gives what the park lacks.
-        ulong there = Math.Min(ram.CommitAvailable, ram.Available + ram.SharedWorkingSet);
-        if (!Fits(ram) && (ulong)store.ReturnableBytes >= Math.Min((ulong)store.Options.ReleaseDeadBytes, need - there))
-        {
-            store.ReturnDead();
-            ct.ThrowIfCancellationRequested();
-            ram = store.Ram();
-        }
-        while (!Fits(ram) && store.Entries.Any(e => e != keep))
-        {
-            PrefixEntry victim = store.Entries.Where(e => e != keep).MinBy(e => e.LastUsed)!;
-            store.ShrinkTo(store.Bytes - victim.Snapshot.Bytes, keep, EvictionReason.RamPressure, evicted);
-            store.ReturnDead();
-            ct.ThrowIfCancellationRequested();
-            ram = store.Ram();
-        }
-        return Fits(ram) ? null
-            : $"{Gib((long)ram.CommitAvailable)} of commit headroom and {Gib((long)(ram.Available + ram.SharedWorkingSet))} of RAM available, " +
-              $"{Gib(bytes)} needed above the {Gib((long)store.Options.CommitReserve)} reserve";
-    }
-
-    /// <summary>Frees the arrays nothing refers to any more; the heap keeps much of their commit for the next ones.
-    /// Blocking, tens of milliseconds: it moves nothing.</summary>
-    internal static void FreeHostMemory() =>
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: false);
-
-    /// <summary>Returns the memory of evicted entries to the OS now (their arrays are on the large object heap, which
-    /// a normal collection frees but may keep committed). It moves live arrays too, about 0.2 s per GiB of them, and every
-    /// thread waits.</summary>
-    internal static void ReleaseHostMemory() =>
-        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
     private void LogEvictions(List<Eviction> evicted)
     {
