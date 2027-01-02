@@ -70,15 +70,16 @@ internal sealed class MemorySettle : IDisposable
         return Run(TimeSpan.Zero, ct);
     }
 
-    /// <summary>After a plan whose context is short: watches for memory that only now comes back. Not again once nothing
-    /// came.</summary>
+    /// <summary>After a plan whose context is short: watches for memory that only now comes back, as far as the
+    /// limit leaves time. Not again once nothing came.</summary>
     public Outcome WaitForMore(CancellationToken ct)
     {
-        if (_nothingCame)
+        TimeSpan left = (IsLow(_last?.Ram ?? _ram) ? LongestLow : Longest) - _waited;
+        if (_nothingCame || left <= TimeSpan.Zero)
         {
             return default;
         }
-        Outcome o = Run(Watch, ct);
+        Outcome o = Run(left < Watch ? left : Watch, ct);
         _nothingCame = !o.Rose;
         return o;
     }

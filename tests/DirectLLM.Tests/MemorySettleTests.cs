@@ -118,6 +118,33 @@ public class MemorySettleTests
         Assert.InRange(o.Waited.TotalSeconds, 0.25, 0.45);
     }
 
+    /// <summary>A load that has waited as long as it may does not watch after its plan; one with time left does.</summary>
+    [Theory]
+    [InlineData(14.0, 1.0, 3.0, 0.0)] // not little: 3 s
+    [InlineData(3.0, 0.5, 8.0, 0.0)] // little and growing: 8 s
+    [InlineData(3.0, 0.0, 0.0, 1.0)]
+    public void AUsedUpLimitLeavesNoWatch(double start, double perSecond, double waits, double watches)
+    {
+        TimeSpan now = TimeSpan.Zero;
+        bool second = false;
+        MemorySettle.ClockForTest.Value = (t => now += t, () => now);
+        HardwareInfo.RamForTest.Value = () => Ram((ulong)((start + (second && perSecond > 0 ? 1 : 0) + perSecond * now.TotalSeconds) * G));
+        try
+        {
+            using var settle = new MemorySettle(() => false, -1);
+            second = true;
+            Assert.Equal(waits > 0, settle.Wait(default).Rose);
+            Assert.Equal(waits, now.TotalSeconds, 3);
+            Assert.False(settle.WaitForMore(default).Rose);
+            Assert.Equal(waits + watches, now.TotalSeconds, 3);
+        }
+        finally
+        {
+            HardwareInfo.RamForTest.Value = null;
+            MemorySettle.ClockForTest.Value = null;
+        }
+    }
+
     private static SystemMemory.Info Ram(ulong available) => new(available, 32 * G, available, 64 * G, G, G, G);
 
     private static EngineOptions Options(Action<string> log) => new()
