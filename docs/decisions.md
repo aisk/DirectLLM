@@ -57,6 +57,7 @@ Entries keep the option names of their time where they quote a measurement.
 - [Qwen4 decode past 2K follows the expert cache](#qwen4-decode-past-2k-follows-the-expert-cache)
 - [Long prefill of Qwen4](#long-prefill-of-qwen4)
 - [Dropped for Qwen3.5 and Qwen4: chunked DeltaNet, tiered KV, fused prefill mixers](#dropped-for-qwen35-and-qwen4-chunked-deltanet-tiered-kv-fused-prefill-mixers)
+- [A cold KV tier for Qwen4: cheap to read, not built](#a-cold-kv-tier-for-qwen4-cheap-to-read-not-built)
 - [Long-context correctness checks](#long-context-correctness-checks)
 - [No sparse attention for dense models; YaRN and context shift last](#no-sparse-attention-for-dense-models-yarn-and-context-shift-last)
 - [Speculative decoding: auto by default, depth 1](#speculative-decoding-auto-by-default-depth-1)
@@ -1448,7 +1449,29 @@ Reserved tiled buffers or pages bound as separate buffers were weighed; whole bu
 - **Tiered KV for Qwen4.** Moving the raw indexer keys to host RAM would free about 10% of its KV VRAM, about 115 expert slots at 128K, under 1% of decode.
 - **Fused prefill mixers for Qwen4**: they are 0.5% of the prefill's wall time.
 
-**What would change it.** A card with matrix units for the first; consecutive tokens that reuse their selected pools, which would allow a cold K/V tier, for the second.
+**What would change it.** A card with matrix units for the first; for the second, see the [cold K/V tier](#a-cold-kv-tier-for-qwen4-cheap-to-read-not-built), which moves the K/V rows instead of the indexer keys.
+
+## A cold KV tier for Qwen4: cheap to read, not built
+**Decision (2027-01-02).** Qwen4's K/V rows all stay in VRAM. Keeping only the recently selected pools there and the rest in RAM would work for decode, but it buys about a tenth of decode (measured at 64K, where `--vram-limit` stood in for the slots the tier frees at 256K; not run at 256K) for 4 GiB of RAM, a slower prefill and a change to the addressing of the sparse attention, the hold, the spill and q8.
+
+**Why.** A layer selects its 512 pools from its own input, so a missing pool can only be fetched inside that layer, by the GPU itself. That turned out to be cheap: decode misses few pools, and a shader reads them from RAM at the full PCIe rate. What the freed VRAM buys is the weak side.
+
+**Evidence** (Qwen4-35B-A3B fp16, 10 QSA layers, RX 6800, 2027-01-02; selections traced per decoded token, 192 tokens a sample; a pool is 4 tokens, 8 KiB of K/V a layer; the tier is simulated, an LRU over pools that starts with the newest ones):
+
+| Context | Samples | Same pools as the last token | As the last 64 | A 25% tier holds | It misses per token | It frees |
+|---|---|---|---|---|---|---|
+| 16K-18K | 3 | 56-68% | 97-98% | 75-90% | 4.1-10.1 MiB | 0.3 GiB |
+| 60K-64K | 3 | 49-60% | 92-94% | 89-95% | 2.0-4.5 MiB | 0.9 GiB |
+| 128K | 1, looping reply | 54% | 94% | 96% | 1.8 MiB | 1.9 GiB |
+| 250K-252K | 2 | 48-52% | 85-88% | 91-95% | 2.2-3.6 MiB | 3.7 GiB |
+
+- At 250K an eighth of the pools holds 87-91% (3.6-5.2 MiB missed), half of them 95-97%. Another 250K sample whose reply looped lies in the same range (93% at a quarter). One reply touches 16-20% of the pools.
+- Random 4 KiB blocks from a 2 GiB buffer, one dispatch per layer with a barrier between layers (`GpuBench scatter`, GPU time per layer): 25 blocks 9.3 us, 50 15.6 us, 100 28.6 us, 200 54 us, 500 147 us, so 11 to 15 GB/s, against 2.3 to 6.7 us from VRAM. Reading in place and gathering into VRAM cost the same, and so do a write-combined heap and an upload heap. One `CopyBufferRegion` per block is far slower: 318 us for 100 blocks on the compute queue, 205 us on the copy queue with a submission per layer. The 55 to 90 blocks a layer that a 25% tier misses at 250K therefore cost 0.2 to 0.3 ms per token.
+- Prefill pays more: a batch of 512 tokens at 250K selects 30-35% of all pools, of which 0.9-1.2 GiB lie outside the newest quarter: 65 to 86 ms (computed at 14.2 GB/s) for a batch that takes about 540 ms, 12% to 16%. Fetching once per super-batch may cost less; that was not measured.
+- What the slots buy: the same text at 64K with `--vram-limit 14G` against `10.25G` (1300 expert slots, what the tier frees at 256K): 78-82% against 61-66% hits, median 35.9 against 32.1 tok/s, +12% (10 and 5 samples of 128 tokens). The process had a working-set limit of 12 GiB, so these speeds are low and the gain is rough. Without a limit, decode at 128K and at 250K differs by 1.5% only (42.0 and 41.4, [above](#context-size-from-the-decode-estimate)), although the KV takes 2.7 GiB less at 128K.
+- q8 rows free 2.5 GiB at 256K with what is already built.
+
+**What would change it.** A card on which a long context leaves the experts few slots (`dllm plan -c 262144 --vram-limit 12.1G` with 21.7 GiB of RAM free: 2621 slots at the start, 642 with the context full, an estimated 42% hits), contexts past 256K, or a way to fetch for prefill that costs under 5%; each with about 4 GiB of RAM to spare beside the experts. The trace (`qsa-trace`) and the benchmark are on the local branch `qwen4-pool-reuse`.
 
 ## Long-context correctness checks
 **Decision (2026-12-10).** Long context is checked by needle tests at 16K, 32K and the auto ceiling, and by DirectML's fp16 attention against the own kernel at long key counts. DirectML attention needs no key cap.
