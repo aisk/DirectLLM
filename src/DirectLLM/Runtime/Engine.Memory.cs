@@ -316,7 +316,11 @@ public sealed partial class Engine
     private Memory.LayerRebuildMonitor? _rebuild;
 
     /// <summary>The layer rebuild monitor (debug key memory-rebuild; null when off or the model loaded on the CPU).</summary>
-    internal Memory.LayerRebuildMonitor? LayerRebuild => _rebuild;
+    internal Memory.LayerRebuildMonitor? LayerRebuild
+    {
+        get => _rebuild;
+        set => _rebuild = value; // tests
+    }
 
     /// <summary>Rebuilds of the model with another number of GPU layers under memory pressure or after it.</summary>
     internal int LayerRebuilds => (_rebuild?.Fewer ?? 0) + (_rebuild?.More ?? 0);
@@ -398,11 +402,18 @@ public sealed partial class Engine
         }
     }
 
-    /// <summary>At the start of a turn, under the gate: plans for the memory free now and rebuilds when
-    /// <see cref="Memory.MemoryPolicy.RebuildRefusal"/> has no objection.</summary>
-    private void ConsiderRebuild(Memory.RebuildRequest request)
+    /// <summary>At the start of a turn of <paramref name="starting"/>, under the gate: plans for the memory free now and
+    /// rebuilds when <see cref="Memory.MemoryPolicy.RebuildRefusal"/> has no objection. Not while another session replies
+    /// beside a held conversation: the rebuild would end the hold, and the reply would go on in the wrong cache. The request
+    /// stays pending for the next turn.</summary>
+    private void ConsiderRebuild(Memory.RebuildRequest request, Session starting)
     {
         Memory.LayerRebuildMonitor monitor = _rebuild!;
+        if (LiveSessions().Any(s => s != starting && s.InTurn && s.HeldTokens > 0))
+        {
+            _log($"memory: no layer rebuild yet ({request.Reason}): another session replies beside a held conversation");
+            return;
+        }
         if (Placement is not { } live || Model.Memory is not { } governor)
         {
             monitor.Refused(request, "no GPU placement");

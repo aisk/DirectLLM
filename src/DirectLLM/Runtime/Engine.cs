@@ -1196,8 +1196,8 @@ public sealed partial class Engine : IDisposable
     /// (<see cref="EngineFaultedException"/>), and rebuilds a lost
     /// device when <see cref="EngineOptions.AutoRecoverDevice"/> is on (else throws
     /// <see cref="DeviceRemovedException"/> until <see cref="RecoverDevice"/> is called). At the start of a turn
-    /// (<paramref name="turnStart"/>: a session syncs a prompt) it also acts on a pending layer rebuild.</summary>
-    internal void EnsureReady(bool turnStart = false)
+    /// (<paramref name="starting"/>: the session that syncs a prompt) it also acts on a pending layer rebuild.</summary>
+    internal void EnsureReady(Session? starting = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         OnForwardStarting();
@@ -1213,9 +1213,9 @@ public sealed partial class Engine : IDisposable
             }
             RecoverCore();
         }
-        else if (turnStart && _rebuild?.Pending is { } request)
+        else if (starting is not null && _rebuild?.Pending is { } request)
         {
-            ConsiderRebuild(request);
+            ConsiderRebuild(request, starting);
         }
     }
 

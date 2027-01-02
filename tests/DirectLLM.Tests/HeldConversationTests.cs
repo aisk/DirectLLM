@@ -1,6 +1,7 @@
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Runtime;
+using DirectLLM.Runtime.Memory;
 using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.TestSupport;
 using Xunit.Abstractions;
@@ -551,6 +552,47 @@ public class HeldConversationTests(ITestOutputHelper output)
         Assert.Equal((0, PrefixSource.None), (reused, s.LastPrefixSource));
         using Session fresh = engine.CreateSession();
         Assert.Equal(fresh.Sync(a2, out _), logits);
+    }
+
+    /// <summary>A turn of another session does not act on a pending layer rebuild while a reply runs beside a held
+    /// conversation; the first turn after that reply does.</summary>
+    [Fact]
+    public void ARebuildWaitsForAReplyBesideAHeldConversation()
+    {
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using Engine engine = Load(SyntheticModels.Qwen3, log.Enqueue);
+        HeldScenarios.SmallStore(engine);
+        using Session a = engine.CreateSession(), b = engine.CreateSession();
+        b.SideKvRoomForTest = long.MaxValue;
+        int[] h = LongPrompts.Random(engine, 1, 300), p = LongPrompts.Random(engine, 2, 30), q = LongPrompts.Random(engine, 3, 20);
+        b.Sync(h, out _);
+        var monitor = new LayerRebuildMonitor(new MemoryPolicy { Rebuild = true });
+        MemorySnapshot demoted = MemoryGovernorFakes.Idle with
+        {
+            KmtDemoted = MemoryGovernorFakes.GiB, KmtDemotedCritical = MemoryGovernorFakes.GiB,
+        };
+        for (int i = 0; i < monitor.Policy.RebuildSamples; i++)
+        {
+            monitor.OnSample(demoted, 0, 4, 4, headOnGpu: true);
+        }
+        RebuildRequest? request = monitor.Pending;
+        Assert.NotNull(request);
+        int replied = 0;
+        foreach (TokenPiece _ in b.Generate(p, SamplingOptions.Greedy, new GenerationOptions { MaxTokens = 6 }))
+        {
+            if (++replied == 2)
+            {
+                engine.LayerRebuild = monitor; // the pressure came during the reply
+                a.Sync(q, out int _);
+                Assert.Same(request, monitor.Pending);
+                Assert.Single(log, l => l.Contains("no layer rebuild yet"));
+            }
+            Assert.Equal(h.Length, b.HeldTokens);
+        }
+        Assert.True(replied > 2);
+        Assert.Equal((0, h.Length), (b.HeldTokens, b.Kv.Length));
+        a.Sync([.. q, 7], out int _);
+        Assert.Null(monitor.Pending); // considered, and refused on the CPU
     }
 
     /// <summary><see cref="Session.GenerateAsync"/> cancelled beside a held conversation, in its prefill and after its first

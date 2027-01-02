@@ -589,7 +589,7 @@ public sealed partial class Session : IDisposable
     private void BeginForward(bool turnStart = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        _engine.EnsureReady(turnStart);
+        _engine.EnsureReady(turnStart ? this : null);
         if (_generation != _engine.Generation)
         {
             _lastLogits = null;

@@ -76,7 +76,7 @@ With KV first (`EngineOptions.KvFirst`, on by default; the debug key `prefix-hol
 - **Limit.** A held conversation that nobody returned to for 30 minutes (`HoldLimit`) goes through the same steps and frees its VRAM when the engine is idle, never before a request, which would wait for another conversation's write (the memory governor's idle check; a request that arrives meanwhile ends the write before its next block, the file at hand is given up, and the next check goes on from the files written). When neither RAM nor disk takes it, it stays held, and the next try is 30 minutes later; on a hybrid model it loses its last reply only if the write failed after the last rows.
 - **Draft head.** The trunk features the draft head has not read yet are in a store of the model, so the held side takes a copy of its rows along.
 - **Seen.** `GenerationStats`, the request log and `/health` (`held_tokens`, `held_bytes`) give the held tokens and bytes, also without a RAM budget. The `dev` measurement commands run with `prefix-hold=off`.
-- **Ends.** A layer rebuild, an unload and `Clear` end the hold first; device loss drops both states.
+- **Ends.** A layer rebuild, an unload and `Clear` end the hold first; device loss drops both states. A layer rebuild that another session's turn would start waits while a reply runs beside a held conversation, and is considered again at the next turn.
 
 ## Host memory
 
