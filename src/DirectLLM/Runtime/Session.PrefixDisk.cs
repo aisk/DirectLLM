@@ -224,10 +224,6 @@ public sealed partial class Session
 
     // ------------------------------------------------------------------ writes
 
-    /// <summary>The triggers this engine writes on (the debug key, else the scope).</summary>
-    private DiskTriggers Triggers => _engine.Options.Debug.PrefixDiskWrite ??
-        (_engine.Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
-
     /// <summary>After a generation (under the gate): T1, the prompt's stable head (up to its first template mark), and
     /// T2, the position where it diverged from another conversation, when not on disk yet: a readback of their rows and
     /// a job for the writer, or, when they are too large for that, a write once the engine is idle
@@ -239,7 +235,7 @@ public sealed partial class Session
         {
             return;
         }
-        DiskTriggers triggers = Triggers;
+        DiskTriggers triggers = _engine.DiskTriggersInUse;
         int target = 0;
         DiskTriggers why = DiskTriggers.None;
         if ((triggers & DiskTriggers.StableHead) != 0 &&
@@ -393,7 +389,7 @@ public sealed partial class Session
     /// that alternate would be written at every switch, on a hybrid model with a copy of the recurrent states each.</summary>
     private void QueueReturnedTo(PrefixEntry entry, bool first)
     {
-        if (_engine.DiskStore is not { } disk || (Triggers & DiskTriggers.ReturnedTo) == 0 || entry.Snapshot.NoDisk ||
+        if (_engine.DiskStore is not { } disk || (_engine.DiskTriggersInUse & DiskTriggers.ReturnedTo) == 0 || entry.Snapshot.NoDisk ||
             _engine.PrefixStore is not { } store)
         {
             return;
@@ -470,7 +466,7 @@ public sealed partial class Session
     private DiskWriteResult WriteConversation(DiskPrefixStore disk, DiskTriggers trigger, DiskWriteLimits limits)
     {
         static DiskWriteResult Refused(string why) => new(0, -1, why);
-        if ((Triggers & trigger) == 0)
+        if ((_engine.DiskTriggersInUse & trigger) == 0)
         {
             return Refused("conversations are not kept there");
         }
@@ -580,7 +576,7 @@ public sealed partial class Session
         using (_engine.Gate.Enter())
         {
             var saves = new List<UnloadSave>();
-            if (_disposed || _generation != _engine.Generation || (Triggers & DiskTriggers.Unload) == 0)
+            if (_disposed || _generation != _engine.Generation || (_engine.DiskTriggersInUse & DiskTriggers.Unload) == 0)
             {
                 return saves;
             }

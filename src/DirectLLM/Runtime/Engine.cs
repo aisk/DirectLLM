@@ -648,6 +648,10 @@ public sealed partial class Engine : IDisposable
         }
     }
 
+    /// <summary>The triggers this engine writes to disk on (the debug key, else the scope).</summary>
+    internal DiskTriggers DiskTriggersInUse => Options.Debug.PrefixDiskWrite ??
+        (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
+
     /// <summary>The memory governor evicts: whether RAM is so short that nothing may wait for the writer, and the limits of a
     /// write on this thread, which only an idle engine does.</summary>
     private (bool Critical, DiskWriteLimits? Now)? _pressure;
@@ -663,10 +667,8 @@ public sealed partial class Engine : IDisposable
         {
             return;
         }
-        DiskTriggers triggers = Options.Debug.PrefixDiskWrite ??
-            (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
         double rate = PrefixRates.PrefillTokensPerSecond;
-        if ((triggers & DiskTriggers.Evicted) == 0)
+        if ((DiskTriggersInUse & DiskTriggers.Evicted) == 0)
         {
             return;
         }
@@ -809,13 +811,11 @@ public sealed partial class Engine : IDisposable
             return;
         }
         _savedAtUnload = true;
-        DiskTriggers triggers = Options.Debug.PrefixDiskWrite ??
-            (Options.PrefixCacheDiskScope == PrefixDiskScope.Heads ? DiskTriggers.Heads : DiskTriggers.All);
         if (_fault is not null)
         {
             return;
         }
-        bool conversations = (triggers & DiskTriggers.Unload) != 0, prefixes = true;
+        bool conversations = (DiskTriggersInUse & DiskTriggers.Unload) != 0, prefixes = true;
         double rate = PrefixRates.PrefillTokensPerSecond;
         DiskTierOptions o = disk.Options;
         List<UnloadSave> left = LiveSessions().SelectMany(s => s.UnloadSaves(disk)).ToList();
