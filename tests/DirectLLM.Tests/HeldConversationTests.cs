@@ -695,15 +695,9 @@ public class HeldConversationTests(ITestOutputHelper output)
     public void AHeldConversationKeepsItsImage()
     {
         using Engine engine = Load();
-        int width = engine.Config.EmbeddingLength;
         const int Start = 40, Grid = 4;
         int[] text = LongPrompts.Random(engine, 1, 300), more = [.. text, .. LongPrompts.Random(engine, 3, 20)];
-        Prompt With(int[] tokens, ulong key)
-        {
-            var rng = new Random((int)key);
-            float[] rows = [.. Enumerable.Range(0, Grid * Grid * width).Select(_ => rng.NextSingle() - 0.5f)];
-            return new Prompt(tokens, new PromptMedia([new MediaSpan(Start, Grid, Grid, key, () => rows)]));
-        }
+        Prompt With(int[] tokens, ulong key) => LongPrompts.WithImage(engine, tokens, Start, Grid, key);
         (float[] Logits, int Reused, int Next) Run(bool title)
         {
             HeldScenarios.SmallStore(engine);

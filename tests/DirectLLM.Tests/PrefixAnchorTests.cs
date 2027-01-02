@@ -1,3 +1,4 @@
+using DirectLLM.Model;
 using DirectLLM.Runtime;
 using DirectLLM.Runtime.PrefixCache;
 using DirectLLM.TestSupport;
@@ -34,6 +35,15 @@ internal static class LongPrompts
         int[] ids = Random(engine, seed, count);
         ids[^1] = engine.TurnEndTokens.First();
         return ids;
+    }
+
+    /// <summary><paramref name="tokens"/> with an image of <paramref name="grid"/> x <paramref name="grid"/> tokens at
+    /// <paramref name="start"/>: random features, the same for the same <paramref name="key"/>.</summary>
+    public static Prompt WithImage(Engine engine, int[] tokens, int start, int grid, ulong key)
+    {
+        var rng = new Random((int)key);
+        float[] rows = [.. Enumerable.Range(0, grid * grid * engine.Config.EmbeddingLength).Select(_ => rng.NextSingle() - 0.5f)];
+        return new Prompt(tokens, new PromptMedia([new MediaSpan(start, grid, grid, key, () => rows)]));
     }
 }
 
