@@ -2168,11 +2168,24 @@ The long text misses the usual median bound of 1e-3 because both sides round the
 **Why.** What one step gives up can make room for something else: fewer layers for the head, or for the prefill stream. Such a plan asks for as much as the one that failed. And since the head can replace layers, 4 layers with it may take more than 9 without.
 
 ## No output head split between GPU and CPU
-**Decision (2026-12-31).** The output head stays on one device. A head split by rows between the GPU and the CPU was built behind a debug key (branch `split-output-head`, 4608f757, not merged) and dropped before any run on a GPU.
+**Decision (2026-12-31, confirmed 2027-01-02).** The output head stays on one device. A head split by rows, the GPU computing the first ones and the CPU the rest, was built behind a debug key and never run on a real model on a GPU; it is not in the engine.
 
-**Why.** It was meant for Muse Glimmer Q4_K, whose head the 92% plan put on the CPU at 32K. At [95%](#the-budget-share-is-95) the head is on the GPU up to 48K and on the CPU at 64K. What is left is an estimated 6-9% of a token at 32K and above, and only with a smaller KV reserve. None of it was measured.
+**Why.** It would fill the VRAM that the layers leave over when the head, one piece of up to 800 MiB, does not fit. It was meant for Muse Glimmer Q4_K, whose head the 92% plan put on the CPU at 32K; at [95%](#the-budget-share-is-95) it is on the GPU up to 48K. On other cards and models the window is too rare to pay for a second head path, its planner part and logits whose rows are rounded by two devices.
 
-**What would change it.** A model that people run with its head on the CPU, where the split's rows fit in the VRAM the layers leave.
+**Evidence** (computed on 2027-01-02, nothing measured: the planner's plans, then the head's bytes that fit beside them at the CPU's rate less the GPU's and 0.15 ms for one more submission; RAM read at 31 GB/s, VRAM at 130, 300, 300 and 360 GB/s on 4, 6, 8 and 12 GB). The grid is the 26 catalog entries (7 of them MoE, which the split does not cover), the four card sizes, 300 to 1000 MiB held by the desktop in steps of 50, and contexts from 4096, doubling, to the larger of `auto`'s and `auto:agents`' choice: 5910 cells.
+
+| At least 10% faster decode | Cells | Context | Mean gain |
+|---|---|---|---|
+| Qwen3.5-9B Q4_K_M, 6 GB, 450-650 MiB held | 5 of 60 | 4K, 8K | 17% |
+| Qwen3-4B Q4_K_M, 8 GB | 3 of 60 | 32K | 15% |
+| Qwen3-8B Q4_K_M, 8 GB | 1 of 60 | 16K | 11% |
+| Qwen3-1.7B Q8_0, 6 GB | 1 of 60 | 32K | 13% |
+
+- That is 0.2% of the grid, with 22% at most. With RAM at 60 GB/s it is 10 of 6279 cells, 9 of them Qwen3.5-9B on 6 GB. No model gets there on two card sizes.
+- *The window of Qwen3.5-9B at 4K.* Its 32 layers fit without the head from 4832 to 5184 MiB of usable VRAM (`--vram-limit`). Above that the plan puts the head on the GPU and a few layers on the CPU, which is as fast.
+- *Speculation* (Qwen3.5's default) changes none of these figures. A draft reads the head on the CPU again, about 27 ms on Qwen3.5-9B, so by the step model drafts lose there and `auto` decodes plainly, with the split or without.
+
+**What would change it.** A dense model with a vocabulary of 250K rows or more whose head the plan leaves on the CPU at common VRAM sizes (6, 8, 12 or 16 GB, not in a window of 350 MiB).
 
 ## Attention queries stay in fp32
 **Decision (2026-12-30).** Q is no longer rounded to fp16 for small batches, on either device and in every family. Only DirectML's attention takes it in fp16.
