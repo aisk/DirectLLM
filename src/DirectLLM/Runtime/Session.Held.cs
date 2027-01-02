@@ -266,7 +266,8 @@ public sealed partial class Session
     /// <paramref name="positions"/> positions if it can. The held conversation goes through the same steps as any
     /// displaced one (<see cref="KeepOrDrop"/>), and its memory is released. When <paramref name="ct"/> ends its write to
     /// disk it stays held: the request ends there. It also does, without <paramref name="mayDrop"/>, when neither RAM nor
-    /// disk takes it.</summary>
+    /// disk takes it. Not through <see cref="WithHeld"/>, which keeps both states: here the held one is released before the
+    /// temporary KV takes up its work again, and after a failure such as a device loss nothing more runs for it.</summary>
     private void GiveWay(int positions, string why, List<Eviction> evicted, ref PrefixEvent ev, CancellationToken ct,
         bool mayDrop = true)
     {
@@ -446,25 +447,45 @@ public sealed partial class Session
             {
                 _engine.OnForwardFailed(failure);
             }
-            if (_held is null)
+            if (!HeldIsGone && _engine.PrefixStore is { } store && _kv.Length >= store.Options.MinParkTokens)
             {
                 return;
             }
-            if (_engine.IsDeviceLost || _generation != _engine.Generation)
+            try
             {
-                DropHeld(); // gone with the device
+                ReturnOrDropHeld();
             }
-            else if (_engine.PrefixStore is not { } store || _kv.Length < store.Options.MinParkTokens)
+            catch (DeviceRemovedException)
             {
-                try
-                {
-                    ReturnToHeld();
-                }
-                catch (DeviceRemovedException e)
-                {
-                    _engine.OnForwardFailed(e);
-                }
+                // Recorded: the next request recovers the device.
             }
+        }
+    }
+
+    /// <summary>The held conversation went with its device or its model.</summary>
+    private bool HeldIsGone => _engine.IsDeviceLost || _generation != _engine.Generation;
+
+    /// <summary>Under the gate: ends a hold, if there is one, without keeping the temporary state: back to the held
+    /// conversation, or dropped when that is gone (<see cref="HeldIsGone"/>). A device loss is recorded and rethrown.</summary>
+    private void ReturnOrDropHeld()
+    {
+        if (_held is null)
+        {
+            return;
+        }
+        if (HeldIsGone)
+        {
+            DropHeld();
+            return;
+        }
+        try
+        {
+            ReturnToHeld();
+        }
+        catch (DeviceRemovedException e)
+        {
+            _engine.OnForwardFailed(e);
+            throw;
         }
     }
 

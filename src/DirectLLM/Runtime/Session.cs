@@ -380,30 +380,14 @@ public sealed partial class Session : IDisposable
     {
         using (_engine.Gate.Enter())
         {
-            if (_held is not null)
+            try
             {
-                if (_engine.IsDeviceLost || _generation != _engine.Generation)
-                {
-                    DropHeld();
-                }
-                else
-                {
-                    try
-                    {
-                        ReturnToHeld();
-                    }
-                    catch (Exception e)
-                    {
-                        if (e is Gpu.DeviceRemovedException)
-                        {
-                            _engine.OnForwardFailed(e);
-                        }
-                        ClearLive();
-                        throw;
-                    }
-                }
+                ReturnOrDropHeld();
             }
-            ClearLive();
+            finally
+            {
+                ClearLive();
+            }
         }
     }
 
