@@ -456,7 +456,7 @@ public sealed partial class Session
     /// <summary>Where the next prompt of the live conversation likely resumes, as <see cref="SessionSnapshot.ResumeLength"/>.</summary>
     private int LiveResumeLength()
     {
-        int want = _livePromptLength > 0 ? Math.Clamp(_livePromptLength - RecurrentCheckpointTail, 0, _kv.Length) : _kv.Length;
+        int want = SessionSnapshot.ResumeTarget(_livePromptLength, _kv.Length);
         return Math.Max(_kv.SettledLength(want), LiveAnchorAt(want)?.Position ?? 0);
     }
 
@@ -580,18 +580,19 @@ public sealed partial class Session
             {
                 return saves;
             }
-            void Add(HeldState s, bool held)
+            void Add(KvCache kv, int promptLength, bool noDisk, bool returned, bool held)
             {
-                int tokens = s.PromptLength > 0 ? Math.Clamp(s.PromptLength - RecurrentCheckpointTail, 0, s.Kv.Length) : s.Kv.Length;
-                if (tokens > 0 && !s.NoDisk)
+                // An estimate, for the order of the saves and their time: a hybrid state may have to resume before it.
+                int tokens = SessionSnapshot.ResumeTarget(promptLength, kv.Length);
+                if (tokens > 0 && !noDisk)
                 {
-                    saves.Add(new UnloadSave(tokens, s.Returned, limits => WriteAtUnload(disk, held, limits)) { Live = true });
+                    saves.Add(new UnloadSave(tokens, returned, limits => WriteAtUnload(disk, held, limits)) { Live = true });
                 }
             }
-            Add(CurrentState(), held: false);
+            Add(_kv, _livePromptLength, _liveNoDisk, _returned, held: false);
             if (_held is { } h)
             {
-                Add(h, held: true);
+                Add(h.Kv, h.PromptLength, h.NoDisk, h.Returned, held: true);
             }
             return saves;
         }

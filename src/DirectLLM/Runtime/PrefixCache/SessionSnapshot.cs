@@ -114,7 +114,13 @@ internal sealed class SessionSnapshot
     }
 
     /// <summary>Where the next prompt of the conversation likely resumes: the checkpoint before the generation prompt.</summary>
-    public int ResumeLength => SettledLength(PromptLength > 0 ? Math.Max(0, PromptLength - Session.RecurrentCheckpointTail) : Length);
+    public int ResumeLength => SettledLength(ResumeTarget(PromptLength, Length));
+
+    /// <summary>Where the next prompt of a conversation of <paramref name="length"/> tokens likely leaves it: before the end of
+    /// the generation prompt of its last request (<paramref name="promptLength"/>, 0: unknown). The state may have to resume
+    /// before that.</summary>
+    public static int ResumeTarget(int promptLength, int length) =>
+        promptLength > 0 ? Math.Clamp(promptLength - Session.RecurrentCheckpointTail, 0, length) : length;
 
     /// <summary>Whether every layer has its rows from position 0 on, as the disk tier's blocks need.</summary>
     public bool FromStart => Main.Layers.All(l => l.Start == 0);
