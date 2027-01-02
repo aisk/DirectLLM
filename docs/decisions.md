@@ -694,6 +694,16 @@ Qwen4-35B-A3B and Muse Glimmer keep theirs, and so do Qwen3-30B-A3B and Qwen3.5-
 
 The short turn that weighs the context and the batch ([below](#context-and-prefill-batch-weighed-on-a-short-turn)) has the same limit, 7.5 ms for each of its 256 decoded tokens; it was a share too. That changes no plan of the sweep.
 
+**Measured** (2027-01-02, RX 6800, `ctxbench --speculative off --decode 128`, the two contexts of a model in turn, 2 runs each; decode tok/s, old / new context):
+
+| Model | At 2K | At 16K (9B), 7K | At 30K | The new one near full |
+|---|---|---|---|---|
+| Qwen3.5-9B, 32768 / 65536 | 68.4, 69.1 / 69.0, 69.3 | 64.1, 64.1 / 64.4, 64.4 | 61.1, 61.3 / 61.3, 61.4 | 53.0, 53.1 at 62K |
+| Qwen3-8B, 8192 / 16384 | 73.9, 74.5 / 74.7, 74.7 | 66.9, 67.1 / 67.2, 67.2 | | 57.4, 57.5 at 15K |
+| Qwen3-30B-A3B at 8 GiB, 8192 / 16384 | 46.9, 49.2 / 50.9, 50.8 | 64.0, 61.6 / 62.7, 62.4 | | 55.3, 56.5 at 15K |
+
+At equal fill the longer context is as fast; near its end it is 11-14% slower than the old one near its own, 2-2.5 ms a token. The first column of Qwen3-30B-A3B does not count: its shorter context always ran first and read a partly cold file.
+
 **The reading time binds `auto`'s result as well.** `auto:agents` never went below plain `auto`, so on slow plans it took 131072 that is read in 12 minutes (Qwen4-35B-A3B at 7.5 GiB) to 5 hours (Muse Glimmer on the CPU). Past 65536 the limit of 10 minutes now holds for that too: 122880 and 65536 (and less than 131072 for Muse Glimmer on a 24 GiB card).
 
 **Not taken.** A fixed time alone (even 10 ms takes Qwen3.5-9B on the CPU from 32768 to 4096; 52 ms, which would keep it, limits no fast plan). A speed with the context full alone (slower plans have no rule then). A share of the weights' read time (a second notion of a token's time, and a better hit rate would still move it). Adding each saving back in the rule (a patch per change of the estimate). The last context of the model (a plan that depends on history).
@@ -1805,7 +1815,7 @@ No plan changes: five models (Qwen4-35B-A3B with and without its MTP head) at 0 
 | 3 of Qwen3.5-9B of 2027-01-02, to 32K, 128K, 178K (fitted: the 0.52) | -10%, +2%, +7% | -2%, -3%, -1% |
 | New checks, 2027-01-02: Qwen3.5-35B-A3B, Qwen4-35B-A3B to 16K | -13%, -15% | -6%, -9% |
 
-The checks of 2026-12-24 are not blind: the split was changed once after their errors were seen, and the variant was chosen with them in view. The two new ones are: the constants were fixed before those runs. On Qwen3.5-9B's long prompt the other constants alone came out 3%, 8% and 11% high. Its measured time a token grows by 27.6-28.7 us per 1000 keys, the estimate's by 24.6, while both start at 0.8 ms, so its attention was priced too fast. The 0.52 rests on one run of one model. It also prices groups of 1 and 2 at that head dim, which nothing measured. Two later segments each of the 35B models are left out, because their runs started with a cold file (first 16K at 301 and 370 tok/s): Qwen3.5-35B-A3B 0% and +1%, Qwen4-35B-A3B +24% and +12%.
+The checks of 2026-12-24 are not blind: the split was changed once after their errors were seen, and the variant was chosen with them in view. The two new ones are: the constants were fixed before those runs. On Qwen3.5-9B's long prompt the other constants alone came out 3%, 8% and 11% high. Its measured time a token grows by 27.6-28.7 us per 1000 keys, the estimate's by 24.6, while both start at 0.8 ms, so its attention was priced too fast. The 0.52 rests on one run of one model; two later runs of it to 62K came out 1-5% from the estimate. It also prices groups of 1 and 2 at that head dim, which nothing measured. Two later segments each of the 35B models are left out, because their runs started with a cold file (first 16K at 301 and 370 tok/s): Qwen3.5-35B-A3B 0% and +1%, Qwen4-35B-A3B +24% and +12%.
 
 A kernel profile of Qwen4-35B-A3B says 20-25 FLOPs for the recurrence, but expert GEMMs about 1.75x slower than priced. The points cannot tell the two apart, so 75 stands for both. The older segments ran older kernels and are now estimated 3% high on average (rms 8.2%, largest 23%), so the tolerance of Qwen4-35B-A3B's `p2` and `h22` runs and of the dense sweep went up. Other GPUs get these constants on their own calibrated GEMM rate, except `ColdStartSeconds`, a time of the RX 6800.
 
