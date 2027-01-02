@@ -39,7 +39,7 @@ Entries keep the option names of their time where they quote a measurement.
 - [Prefix cache: one eviction score, uses x seconds saved / bytes](#prefix-cache-one-eviction-score-uses-x-seconds-saved--bytes)
 - [Disk prefix cache: files named by content, one folder per model](#disk-prefix-cache-files-named-by-content-one-folder-per-model)
 - [Disk prefix cache: on by default, conversations included](#disk-prefix-cache-on-by-default-conversations-included)
-- [KV cache as int8: measured, not built yet](#kv-cache-as-int8-measured-not-built-yet)
+- [KV cache as int8: an option, off by default](#kv-cache-as-int8-an-option-off-by-default)
 - [Attention in the decode estimate](#attention-in-the-decode-estimate)
 - [Decode attention reads each K/V row once per GQA group](#decode-attention-reads-each-kv-row-once-per-gqa-group)
 - [Host copy of the experts: the mmap while it fits, else the RAM arena](#host-copy-of-the-experts-the-mmap-while-it-fits-else-the-ram-arena)
@@ -679,7 +679,7 @@ Also decided: `--device gpu:N` replaces `--backend` and `--adapter`; the token l
 | Qwen3.5-35B-A3B | 262,144 | 65536 | 59.7 / 56.6 / 47.8 (80%) | 131072: 66% |
 | Qwen4-35B-A3B | 1,048,576 | 131072 | 41.5 / 40.9 / 34.3 (with on-demand KV) | the ceiling |
 
-At these contexts ctxbench decoded within 0-13% of the estimate: Qwen4-35B-A3B 36-41 tok/s from 8K to 127K, Qwen3.5-35B-A3B 51-55 tok/s to 32K and 44.9 at 63K. 131072 is the ceiling because it is the longest context the estimate was checked against. Superseded: the 2026-12-10 rule (10% at half full, ceiling 32768).
+At these contexts ctxbench decoded within 0-13% of the estimate: Qwen4-35B-A3B 36-41 tok/s from 8K to 127K, Qwen3.5-35B-A3B 51-55 tok/s to 32K and 44.9 at 63K. 131072 is the ceiling because it was the longest context the estimate had been checked against; `auto:agents` goes to 262144 ([below](#context-for-code-agents-auton)). Superseded: the 2026-12-10 rule (10% at half full, ceiling 32768).
 
 **Evidence at 262144** (2027-01-02, RX 6800, 14.15 GiB usable, 20-23 GiB of RAM free, `ctxbench --text docs -c 262144 --decode 128 --speculative off`; decode is the median of 6 samples 160 tokens apart, one sample for Qwen4-35B-A3B at 32K; tok/s, estimates in parentheses):
 
@@ -690,7 +690,7 @@ At these contexts ctxbench decoded within 0-13% of the estimate: Qwen4-35B-A3B 3
 
 Windows demoted nothing. Both find the needle in a 262K-token prompt (`HybridMoeFindsTheNeedleAtAGivenContext`): Qwen4-35B-A3B at depths 10% and 50%, Qwen3.5-35B-A3B at 50%; 90% was not run. Qwen3.5-35B-A3B takes 21 minutes to read such a prompt cold, Qwen4-35B-A3B 4.5. The first 32K after a load prefill at 490-509 tok/s against estimates of 936-1229. Decode needs the CPU for the expert misses: beside test suites that took every core it fell to 5-28 tok/s, at 32K as at 250K. With 12.1 GiB of VRAM and 21.7 GiB of RAM free, the slots Qwen4-35B-A3B keeps at a full 256K leave more experts on the host than 75% of the free RAM, so the plan takes the RAM arena and the prefix cache turns off; at 393216 and 12.5 GiB or less no slots are left and prefill falls to about 100 tok/s on the CPU.
 
-**What would change it.** Quantized KV (contexts double), the estimate drifting from ctxbench by more than about 15%, or the estimate checked past 128K.
+**What would change it.** q8 KV chosen by itself (`auto` stays on fp16 rows unless `--kv-type q8` is given), the estimate drifting from ctxbench by more than about 15%, or a decision to follow the check at 262144 with a higher ceiling for plain `auto`.
 
 ## Context for code agents: `auto:N`
 **Decision (2026-12-13).** `--context auto:N` is the goal for code agents; `dllm serve`'s default is `auto:agents` (below; `auto:64K` until 2027-01-02); the app's Context setting is Automatic by default (`auto:agents` when the model loads with the server on, `auto` otherwise). It takes every cost that is paid only as the context fills up to N, takes costs paid from the first token only to reach 32K (choosing the variant with the shortest agent turn), refuses plans under 5 tok/s decode with the context full or 50 tok/s prefill of a cold 20K request (both times 0.8) and warns under 10 and 200. Plain `auto`, `run`, `chat` and the library keep the 75% rule. How it works: [design.md](design.md#context-for-code-agents).
@@ -765,7 +765,7 @@ So the planner goes to N where only the first kind is due, and stops at 32K wher
 - Growing the context after the load: the plan fixes layers and reservations with the full context's KV, so a larger context is a reload.
 - KV of GPU layers in system memory: uploading a layer's KV for every token costs 11 ms a layer at 32K (128 MiB at 11 GB/s, Qwen3-8B).
 
-**What would change it.** Agents that need less (a compaction that keeps their prompt small), q8 KV (more of the goal for free), or users on small cards finding the warn lines too eager.
+**What would change it.** Agents that need less (a compaction that keeps their prompt small), q8 KV chosen by itself (more of the goal for free), or users on small cards finding the warn lines too eager.
 
 ## Agents are told less than the real context, and the number is kept
 **Decision (2026-12-13).** An agent is told the server's context less a sixteenth (1024 to 4096 tokens), in one place for every launch, configuration and snippet (`AgentWindow`). The app has no default window: without a loaded model or a plan it hands out nothing. The context it hands out is a promise the model's next load keeps as a requirement, and an agent that holds a larger window than the model now gives is named until it is restarted ([design.md](design.md#the-agent-window)).
@@ -969,8 +969,8 @@ The aggressive one moves the live arrays, so its pause grows with them, and ever
 
 **What would change it.** Users who do not expect conversations on the disk (then heads only by default), or many models or dense ones for whom 16 GiB is too small.
 
-## KV cache as int8: measured, not built yet
-**Decision (2026-12-13).** An int8 KV cache (int8 rows, one fp16 scale per cached position and KV head, Hadamard rotation as llama.cpp's PR #21038) is not built. It was measured with a kernel benchmark and a simulation; neither of its two gates (speed, quality) passes for every family, and where speed passes, quality does not.
+## KV cache as int8: an option, off by default
+**Decision (2026-12-13).** An int8 KV cache (int8 rows, one fp16 scale per cached position and KV head, Hadamard rotation as llama.cpp's PR #21038) was not built then. It was measured with a kernel benchmark and a simulation; neither of its two gates (speed, quality) passes for every family, and where speed passes, quality does not.
 
 **Built as a setting (2027-01-02).** `--kv-type q8` turns it on; `f16` stays the default, since the gates below still fail. The reason is not speed: for a local agent model, the length of the conversation it can hold matters more than the last point of quality, and q8 halves what a token costs in VRAM, RAM and on disk. It is an option rather than a debug key because that trade is the user's. There is no `auto` value yet: it would mean "q8 where the family passed the gate", and none has. The format is the one measured here, one scale per head, rotated; a model whose head size is not a multiple of 64 keeps fp16 and says so. The cost the help names, another top token at about 2 to 5 of 100 positions, comes from the newer runs (1.6-3.9% on three models, 256 positions a window). The older ones (128 positions, another text) range from 0.8% to 7.8%, and to 10.9% on Qwen4; the Qwen3 and Qwen3.5 MoE models were measured only there, at 6.2-7.8%. The rest of this section is the record of the measurements.
 
@@ -1070,11 +1070,19 @@ The rule, set before the run: per 32 wins a model with at most 0.6 times the fli
 
 With the model file in the page cache the 35B read the prompt in 45 s with either type. Two other q8 runs took 63 s (the second load in one process) and 98 s (after the 9B's runs); a cold file cache is the likely reason, not checked. The test shows that q8 keeps a fact in reach, not that it answers as well as fp16.
 
+**Quality with the built kernels (2027-01-02).** `dllm dev kvq --at 4K,16K --variants type:q8`, 256 scored positions per window, top-1 agreement with fp16 and mean KL:
+
+| Model | 4K | 16K |
+|---|---|---|
+| Qwen3-0.6B Q8_0 | 97.7%, 3.8e-3 | 99.6%, 1.3e-3 |
+| Qwen3.5-9B Q4_K_M | 96.5%, 3.9e-3 | 97.3%, 3.2e-3 |
+| Qwen4-35B-A3B Q4_K_M | 92.6%, 1.6e-2 | 96.1%, 1.2e-2 |
+
 **Not run of the quality gate (2027-01-02).** With the built kernels: the MTP acceptance over a long run, and the recorded agent tasks. So `f16` stays the default.
 
-**The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions). Since 2027-01-02 `attn_group.hlsl` reads q8 rows itself: `attnq8` times the engine's kernels, rotations included, and the draft kernel the table above was measured with (`attn_group_q8.hlsl`, scales in buffers of their own, no rotation) is gone. If q8 KV is dropped, they go, and the tables above stay as its record.
+**The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions). Since the format is built, `kv-sim` is needed only for formats without kernels (K or V alone, a scale per 32 values); the gate runs on `type:q8`. Since 2027-01-02 `attn_group.hlsl` reads q8 rows itself: `attnq8` times the engine's kernels, rotations included, and the draft kernel the table above was measured with (`attn_group_q8.hlsl`, scales in buffers of their own, no rotation) is gone. If q8 KV is dropped, they go, and the tables above stay as its record.
 
-**If it is built.** The design that was measured, for whoever takes it up:
+**The design.** As measured, and as built except for the policy and 4 bits:
 - **Format.** A K or V row is `n_kv_head × head_dim` int8 values and one fp16 scale per KV head: 8.1 bits a value at head dim 128. `score = scale_k × dot(q, k_i8)` costs one multiply per key and head, and the V scale folds into the probability, so dequantizing is almost free in the inner loop. GGML's `q8_0` blocks cost a multiply per 32 values, which is why they were not the first choice.
 - **Rotation.** An orthonormal Walsh-Hadamard transform over the head dimension on Q and K, and on V before the write and once on the attention output. The scores do not change, and a rotated row has no outlier dimensions, which is what lets one scale serve a head. llama.cpp does the same for quantized types when the head dimension divides by 64: K over the largest power of two that divides the head, V over blocks of 64 (`llama-kv-cache.cpp`, d6affb538).
 - **Quantize at the write, attend from the cache**, a batch's own rows included. Then the result does not depend on how the prompt was split into batches as long as the same kernel runs them (two kernels differ by about 1e-6, which now and then moves an int8 a step: synthetic Muse Glimmer, whose layers multiply any difference, 4e-3 in the logits tiled against per head, 8e-5 from fp16 rows; RX 6800, 2027-01-02), a speculative verify row sees what a plain step would, and a restored conversation resumes bit for bit.
@@ -1448,7 +1456,7 @@ Reserved tiled buffers or pages bound as separate buffers were weighed; whole bu
 **Evidence** (RX 6800):
 - `LongContextTests.Qwen3FindsTheNeedle` (slow, 2026-12-10): Qwen3-0.6B, a fact at 10%, 50% and 90% of a 16K and a 32K prompt of the docs, answers at all six (32K: 2.5 minutes with DirectML attention, 8.5 with the per-head kernel).
 - `LongContextTests.Qwen4FindsTheNeedleAtTheAutoCeiling` (slow, 2026-12-12): Qwen4-35B-A3B at 131072, the fact in the middle of a 130,975-token prompt, answers (6.3-6.8 minutes alone).
-- `LongContextTests.EachKvTypeFindsTheNeedles` (slow, needs `DLLM_NEEDLE_CONTEXT`, 2027-01-02): Qwen4-35B-A3B and Qwen3.5-9B at 65536, three facts in one prompt, over fp16 and q8 KV, answers at all twelve ([table](#kv-cache-as-int8-measured-not-built-yet)).
+- `LongContextTests.EachKvTypeFindsTheNeedles` (slow, needs `DLLM_NEEDLE_CONTEXT`, 2027-01-02): Qwen4-35B-A3B and Qwen3.5-9B at 65536, three facts in one prompt, over fp16 and q8 KV, answers at all twelve ([table](#kv-cache-as-int8-an-option-off-by-default)).
 - `DmlAttentionTests.MatchesOwnKernelAtLongContext` (2026-12-10): relative error 1.0e-3 at 16K, 1.6e-3 at 32K and 2.0e-3 at 40K keys with near-flat scores (the worst case for an fp16 sum), against 3-4.5e-4 for one fp16 rounding: growing slowly, no breakdown up to Qwen3's trained length. The test allows 3e-3.
 
 **What would change it.** A failing needle at a length auto picks, or DirectML attention past 40K keys.
