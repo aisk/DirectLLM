@@ -13,22 +13,22 @@ internal sealed partial class DiskPrefixStore
     {
         lock (_jobs)
         {
-            if (_stopping || _queuedBytes + job.HeldBytes > maxQueuedBytes)
+            if (_stopping || _queuedBytes + job.HostBytes > maxQueuedBytes)
             {
                 return false;
             }
             _jobs.Add(job);
-            _queuedBytes += job.HeldBytes;
+            _queuedBytes += job.HostBytes;
             _evictedBytes += EvictedBytes(job);
             Monitor.PulseAll(_jobs);
         }
         return true;
     }
 
-    private static long EvictedBytes(DiskWriteJob job) => job.Trigger == DiskTriggers.Evicted ? job.HeldBytes : 0;
+    private static long EvictedBytes(DiskWriteJob job) => job.Trigger == DiskTriggers.Evicted ? job.HostBytes : 0;
 
     /// <summary>Host bytes of conversations that left the RAM tier and are freed once the writer has written them.</summary>
-    public long EvictedBytesHeld
+    public long EvictedBytesQueued
     {
         get
         {
@@ -132,7 +132,7 @@ internal sealed partial class DiskPrefixStore
                         if (wait <= TimeSpan.Zero || _stopping || _drainNow)
                         {
                             _jobs.Remove(job);
-                            _queuedBytes -= job.HeldBytes;
+                            _queuedBytes -= job.HostBytes;
                             _writing = true;
                             break;
                         }
@@ -165,7 +165,7 @@ internal sealed partial class DiskPrefixStore
                     if (yielded)
                     {
                         _jobs.Add(job); // its files so far are skipped then
-                        _queuedBytes += job.HeldBytes;
+                        _queuedBytes += job.HostBytes;
                     }
                     else
                     {
@@ -556,7 +556,7 @@ internal sealed partial class DiskPrefixStore
             foreach (DiskWriteJob j in taken)
             {
                 _jobs.Remove(j);
-                _queuedBytes -= j.HeldBytes;
+                _queuedBytes -= j.HostBytes;
                 _evictedBytes -= EvictedBytes(j);
             }
             return taken;

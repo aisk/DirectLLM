@@ -291,12 +291,12 @@ public sealed partial class Session
             Trigger = why,
             PrefillTokensPerSecond = _engine.PrefixRates.PrefillTokensPerSecond,
             HasMedia = prompt.Media is not null,
-            HeldBytes = main.Bytes + (draft?.Bytes ?? 0),
+            HostBytes = main.Bytes + (draft?.Bytes ?? 0),
             NotBefore = _engine.PrefixStore.Time.GetUtcNow(),
         };
         if (disk.Enqueue(job) && LastStats is { } stats)
         {
-            stats.DiskQueuedBytes = job.HeldBytes;
+            stats.DiskQueuedBytes = job.HostBytes;
         }
     }
 
@@ -701,7 +701,7 @@ public sealed partial class Session
             NotBefore = notBefore,
             PrefillTokensPerSecond = prefillRate,
             HasMedia = key is not null,
-            HeldBytes = s.Bytes,
+            HostBytes = s.Bytes,
         };
     }
 }

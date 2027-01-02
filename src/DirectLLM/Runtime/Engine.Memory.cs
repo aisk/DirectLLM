@@ -34,7 +34,7 @@ public sealed partial class Engine
             m.Event += e => MemoryEvent?.Invoke(e);
             m.Sampled = OnMemorySample;
             m.HostCache = PrefixStore is null ? null : (bytes, keepNewest) => ReleasePrefixCache(m, bytes, keepNewest);
-            m.HostCacheComing = () => (ulong)(DiskStore?.EvictedBytesHeld ?? 0);
+            m.HostCacheComing = () => (ulong)(DiskStore?.EvictedBytesQueued ?? 0);
             if (m.Policy.Enabled)
             {
                 // Twice per sample interval, so a sample is at most half an interval late; first after IdleAfter.

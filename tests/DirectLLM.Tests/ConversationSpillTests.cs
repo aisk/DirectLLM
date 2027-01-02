@@ -728,7 +728,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         if (what == "idle")
         {
             Assert.Equal((ulong)parked, Evict(ulong.MaxValue, critical: false));
-            Assert.Equal((0, 1, 0L), (store.Count, disk.Nodes.Count, disk.EvictedBytesHeld));
+            Assert.Equal((0, 1, 0L), (store.Count, disk.Nodes.Count, disk.EvictedBytesQueued));
             return;
         }
         using (IEnumerator<TokenPiece> reply = s.Generate([.. LongPrompts.Random(engine, 2, 200), 7], SamplingOptions.Greedy,
@@ -743,13 +743,13 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             }
             else
             {
-                Assert.Equal((0, parked), (store.Count, disk.EvictedBytesHeld));
+                Assert.Equal((0, parked), (store.Count, disk.EvictedBytesQueued));
                 Assert.True(atFile.Wait(30_000)); // that one is being written, this one is queued, and the next comes too late
                 store.Add(snapshot, null, []);
                 Evict(1, critical: false);
                 store.Add(snapshot, null, []);
                 Assert.Equal((ulong)(2 * parked), Evict(ulong.MaxValue, critical: true));
-                Assert.Equal((0, parked), (store.Count, disk.EvictedBytesHeld));
+                Assert.Equal((0, parked), (store.Count, disk.EvictedBytesQueued));
                 Assert.Single(_log, l => l.Contains("1 write to disk dropped"));
                 Assert.Single(_log, l => l.Contains("evicted from RAM are not on disk: RAM is critically short during a reply"));
             }
@@ -758,7 +758,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         release.Set();
         Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
         Assert.False(late);
-        Assert.Equal(0, disk.EvictedBytesHeld);
+        Assert.Equal(0, disk.EvictedBytesQueued);
         Assert.Equal(what switch { "reply" => 1, _ => 0 }, disk.Nodes.Count);
     }
 

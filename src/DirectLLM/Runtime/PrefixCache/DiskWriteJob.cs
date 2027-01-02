@@ -215,7 +215,7 @@ internal sealed class DiskWriteJob
     public Action? Released { get; set; }
 
     /// <summary>Host bytes the job holds (the queue's bound).</summary>
-    public long HeldBytes { get; init; }
+    public long HostBytes { get; init; }
 
     /// <summary>The chain hash at a block boundary, at 0 or at <see cref="Length"/>; 0 (no name) elsewhere.</summary>
     public UInt128 HashAt(int position) => position == 0 ? Root

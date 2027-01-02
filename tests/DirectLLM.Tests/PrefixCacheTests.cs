@@ -188,7 +188,7 @@ public class PrefixStoreTests
     {
         int collected = 0;
         PrefixStore store = new(1024L * Mib, new PrefixCacheOptions { ReleaseDeadBytes = 8L * Mib });
-        store.Return = () => collected++;
+        store.Release = () => collected++;
         store.Ram = () => new SystemMemory.Info(ulong.MaxValue / 4, 1, collected >= collectionsNeeded ? 1UL << 40 : 0, 0, 0, 0);
         var evicted = new List<Eviction>();
         store.Add(Snap(Tokens(0, 1000), 10), null, evicted);
@@ -226,7 +226,7 @@ public class PrefixStoreTests
         store.Add(Snap(Tokens(0, 1000), 10), null, []);
         store.Add(Snap(Tokens(0, 2000), 10), null, []);
         ulong need = 10UL * Mib + store.Options.CommitReserve;
-        store.Return = () => returned++;
+        store.Release = () => returned++;
         store.Ram = () => new SystemMemory.Info(need, 1, need - (ulong)lacking, 0, 0, 0);
         Assert.NotNull(Session.MakeRoom(store, 10L * Mib, store.Newest, [], default));
         Assert.Equal(collections, returned);
@@ -240,7 +240,7 @@ public class PrefixStoreTests
         long held = 10L * Mib + 4 * 1000;
         PrefixStore store = new(1024L * Mib, new PrefixCacheOptions { ReleaseDeadBytes = 8L * Mib })
         {
-            Return = () => returned++, HeldBytes = () => held, Ram = () => new SystemMemory.Info(0, 1, 0, 0, 0, 0),
+            Release = () => returned++, QueuedBytes = () => held, Ram = () => new SystemMemory.Info(0, 1, 0, 0, 0, 0),
         };
         store.Add(Snap(Tokens(0, 1000), 10), null, []);
         store.Add(Snap(Tokens(0, 2000), 10), null, []);
@@ -254,7 +254,7 @@ public class PrefixStoreTests
         long written = held;
         held = 0;
         Assert.Equal(written, store.ReturnableBytes);
-        store.Returned(written); // the writer's own collection
+        store.NoteReleased(written); // the writer's own collection
         store.ReturnDeadOnce(ref ram);
         Assert.Equal((1, 0L), (returned, store.UnreturnedBytes));
     }
@@ -267,7 +267,7 @@ public class PrefixStoreTests
         int returned = 0;
         PrefixStore store = new(1024L * Mib, new PrefixCacheOptions { ReleaseDeadBytes = 8L * Mib })
         {
-            Return = () => returned++,
+            Release = () => returned++,
             Ram = () => new SystemMemory.Info(0, 1, (ulong)returned * 100, 0, 0, 0),
         };
         store.Add(Snap(Tokens(0, 1000), 10), null, []);

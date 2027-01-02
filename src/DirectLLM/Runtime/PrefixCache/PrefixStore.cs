@@ -148,7 +148,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     /// (tests replace them).</summary>
     public Action Collect { get; set; } = Session.FreeHostMemory;
 
-    public Action Return { get; set; } = Session.ReleaseHostMemory;
+    public Action Release { get; set; } = Session.ReleaseHostMemory;
 
     public Func<SystemMemory.Info> Ram { get; set; } = SystemMemory.Query;
 
@@ -163,13 +163,13 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     public long UnreturnedBytes => Interlocked.Read(ref _unreturned);
 
     /// <summary>Host bytes of entries that left and that the disk queue still holds.</summary>
-    public Func<long> HeldBytes { get; set; } = () => 0;
+    public Func<long> QueuedBytes { get; set; } = () => 0;
 
     /// <summary>What <see cref="ReturnDead"/> can return now: not what the disk queue holds.</summary>
-    public long ReturnableBytes => Math.Max(0, UnreturnedBytes - HeldBytes());
+    public long ReturnableBytes => Math.Max(0, UnreturnedBytes - QueuedBytes());
 
-    /// <summary>Another collection returned <paramref name="bytes"/> of them (from any thread).</summary>
-    public void Returned(long bytes) => Interlocked.Add(ref _unreturned, -Math.Min(bytes, UnreturnedBytes));
+    /// <summary>Another collection released <paramref name="bytes"/> of them (from any thread).</summary>
+    public void NoteReleased(long bytes) => Interlocked.Add(ref _unreturned, -Math.Min(bytes, UnreturnedBytes));
 
     /// <summary>Frees the entries that left the store, for the next park to use: a short blocking collection. What the disk
     /// writer still holds stays counted.</summary>
@@ -183,9 +183,9 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     /// takes longer the more there are: only for when RAM is short.</summary>
     public void ReturnDead()
     {
-        Return();
+        Release();
         _dead.RemoveAll(d => !d.Layers.TryGetTarget(out _));
-        Interlocked.Exchange(ref _unreturned, Math.Min(UnreturnedBytes, HeldBytes()));
+        Interlocked.Exchange(ref _unreturned, Math.Min(UnreturnedBytes, QueuedBytes()));
     }
 
     /// <summary>For the memory governor, whose checks repeat while RAM is short: <see cref="ReturnDead"/> when there is
