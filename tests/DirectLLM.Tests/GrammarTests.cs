@@ -191,6 +191,7 @@ public class GrammarGenerationTests(ITestOutputHelper output)
     {
         string path = TestModels.Require(ModelPath(model));
         bool trained = model != "qwen4-tiny";
+        Skip.If(think && trained && !GpuGate.Available, "four replies of up to 3500 tokens take many minutes on the CPU");
         using Engine engine = Engine.Load(path, new EngineOptions
         {
             Context = 4096,
