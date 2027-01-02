@@ -348,6 +348,30 @@ public class HeldConversationTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>A request that takes the held conversation's place parks the temporary state without evicting the entry it is
+    /// about to be restored from.</summary>
+    [Fact]
+    public void TakingTheHeldPlaceKeepsTheEntryToRestore()
+    {
+        using Engine engine = Load(SyntheticModels.Qwen3);
+        PrefixStore store = HeldScenarios.SmallStore(engine);
+        using Session s = engine.CreateSession();
+        int[] e = LongPrompts.Random(engine, 1, 200), h = LongPrompts.Random(engine, 2, 300), t = LongPrompts.Random(engine, 3, 200);
+        s.Sync(e, out _);
+        s.SideKvRoomForTest = 0;
+        s.Sync(h, out _);
+        PrefixEntry entry = Assert.Single(store.Entries);
+        s.SideKvRoomForTest = long.MaxValue;
+        s.Sync(t, out _);
+        Assert.Equal(h.Length, s.HeldTokens);
+
+        store.BudgetBytes = entry.Snapshot.Bytes * 7 / 4; // the held one, or one of the others
+        s.SideKvRoomForTest = 0;
+        s.Sync([.. e, .. LongPrompts.Random(engine, 4, 20)], out int reused);
+        Assert.Equal((PrefixSource.Restored, e.Length, 0), (s.LastPrefixSource, reused, s.HeldTokens));
+        Assert.Contains(entry, store.Entries);
+    }
+
     [Fact]
     public void AReplyThatCannotGrowTakesTheHeldConversationsPlace()
     {

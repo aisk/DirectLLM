@@ -153,7 +153,7 @@ public sealed partial class Session
                 }
                 if (_kv.Length >= store.Options.MinParkTokens)
                 {
-                    ParkCurrent(store, null, evicted, ref ev, ct);
+                    ParkCurrent(store, Target(store, l), evicted, ref ev, ct);
                 }
                 ReturnToHeld();
                 l = Look(store, prompt, media, LiveCommonPrefix(tokens, media), cachePrompt);
