@@ -8,7 +8,7 @@ using DirectLLM.Tokenizer;
 namespace DirectLLM.Cli.Commands;
 
 /// <summary><c>dllm dev kvq</c>: the quality of an int8 KV cache, simulated or real (<c>--kv-type q8</c>), against fp16 (docs/decisions.md,
-/// "KV cache as int8: measured, not built yet"). The model is loaded once per variant, a value of the debug key kv-sim or <c>type:q8</c> (fp16
+/// "KV cache as int8: an option, off by default"). The model is loaded once per variant, a value of the debug key kv-sim or <c>type:q8</c> (fp16
 /// first, as the reference); each run reads the same text (the repository's docs in path order) teacher-forced and
 /// scores the windows of <c>--positions</c> tokens that end at each <c>--at</c> key count: top-1 agreement with fp16
 /// and the KL divergence of the variant from it. With <c>--needle</c> it then asks for a fact planted at 10%, 50% and

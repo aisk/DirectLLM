@@ -1,4 +1,4 @@
-// Simulated int8 KV rows (docs/decisions.md, "KV cache as int8: measured, not built yet"; debug key kv-sim): rows
+// Simulated int8 KV rows (docs/decisions.md, "KV cache as int8: an option, off by default"; debug key kv-sim): rows
 // [pos0, pos0 + n) of an fp16 K or V cache are replaced in place by what an int8 cache with one fp16 scale per row and
 // KV head would give back (or one scale per `block` values of the head): optionally rotated by the orthonormal Walsh-Hadamard matrix over blocks of ROT values
 // (llama.cpp #21038), scaled by the block's max|x| / 127 (rounded to fp16), rounded to int8, scaled back and rotated back (H is its

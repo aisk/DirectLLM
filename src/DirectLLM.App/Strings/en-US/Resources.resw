@@ -1803,7 +1803,7 @@ Result:
     <value>Conversation memory format</value>
   </data>
   <data name="Settings_KvTypeHint.Text" xml:space="preserve">
-    <value>f16 (the default) or q8: q8 takes about half the memory for the same conversation length, but the most likely token differed at about 2 to 5 of 100 positions in our measurements (more on some models), and the speed can change either way. Applies from the next load</value>
+    <value>f16 (the default) or q8: q8 takes about half the memory for the same conversation length, but the most likely token differed at fewer than 1 to about 7 of 100 positions in our measurements, depending on the model, and the speed can change either way. Applies from the next load</value>
   </data>
   <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
     <value>Conversation memory format</value>

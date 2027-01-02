@@ -178,7 +178,7 @@ internal sealed record DebugOptions
     public ProfileMode Profile { get; init; } = ProfileMode.Off;
 
     /// <summary>Simulated int8 KV rows on the GPU (<see cref="Gpu.GpuKernels.KvSimulation"/>;
-    /// docs/decisions.md, "KV cache as int8: measured, not built yet"): none by default.</summary>
+    /// docs/decisions.md, "KV cache as int8: an option, off by default"): none by default.</summary>
     public Gpu.KvSimulation KvSimulation { get; init; }
 
     /// <summary><c>dllm run</c>: print the hidden-state checksums of every block.</summary>
