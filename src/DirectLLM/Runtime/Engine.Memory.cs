@@ -323,9 +323,6 @@ public sealed partial class Engine
         set => _rebuild = value; // tests
     }
 
-    /// <summary>Rebuilds of the model with another number of GPU layers under memory pressure or after it.</summary>
-    internal int LayerRebuilds => (_rebuild?.Fewer ?? 0) + (_rebuild?.More ?? 0);
-
     /// <summary>The decode speed of a finished reply: the layer rebuild's guard.</summary>
     internal void RecordDecode(GenerationStats stats)
     {

@@ -69,9 +69,6 @@ internal sealed class MtpSpeculator : IHiddenSink, IDisposable
     /// <summary>The MTP layer's KV cache.</summary>
     public KvCache Kv => _kv;
 
-    /// <summary>Trunk feature rows kept for the next draft step.</summary>
-    public int PendingRows => _count;
-
     public void Reserve(int positions) => _kv.Reserve(positions);
 
     public void Accept(HiddenState hidden, int pos0)

@@ -245,7 +245,7 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     /// with it.</summary>
     public SnapshotIdentity? Identity { get; init; }
 
-    public void Remove(PrefixEntry entry)
+    private void Remove(PrefixEntry entry)
     {
         if (_entries.Remove(entry))
         {
@@ -322,9 +322,6 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
             }
         }
     }
-
-    /// <summary>Whether a live conversation holds <paramref name="anchor"/>.</summary>
-    public bool IsLive(PrefixAnchor anchor) => _live.ContainsKey(anchor);
 
     /// <summary>Remembers that a lookup found KV up to the prefix named <paramref name="hash"/> but no anchor near it:
     /// the next prefill that passes through it takes one (<see cref="AnchorKind.Wanted"/>).</summary>
