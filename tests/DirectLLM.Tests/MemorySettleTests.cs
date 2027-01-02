@@ -154,7 +154,8 @@ public class MemorySettleTests
         CacheDirectory = Path.Combine(Path.GetTempPath(), $"dllm-no-cache-{Guid.NewGuid():N}"), Log = log,
     };
 
-    /// <summary>A load plans with the RAM after the wait; one with steady RAM that is too little says so, once. RAM, clock and
+    /// <summary>A load plans with the RAM after the wait; one with steady RAM that is too little watches
+    /// for more every time, and says so once. RAM, clock and
     /// costs (a cache folder that is not there) are the same on every PC.</summary>
     [Fact]
     public void ALoadPlansWithTheMemoryThatCameBack()
@@ -207,7 +208,7 @@ public class MemorySettleTests
             Assert.Contains("of 32.0 GiB RAM were free", warning);
             Assert.Equal(MemorySettle.Watch, now - begin);
 
-            // The same model again in this process: neither.
+            // The same model again in this process: it watches again, and does not warn again.
             log.Clear();
             begin = now;
             using (Engine engine = Engine.Load(SyntheticModels.Granite, Options(log.Add)))
@@ -215,7 +216,17 @@ public class MemorySettleTests
                 Assert.Equal(131072, engine.ContextSize);
             }
             Assert.DoesNotContain(log, l => l.Contains("the context is"));
-            Assert.Equal(begin, now);
+            Assert.Equal(MemorySettle.Watch, now - begin);
+
+            // And when the memory of what was unloaded comes back late, it plans with that.
+            begin = now;
+            HardwareInfo.RamForTest.Value = () => Ram(little + (ulong)(2.5 * G * Math.Max(0, (now - begin).TotalSeconds - 0.5)));
+            log.Clear();
+            using (Engine engine = Engine.Load(SyntheticModels.Granite, Options(log.Add)))
+            {
+                Assert.Equal(262144, engine.ContextSize);
+            }
+            Assert.Single(log, l => l.Contains("giving memory back"));
         }
         finally
         {

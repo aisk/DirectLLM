@@ -409,18 +409,14 @@ public sealed partial class Engine : IDisposable
             }
             CameBack(settle?.Wait(ct));
             string? shortContext = null;
-            string model = Path.GetFullPath(path).ToUpperInvariant();
-            if (!s_warnedShortContext.ContainsKey(model))
+            _build = _build with
             {
-                _build = _build with
-                {
-                    OnContextChosen = warning => shortContext = warning, MemoryCameBack = () => CameBack(settle?.WaitForMore(ct)),
-                };
-            }
+                OnContextChosen = warning => shortContext = warning, MemoryCameBack = () => CameBack(settle?.WaitForMore(ct)),
+            };
             (Model, Placement) = BuildModel(options.Device, GpuFallback.Auto);
             // Rebuilds after the load are not the load's to cancel, and do not wait.
             _build = _build with { Cancellation = default, OnContextChosen = null, MemoryCameBack = null };
-            if (shortContext is not null && s_warnedShortContext.TryAdd(model, true))
+            if (shortContext is not null && s_warnedShortContext.TryAdd(Path.GetFullPath(path).ToUpperInvariant(), true))
             {
                 LogWarning(shortContext);
             }
