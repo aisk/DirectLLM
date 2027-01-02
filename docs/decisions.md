@@ -2003,6 +2003,21 @@ Per-layer partitions (under 2 x layers x k slots) have a hit curve of their own 
 
 **Refuted**: the curve in slots per pick, `1 - exp(-0.44 s / k)`, fitted to Qwen3-30B-A3B on 2026-12-24. It is 8 to 20 points high on the two models with flatter routing, and it hit more just under the threshold than the global cache just above it, so the planner could prefer fewer slots.
 
+**Not taken yet: the family's curve for partitions.** It fits best and needs no constant, but it would cut contexts where it is furthest off (39 of 1056 plans change, 12 get a shorter context, among them Qwen4-35B-A3B's `auto` at 6.5 and 8 GiB, 65536 to 16384). Measured on Qwen4-35B-A3B (2027-01-02, RX 6800, `ctxbench --speculative off --decode 256`, KV first off, 24 GiB of RAM free; 8 GiB two runs, 6.5 GiB one; tok/s):
+
+| `--vram-limit` | Context | Prefill to 3800 | Decode at 3800 | At 15K | At 63K | Turn of 3800 + 256 |
+|---|---|---|---|---|---|---|
+| 8G | 4096 | 1165, 1234 | 40.0, 43.0 | | | 9.3 s |
+| | 16384 | 1256, 1269 | 34.2, 41.0 | 55.3, 48.4 | | 9.8 s |
+| | 65536 | 1240, 1239 | 38.0, 39.2 | 55.2, 46.2 | 34.9, 35.2 | 9.7 s |
+| 6.5G | 4096 | 1246 | 36.3 | | | 10.1 s |
+| | 16384 | 766 | 35.5 | 46.7 | | 12.2 s |
+| | 65536 | 341 | 39.4 | 53.7 | 33.8 | 17.6 s |
+
+At 8 GiB 65536 keeps the context rule: 84% of the decode at 4096 when full, and an equal turn. The cut would be wrong.
+
+**Known exception.** At 6.5 GiB 65536 keeps the decode rule (93%), but its short turn takes 17.6 s where the rule allows 13.5, by one run. `auto` takes it all the same, and it stays, since a long context is worth more than a fast start there. The prefill estimate is not the cause (325 tok/s against 341 measured). By a replay of the planner the 4096 plan that the rule compares with gets a batch of 512 when KV first is on, and an estimated turn of 19.6 s, so a slow long plan passes beside it; the run above had KV first off, where that plan gets a larger batch.
+
 ### The direct decode readback in the estimate
 **Decision (2027-01-02).** The decode estimate was fitted to the copies. A decode layer with cached experts and CPU misses now costs less by what the calibration measured between the two candidates of `decode-readback` (`KernelChoices.ReadbackSavedSeconds`; 21.4 us a layer on the RX 6800). Every GPU gets its own figure; where a load copies, or nothing was timed, nothing is saved.
 
