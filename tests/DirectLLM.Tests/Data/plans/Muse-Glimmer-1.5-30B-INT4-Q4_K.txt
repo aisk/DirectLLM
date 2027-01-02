@@ -261,7 +261,7 @@ cpu agents-kv-first: 65536 Slow mtp=False 0/52 head=False experts=on CPU #E55210
 24G context: 131072
 24G context-batch: 131072 batch 512
 24G agent: 131072 Ok mtp=False 52/52 head=True experts=on CPU #13C0646A2C67DA47
-24G agents-kv-first: 114688 Ok mtp=False 52/52 head=True experts=on CPU #CDE6B3C7F3AA47CE
+24G agents-kv-first: 122880 Ok mtp=False 52/52 head=True experts=on CPU #EDE61943860254FC
 8G-ram8 ctx4k: 28/52 head=False experts=on CPU #6F8C7DDC5922038B
 8G-ram8 mtp: 28/52 head=False experts=on CPU #6F8C7DDC5922038B
 8G-ram8 ctx32k-b512: 26/52 head=False experts=on CPU #9458443D492E1DA4

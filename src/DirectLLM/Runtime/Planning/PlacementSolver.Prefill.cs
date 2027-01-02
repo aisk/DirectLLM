@@ -273,6 +273,10 @@ internal static partial class PlacementSolver
                     }
                     t += new PrefillTerms(0, 0, 0, mapped * k.ColdTouchSecondsPerByte);
                 }
+                if (cold && g == position && count > 0)
+                {
+                    t += new PrefillTerms(k.ColdStartSeconds, 0, 0, 0);
+                }
                 // Route-ahead: in a super-batch of two or more sub-batches, the later sub-batches' token mixers run
                 // while the CPU resolves the first one's routes and the copy queue uploads its experts.
                 bool ahead = o.Debug.RouteAhead && p.ExpertCopyQueue && group > maxBatch && uploads > 0;
@@ -384,7 +388,8 @@ internal readonly record struct PrefillTerms(double Gemm, double Attention, doub
 internal sealed record PrefillConstants
 {
     /// <summary>The rate of the prefill matmuls against the calibrated GEMM (one Q4_K matmul of 256 tokens on the chosen
-    /// path) at a large batch: the model's own shapes run faster than the calibration's.</summary>
+    /// path) at a large batch: the model's own shapes run faster than the calibration's (Qwen3-8B, 2026-12-24). A ratio of two GEMMs, so other GPUs
+    /// get it on their own calibrated rate.</summary>
     public required double GemmScale { get; init; }
 
     /// <summary>Rows at which a dense weight's GEMM runs at half the rate (rate x rows / (rows + this)): the batch.</summary>
@@ -404,8 +409,12 @@ internal sealed record PrefillConstants
     /// of 8 from its ctxbench segments) ...</summary>
     public required double TiledShare { get; init; }
 
-    /// <summary>... and at head dim 256 (Qwen3.5 and Qwen4: 1.36-1.40x the grouped kernel).</summary>
+    /// <summary>... at head dim 256 with groups of 8 (Qwen3.5-35B-A3B and Qwen4-35B-A3B) ...</summary>
     public required double TiledShare256 { get; init; }
+
+    /// <summary>... and with groups of 4 (Qwen3.5-9B: its ctxbench segments to 178K, whose time per token grows
+    /// 27.6-28.7 us per 1K keys).</summary>
+    public required double TiledShare256Group4 { get; init; }
 
     /// <summary>Share of the grouped kernel with groups of 4 (Qwen3-8B: 3.1 TFLOP/s, the earlier fit) ...</summary>
     public required double GroupedShare { get; init; }
@@ -450,6 +459,11 @@ internal sealed record PrefillConstants
     /// of the file for the first time).</summary>
     public required double ColdUploadShare { get; init; }
 
+    /// <summary>Seconds the first segment after a load costs on the GPU beyond its kernels, once (0.05-0.09 s on
+    /// Qwen3-8B and Qwen3.5-9B, warm shader cache). Not calibrated: another GPU or driver gets this figure, which is
+    /// a few percent of a first segment of 2K tokens and nothing of a later one.</summary>
+    public required double ColdStartSeconds { get; init; }
+
     /// <summary>Share of the calibrated CPU expert rate (<see cref="CostModel.CpuExpertFlops"/>) a prefill batch
     /// reaches: the calibration gives every expert 16 rows, a batch's rows are skewed over the experts and leave
     /// remainders that run one row at a time. 0.80 on both Qwen3-30B-A3B and Qwen3.5-35B-A3B at experts=cpu,
@@ -484,14 +498,16 @@ internal sealed record PrefillConstants
     public required double StreamPassSeconds { get; init; }
 
     /// <summary>FLOPs (at the calibrated GEMM rate) per float of a recurrent layer's state and token: the Gated DeltaNet
-    /// recurrence runs token by token within a batch.</summary>
+    /// recurrence runs token by token within a batch. Fitted to Qwen3.5-9B, which has no routed experts to hide it; a
+    /// kernel profile of Qwen4-35B-A3B says 20-25, so it carries costs of these layers that nothing else prices. Other
+    /// GPUs scale it by their GEMM rate, which need not follow a token-by-token kernel.</summary>
     public required double RecurrentFlopsPerState { get; init; }
 
     /// <summary>The share of the calibrated GEMM rate the own <paramref name="kernel"/> reaches on the shape (DirectML
     /// attention is priced as the own kernel it replaces).</summary>
     public double AttentionShare(PrefillAttentionKernel kernel, int headDim, int group) => kernel switch
     {
-        PrefillAttentionKernel.Tiled => headDim > 128 ? TiledShare256 : TiledShare,
+        PrefillAttentionKernel.Tiled => headDim <= 128 ? TiledShare : group >= 8 ? TiledShare256 : TiledShare256Group4,
         PrefillAttentionKernel.Grouped => group >= 8 ? GroupedShare8 : GroupedShare,
         PrefillAttentionKernel.PerHead => PerHeadShare,
         PrefillAttentionKernel.Sparse => SparseShare,
@@ -512,12 +528,13 @@ internal sealed record PrefillConstants
     /// <summary>The constants fitted on the RX 6800 (see the type's summary).</summary>
     public static readonly PrefillConstants Fitted = new()
     {
-        GemmScale = 2.0,
+        GemmScale = 2.3,
         GemmHalfRows = 7,
         ExpertGemmScale = 3.4,
         ExpertHalfRows = 17,
         TiledShare = 0.7,
         TiledShare256 = 0.6,
+        TiledShare256Group4 = 0.52,
         GroupedShare = 0.35,
         GroupedShare8 = 0.49,
         PerHeadShare = 0.08,
@@ -528,9 +545,10 @@ internal sealed record PrefillConstants
         RetainShare = 0.75,
         RetainExponent = 2.6,
         ColdUploadShare = 0.8,
+        ColdStartSeconds = 0.085,
         CpuExpertShare = 0.8,
         ColdTouchSecondsPerByte = 52e-12,
-        RecurrentFlopsPerState = 120,
+        RecurrentFlopsPerState = 75,
         RouteReadbackSeconds = 1e-3,
         CopyQueueOverlap = 0.24,
         RouteAheadOverlap = 0.26,

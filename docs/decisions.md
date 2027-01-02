@@ -1793,21 +1793,26 @@ The first segment after a load was 20% and 37% over the measurement, and only it
 | Qwen3.5-35B-A3B (check) | 0+512 | 116.2 | +37% | +3% |
 | Qwen3.5-35B-A3B (check) | 576+1472 | 156.3 | 0% | 0% |
 
-No plan changes: five models (Qwen4-35B-A3B with and without its MTP head) at 0 to 15.2 GiB of VRAM in half-GiB steps and 12 or 24 GiB of RAM, with the automatic, the agent's and a fixed 16K context (1152 plans). The other points of that day (`PrefillEstimateFitTests.Points`) stay as they were, up to 19% low on long segments.
+No plan changes: five models (Qwen4-35B-A3B with and without its MTP head) at 0 to 15.2 GiB of VRAM in half-GiB steps and 12 or 24 GiB of RAM, with the automatic, the agent's and a fixed 16K context (1152 plans).
 
-**A further refit is held back (2026-12-24).** 31 ctxbench segments of that day (`PrefillEstimateFitTests.Points`; 14 fitted, 17 checks, among them the three of Qwen4-35B-A3B, two of those from a build of the day before) against the estimate, rms / largest error:
+**Refit to the kernels of 2026-12-24 (in the code since 2027-01-02).** Long segments came out 11-19% low on Qwen3.5-9B, Qwen3.5-35B-A3B and Qwen4-35B-A3B. The term they share is the Gated DeltaNet recurrence: 75 FLOPs per state float instead of 120. `GemmScale` is 2.3 (was 2.0), and the first segment after a load costs 85 ms more (`ColdStartSeconds`). Attention at head dim 256 with groups of 4 (Qwen3.5-9B) has a share of its own, 0.52 instead of the 0.6 of groups of 8 (`TiledShare256Group4`). Errors of the estimate over `PrefillEstimateFitTests.Points`, rms / largest:
 
-| Points | CPU experts at the matmul's rate | At their own (in the code) | With the refit (held) |
-|---|---|---|---|
-| 14 fitted | 8.9% / 20% | 7.1% / 16% | 5.6% / 15% |
-| 14 checks | 13.2% / 37% | 8.9% / 19% | 5.6% / 12% |
-| 3 of Qwen4-35B-A3B | +3%, +3%, -15% | the same | 0%, +6%, -5% |
+| Points | Before | After |
+|---|---|---|
+| 14 fitted | 7.1% / 16% | 5.6% / 15% |
+| 14 checks of the same day, Qwen3 and Qwen3.5 | 8.9% / 19% | 5.6% / 12% |
+| 3 of Qwen4-35B-A3B | +3%, +3%, -14% | 0%, +6%, -4% |
+| 3 of Qwen3.5-9B of 2027-01-02, to 32K, 128K, 178K (fitted: the 0.52) | -10%, +2%, +7% | -2%, -3%, -1% |
+| New checks, 2027-01-02: Qwen3.5-35B-A3B, Qwen4-35B-A3B to 16K | -13%, -15% | -6%, -9% |
 
-The checks are not blind: the split was changed once after their errors were seen, and the variant was chosen with them in view. Only new runs test the fit.
+The checks of 2026-12-24 are not blind: the split was changed once after their errors were seen, and the variant was chosen with them in view. The two new ones are: the constants were fixed before those runs. On Qwen3.5-9B's long prompt the other constants alone came out 3%, 8% and 11% high. Its measured time a token grows by 27.6-28.7 us per 1000 keys, the estimate's by 24.6, while both start at 0.8 ms, so its attention was priced too fast. The 0.52 rests on one run of one model. Two later segments each of the 35B models are left out, because their runs started with a cold file (first 16K at 301 and 370 tok/s): Qwen3.5-35B-A3B 0% and +1%, Qwen4-35B-A3B +24% and +12%.
+
+A kernel profile of Qwen4-35B-A3B says 20-25 FLOPs for the recurrence, but expert GEMMs about 1.75x slower than priced. The points cannot tell the two apart, so 75 stands for both. The older segments ran older kernels and are now estimated 3% high on average (rms 8.2%, largest 23%), so the tolerance of Qwen4-35B-A3B's `p2` and `h22` runs and of the dense sweep went up. Other GPUs get these constants on their own calibrated GEMM rate, except `ColdStartSeconds`, a time of the RX 6800.
+
+**Plan changes**: 19 of 1056 (eight models at 0 to 16 GiB in half-GiB steps, 12 and 24 GiB of RAM, `auto` and `auto:agents`), all in agent plans, by the reading time of 10 minutes: 13 of the 35B models reach 4096 to 20480 tokens further, some with another batch, and the 6 of Qwen3.5-9B go from 184320 to 176128. By its measured speeds 184320 takes 10.3 minutes to read and 176128 9.6, so the longer one broke the limit. On the RX 6800 that is the only default that moves. With the 75% rule alone two plans had got a shorter context without such a reason.
 
 ### Estimate changes held back
-Measured on 2026-12-24 and built on the local branch `planner-refit-ab`; the plans they change are counted over 1152 inputs of our five models. A shorter context counts as a loss, which no A/B of speed can settle, so all three wait for a context rule that keeps the context when only the estimate got better ([roadmap](roadmap.md#performance)).
-- **The prefill refit**: the Gated DeltaNet recurrence at 75 FLOPs per state float instead of 120, `GemmScale` 2.3 instead of 2.0, 85 ms once after a load. Without it long segments are 11-19% low. It takes Qwen3-8B at 5.5 GiB from a context of 8192 to 4096, and Qwen3.5-9B's agent plan at 4 GiB from 22 GPU layers to 19 for twice the context.
+Measured on 2026-12-24; both wait for a run on the GPU.
 - **The hit rate of per-layer partitions**, `1 - exp(-0.44 s / k)` for s slots a layer: Qwen3-30B-A3B's decode at `--vram-limit 3G` is estimated 21-27% high, 4-9% with it. It changes 43 plans at 4 to 10 GiB, 9 of them to a shorter context, among them Qwen4-35B-A3B's agent plan at 6 GiB (65536 to 32768).
 - **The direct decode readback's saving** (the calibrated 21.4 us a layer on the RX 6800): it helps at the measured hit rates (4% rms against 5% after the first segment), not at the estimated ones, and makes the first segment after a load worse, whose extra cost the decode estimate does not model; that comes first. It changes 57 plans, 30 of them to a shorter context: Qwen3-30B-A3B's automatic one from 16384 to 8192 at 10 to 15.2 GiB.
 

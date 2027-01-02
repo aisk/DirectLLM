@@ -105,7 +105,7 @@ public class AgentContextTests
         }
         Assert.Equal((32768, 65536), (Of(KvFormats.F16, 12).ContextSize, Of(KvFormats.Q8Head, 12).ContextSize));
         PlanOptions f16 = Of(KvFormats.F16, 48), q8 = Of(KvFormats.Q8Head, 48);
-        Assert.Equal((102400, 94208), (f16.ContextSize, q8.ContextSize));
+        Assert.Equal((102400, 98304), (f16.ContextSize, q8.ContextSize));
         Assert.StartsWith("auto:agents: the largest within the reading time; ", q8.ContextNote);
     }
 

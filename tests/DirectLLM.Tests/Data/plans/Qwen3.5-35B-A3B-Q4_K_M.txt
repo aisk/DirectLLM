@@ -352,7 +352,7 @@ cpu agents-kv-first: 32768 Slow mtp=False 0/40 head=False experts=on CPU #DCC64A
 14G-ramlimit6 context: 65536
 14G-ramlimit6 context-batch: 65536 batch 1024
 14G-ramlimit6 agent: 65536 Ok mtp=False 40/40 head=True experts=cached (5354 slots) #032A7782091D5F33
-14G-ramlimit6 agents-kv-first: 176128 Ok mtp=False 40/40 head=True experts=cached (5339 slots) #B75DB33B3F712A2B
+14G-ramlimit6 agents-kv-first: 180224 Ok mtp=False 40/40 head=True experts=cached (5339 slots) #6E73FA311D8C2D1B
 6G-uma ctx4k: 40/40 head=True experts=cached (1229 slots) #01B3673492B31FBD
 6G-uma mtp: 40/40 head=True experts=cached (1229 slots) #01B3673492B31FBD
 6G-uma ctx32k-b512: 40/40 head=True experts=cached (1187 slots) #94CEEC53CF0C4B76

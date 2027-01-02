@@ -9,7 +9,8 @@ using static DirectLLM.TestSupport.PlannerInputs;
 namespace DirectLLM.Tests;
 
 /// <summary>The prefill estimate (<see cref="PlacementSolver.PrefillOf"/>, <see cref="PrefillConstants.Fitted"/>)
-/// against the ctxbench segments it was fitted to: RX 6800, the measured cost model (<see cref="Measured"/>), each run's
+/// against ctxbench segments: the runs of 2026-12-24 (<see cref="Points"/>), half of them fitted, and the older ones
+/// the constants were first fitted to: RX 6800, the measured cost model (<see cref="Measured"/>), each run's
 /// context, prefill batch, super-batch, attention kernel and expert slots. A first segment from position 0 is estimated
 /// with the expert cache empty (ctxbench loads without hot experts). Runs:
 /// <list type="bullet">
@@ -53,8 +54,12 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         /// <summary>The run "p2 q4 b512" (batch-major 512, measured once) ran its segments after the first 12-16% faster
         /// than the estimate, the sweep's batch-major 512 of the same model at 16K (shared card) 14% slower: batch-major
         /// small batches spread that much between runs.</summary>
-        public double Tolerance => Shared ? SharedTolerance
-            : Run == "p2 q4 b512" || Run.StartsWith("h22", StringComparison.Ordinal) ? SpreadTolerance : CleanTolerance;
+        /// <remarks>The constants now follow the kernels of 2026-12-24 (<see cref="Points"/>), so the runs of older
+        /// ones are a looser check: Qwen4's of the day before the copy queue and its smallest cache come out up to 23%
+        /// high, a dense one of the sweep 17%.</remarks>
+        public double Tolerance => Shared || Model == Q4 && (Run.StartsWith("p2", StringComparison.Ordinal) ||
+                Run.StartsWith("h22", StringComparison.Ordinal)) ? SharedTolerance
+            : Run.StartsWith("sweep", StringComparison.Ordinal) || Run.StartsWith("h22", StringComparison.Ordinal) ? SpreadTolerance : CleanTolerance;
     }
 
     internal static readonly Segment[] Segments =
@@ -268,7 +273,7 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
     ];
 
     /// <summary>Tolerance of <see cref="Points"/>.</summary>
-    public const double PointTolerance = 0.2;
+    public const double PointTolerance = 0.16;
 
     /// <summary>The cost model of the calibration the <see cref="Points"/> ran with (RX 6800, Ryzen 7 5700X,
     /// 2026-12-24).</summary>
@@ -282,13 +287,17 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
     /// <summary>One segment of the 2026-12-24 runs with the program's own plan. <paramref name="Slots"/>: the run's
     /// expert slots; <paramref name="Batch"/>: its prefill batch where the plan of the whole card has another;
     /// <paramref name="CpuExperts"/>: experts=cpu with prefill-miss=cpu; <paramref name="PrefillSlots"/>: experts=cpu
-    /// with its prefill slots; <paramref name="Fitted"/>: the constants were fitted to it, else it is a check.</summary>
+    /// with its prefill slots; <paramref name="Fitted"/>: the constants were fitted to it, else it is a check;
+    /// <paramref name="CpuMtp"/>: a run with speculation, whose draft head prefills on the CPU.</summary>
     internal sealed record Point(string Case, string Model, int Context, int Slots, int Position, int Tokens,
-        double Measured, int Batch = 0, bool CpuExperts = false, bool PrefillSlots = false, bool Fitted = false);
+        double Measured, int Batch = 0, bool CpuExperts = false, bool PrefillSlots = false, bool Fitted = false,
+        bool CpuMtp = false);
 
     /// <summary>ctxbench on a clean card, medians of 2-3 interleaved runs: the defaults, <c>copies</c>
     /// (decode-readback=copies), <c>6G</c> and <c>3G</c> (--vram-limit), <c>cpux</c> and <c>slots</c> (experts=cpu).
-    /// <c>old 12-23</c>: two Qwen4 segments of a build of the day before.</summary>
+    /// <c>old 12-23</c>: two Qwen4 segments of a build of the day before. <c>agents</c>: single runs of 2027-01-02 at the
+    /// contexts of auto:agents; the attention share of Qwen3.5-9B was fitted to its three, the other constants were chosen before; of the 35B models only the runs that started
+    /// with the file in the page cache.</summary>
     internal static readonly Point[] Points =
     [
         new("normal", Q30, 784, 4240, 0, 512, 314, Fitted: true),
@@ -322,6 +331,11 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         new("normal", Q4, 784, 3403, 0, 512, 285),
         new("old 12-23", Q4, 16600, 3159, 0, 2048, 730),
         new("old 12-23", Q4, 16600, 3159, 2112, 14272, 1551),
+        new("agents", Q9, 184320, 0, 0, 32768, 812, Fitted: true),
+        new("agents", Q9, 184320, 0, 32896, 98176, 329, Fitted: true),
+        new("agents", Q9, 184320, 0, 131200, 51072, 193, Fitted: true),
+        new("agents", Q35, 180224, 5762, 0, 16384, 1382),
+        new("agents", Q4, 262144, 3285, 0, 16384, 1064, CpuMtp: true),
     ];
 
     internal static double Estimate(Point s, PrefillConstants k)
@@ -337,9 +351,11 @@ public class PrefillEstimateFitTests(ITestOutputHelper output)
         {
             d = d with { ExpertMode = ExpertMode.Cpu, PrefillMissPolicy = s.CpuExperts ? ExpertMissPolicy.Cpu : d.PrefillMissPolicy };
         }
-        var o = new PlanOptions { ContextSize = s.Context, Debug = d };
+        var o = new PlanOptions { ContextSize = s.Context, Debug = d, Mtp = s.CpuMtp };
         o = o with { MaxBatch = s.Batch > 0 ? s.Batch : PlacementSolver.ChooseBatch(inv, hw, o) };
-        return PlacementSolver.PrefillOf(inv, PlacementSolver.Solve(inv, hw, o), o, k)
+        PlacementPlan p = PlacementSolver.Solve(inv, hw, o);
+        p = s.CpuMtp ? p with { MtpBytes = 0 } : p;
+        return PlacementSolver.PrefillOf(inv, p, o, k)
             .TokensPerSecond(s.Tokens, s.Position, cold: s.Position == 0);
     }
 
