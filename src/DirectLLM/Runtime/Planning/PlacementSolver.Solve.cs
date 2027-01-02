@@ -249,6 +249,10 @@ internal static partial class PlacementSolver
         // The experts of the GPU layers, then the MTP draft head and the vision encoder next to them.
         public ExpertChoice Experts;
         public ulong MtpBytes;
+
+        /// <summary><see cref="MtpBytes"/> that joined a plan made without the head, whose super-batches stay
+        /// (<see cref="WithDraftHead"/>).</summary>
+        public ulong JoinedHeadBytes => O.MtpJoins ? MtpBytes : 0;
         public string? MtpNote;
         public bool NoMtp;
 
@@ -462,7 +466,7 @@ internal static partial class PlacementSolver
     /// <summary>The vision encoder next to the experts: on the GPU when the trunk starts there and it fits.</summary>
     private static void PlanVision(PlanDraft d)
     {
-        (d.VisionBytes, d.VisionNote, d.Experts) = PlanVision(d.Inv, d.O, d.Count, d.Available, d.Used, d.Experts);
+        (d.VisionBytes, d.VisionNote, d.Experts) = PlanVision(d.Inv, d.O, d.Count, d.Available, d.Used, d.JoinedHeadBytes, d.Experts);
         d.Used += d.VisionBytes;
     }
 
@@ -497,7 +501,7 @@ internal static partial class PlacementSolver
             ExpertChoice with;
             try
             {
-                with = Experts(d.Inv, o, d.Count, d.Available, d.Used + reserve);
+                with = Experts(d.Inv, o, d.Count, d.Available, d.Used + reserve, d.JoinedHeadBytes);
             }
             catch (OutOfVideoMemoryException)
             {

@@ -477,18 +477,24 @@ public class PlannerTests
     {
         TestModels.Require(TestModels.Qwen4_35B_A3B);
         using var f = Gguf.GgufFile.Open(TestModels.Qwen4_35B_A3B);
-        PlacementPlan Plan(SpeculativeMode mode, double vram, DebugOptions? debug = null, int context = 4096) =>
-            Engine.Plan(f, Machine(vram, 20, Measured), new EngineOptions
+        PlacementPlan Plan(SpeculativeMode mode, double vram, DebugOptions? debug = null, int context = 4096, double ram = 20) =>
+            Engine.Plan(f, Machine(vram, ram, Measured), new EngineOptions
             {
                 Context = context, Speculative = new SpeculativeOptions { Mode = mode }, Debug = debug ?? new DebugOptions(),
             }).Plan;
         Assert.True(Plan(SpeculativeMode.Auto, 14) is { MtpOnGpu: true, NoMtp: false, MtpNote: null, Speculation: not null });
 
-        PlacementPlan none = Plan(SpeculativeMode.Auto, 14, context: 262144), off = Plan(SpeculativeMode.Off, 14, context: 262144),
-            on = Plan(SpeculativeMode.On, 14, context: 262144);
+        // A 16 GB card keeps it at 262144 tokens, and the prompts their super-batches.
+        PlacementPlan kept = Plan(SpeculativeMode.Auto, 14, context: 262144, ram: 24), plain = Plan(SpeculativeMode.Off, 14, context: 262144, ram: 24);
+        Assert.True(kept.MtpOnGpu, kept.Describe());
+        Assert.True(plain.SuperBatchTokens > 0 && kept.SuperBatchTokens > 0, kept.Describe());
+
+        PlacementPlan none = Plan(SpeculativeMode.Auto, 12, context: 262144), off = Plan(SpeculativeMode.Off, 12, context: 262144),
+            on = Plan(SpeculativeMode.On, 12, context: 262144);
         Assert.Equal(none.LayerCount, none.GpuLayers);
         Assert.True(none is { NoMtp: true, MtpOnGpu: false, Speculation: null }, none.Describe());
-        Assert.Contains("would cost the expert cache", none.MtpNote);
+        Assert.Contains("would turn the experts", none.MtpNote);
+        Assert.Contains("would cost the expert cache", Plan(SpeculativeMode.Auto, 14, context: 262144, ram: 12).MtpNote);
         Assert.Contains("MTP draft head: none, speculative decoding is off", none.Describe());
         Assert.DoesNotContain("With speculative decoding", none.Describe());
         Assert.Equal(off.ExpertSlots, none.ExpertSlots);
@@ -506,6 +512,126 @@ public class PlannerTests
         Assert.True(partial is { NoMtp: false, MtpOnGpu: false, MtpNote: not null, Speculation: not null }, partial.Describe());
         PlacementPlan cpu = Engine.Plan(f, Machine(0, 20, Measured), new EngineOptions { Context = 4096, Device = ComputeDevice.Cpu }).Plan;
         Assert.True(cpu is { NoMtp: false, Speculation: not null }, cpu.Describe());
+    }
+
+    /// <summary>With <c>--speculative auto</c> the draft head joins the plan of <c>--speculative off</c>: the context and the
+    /// prefill batch are the same whether it gets in or not, and without it the whole plan is. Only a longer context, which
+    /// the plans with the head can reach, is taken instead. Beside a trunk with CPU layers it is planned with the rest.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void TheDraftHeadDoesNotMoveTheContextOrTheBatch()
+    {
+        TestModels.Require(TestModels.Qwen4_35B_A3B);
+        using var f = Gguf.GgufFile.Open(TestModels.Qwen4_35B_A3B);
+        int heads = 0, none = 0, longer = 0;
+        foreach (double vram in (double[])[8, 10, 12, 14.1, 16])
+        {
+            foreach (double ram in (double[])[16, 24])
+            {
+                foreach (ContextSize context in (ContextSize[])[ContextSize.Auto, ContextSize.Agents])
+                {
+                    PlacementPlan Plan(SpeculativeMode mode) => Engine.Plan(f, Machine(vram, ram, Measured), new EngineOptions
+                    {
+                        Context = context, Speculative = new SpeculativeOptions { Mode = mode },
+                    }).Plan;
+                    PlacementPlan off = Plan(SpeculativeMode.Off), auto = Plan(SpeculativeMode.Auto);
+                    if (off.GpuLayers < off.LayerCount || !off.HeadOnGpu)
+                    {
+                        continue;
+                    }
+                    string at = $"{vram} GiB, {ram} GiB of RAM, {context}:\n{off.Describe()}\n{auto.Describe()}";
+                    Assert.True(auto.ContextSize >= off.ContextSize, at);
+                    if (auto.ContextSize > off.ContextSize)
+                    {
+                        longer++;
+                        Assert.True(auto.GpuLayers == auto.LayerCount && auto.HeadOnGpu, at);
+                        Assert.True(!context.IsAgents || auto.ContextSize <= ContextSize.AgentTarget || auto.ReadSeconds <= ContextSize.AgentReadSeconds, at);
+                        continue;
+                    }
+                    Assert.True((off.ContextSize, off.MaxBatch, off.GpuLayers, off.HeadOnGpu, off.ExpertMode) ==
+                                (auto.ContextSize, auto.MaxBatch, auto.GpuLayers, auto.HeadOnGpu, auto.ExpertMode), at);
+                    Assert.True(auto.MtpOnGpu != auto.NoMtp, at);
+                    if (auto.MtpOnGpu)
+                    {
+                        heads++;
+                        Assert.True(auto.ExpertSlots < off.ExpertSlots, at);
+                        continue;
+                    }
+                    none++;
+                    Assert.True((off.ExpertSlots, off.SuperBatchTokens, off.TotalBytes, off.PrefixCacheBytes, off.EstimatedTokensPerSecond, off.ReadSeconds) ==
+                                (auto.ExpertSlots, auto.SuperBatchTokens, auto.TotalBytes, auto.PrefixCacheBytes, auto.EstimatedTokensPerSecond, auto.ReadSeconds), at);
+                }
+            }
+        }
+        Assert.True(heads > 0 && none > 0 && longer > 0, $"{heads} plans with the head, {none} without, {longer} with a longer context");
+    }
+
+    /// <summary><c>--speculative auto</c> never has a shorter context than the search without the draft head or the one with it in
+    /// the plan. The second reaches further where the plan at 4096 tokens, which the rules measure against, is slower with the
+    /// head.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void TheDraftHeadNeverShortensTheContext()
+    {
+        TestModels.Require(TestModels.Qwen4_35B_A3B);
+        using var f = Gguf.GgufFile.Open(TestModels.Qwen4_35B_A3B);
+        ModelInventory inv = ModelInventory.FromGguf(f);
+        (int Auto, int Off) Check(double vram, double ram, bool agents)
+        {
+            HardwareInfo hw = Machine(vram, ram, Measured);
+            PlacementPlan Plan(SpeculativeMode mode) => Engine.Plan(f, hw, new EngineOptions
+            {
+                Context = agents ? ContextSize.Agents : ContextSize.Auto, Speculative = new SpeculativeOptions { Mode = mode },
+            }).Plan;
+            PlacementPlan auto = Plan(SpeculativeMode.Auto), off = Plan(SpeculativeMode.Off);
+            var with = new PlanOptions { Mtp = true, MtpOnGpuOnly = true, Speculation = SpeculativeMode.Auto, AgentsGoal = agents };
+            int planned = agents
+                ? PlacementSolver.ChooseAgentContext(inv, _ => hw, with, ContextSize.AgentCeiling, ContextSize.AgentCeiling, ContextSize.AgentReadSeconds, autoBatch: true).ContextSize
+                : PlacementSolver.ChooseContextAndBatch(inv, _ => hw, with, ContextSize.AutoCeiling).Context;
+            Assert.True(auto.ContextSize >= off.ContextSize && auto.ContextSize >= planned,
+                $"{vram} GiB, {ram} GiB of RAM, agents {agents}: {auto.ContextSize} against {off.ContextSize} (off) and {planned} (with the head)");
+            return (auto.ContextSize, off.ContextSize);
+        }
+        foreach (double vram in (double[])[6, 7, 8, 10, 12, 14.1, 16])
+        {
+            foreach (double ram in (double[])[16, 24])
+            {
+                Check(vram, ram, agents: false);
+                Check(vram, ram, agents: true);
+            }
+        }
+        (int longer, int without) = Check(12, 16, agents: true);
+        Assert.True(longer > 200_000 && without == 131072, $"{longer} against {without}");
+        (longer, without) = Check(8, 16, agents: false);
+        Assert.True(longer == 65536 && without == 32768, $"{longer} against {without}");
+    }
+
+    /// <summary>A context past the agents' own goal that the plan without the draft head reads in time, but the one with it does
+    /// not, is planned without it.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void ADraftHeadThatMakesAContextReadTooLongIsLeftOut()
+    {
+        TestModels.Require(TestModels.Qwen4_35B_A3B);
+        using var f = Gguf.GgufFile.Open(TestModels.Qwen4_35B_A3B);
+        ModelInventory inv = ModelInventory.FromGguf(f);
+        HardwareInfo hw = Machine(14, 24, Measured);
+        var off = new PlanOptions { ContextSize = 262144, MaxBatch = 1024 };
+        PlanOptions o = off with { Mtp = true, MtpOnGpuOnly = true, Speculation = SpeculativeMode.Auto };
+        PlacementPlan Plan(PlanOptions at, double? seconds) =>
+            PlacementSolver.Solve(inv, hw, PlacementSolver.WithDraftHead(inv, hw, at, o, seconds)!);
+        PlacementPlan kept = Plan(off, null), plain = PlacementSolver.Solve(inv, hw, off);
+        Assert.True(kept.MtpOnGpu, kept.Describe());
+        double read = PlacementSolver.Solve(inv, hw, PlacementSolver.WithDraftHead(inv, hw, off, o, null)! with { KvFirst = false }).ReadSeconds;
+        Assert.True(Plan(off, read + 1).MtpOnGpu);
+        PlacementPlan none = Plan(off, read - 1);
+        Assert.True(none is { NoMtp: true, MtpOnGpu: false, Speculation: null }, none.Describe());
+        Assert.Contains("min to read from nothing", none.MtpNote);
+        Assert.Equal(plain.ExpertSlots, none.ExpertSlots);
+        Assert.Equal(plain.TotalBytes, none.TotalBytes);
+        // The limit is for contexts past 64K; a trunk with CPU layers is not this rule's.
+        Assert.True(Plan(off with { ContextSize = ContextSize.AgentTarget }, 1).MtpOnGpu);
+        Assert.Null(PlacementSolver.WithDraftHead(inv, hw, off with { Debug = new DebugOptions { GpuLayers = 20 } }, o, null));
     }
 
     /// <summary>An engine loaded without the draft head plans without it from then on, whatever its layers do.</summary>

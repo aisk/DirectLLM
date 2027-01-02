@@ -45,8 +45,14 @@ internal sealed record PlanOptions
     /// False: what does not fit goes to the CPU.</summary>
     public bool MtpOnGpuOnly { get; init; }
 
-    /// <summary>Why the engine was built without its draft head (<see cref="PlacementPlan.NoMtp"/>): every later plan of
-    /// the engine leaves it out too. Null: this plan decides.</summary>
+    /// <summary>The context and the batch were chosen without the draft head, which joins that plan
+    /// (<see cref="PlacementSolver.WithDraftHead"/>): it may cost <see cref="PlacementSolver.MtpCacheTolerance"/> instead of
+    /// <see cref="PlacementSolver.MtpPlannedCacheTolerance"/>, and the expert cache keeps its super-batches.</summary>
+    public bool MtpJoins { get; init; }
+
+    /// <summary>Why the plan has no draft head (<see cref="PlacementPlan.NoMtp"/>), decided before it is solved: the engine
+    /// was built without one, or a context would take too long to read beside it
+    /// (<see cref="PlacementSolver.WithDraftHead"/>). Null: the plan decides.</summary>
     public string? NoMtpNote { get; init; }
 
     /// <summary>The build speculates with one draft per step (<see cref="SpeculativeMode.Auto"/> or

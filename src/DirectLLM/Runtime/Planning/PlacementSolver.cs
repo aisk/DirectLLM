@@ -1,3 +1,4 @@
+using System.Globalization;
 using DirectLLM.Gpu;
 using DirectLLM.Model;
 using DirectLLM.Storage;
@@ -342,14 +343,53 @@ internal static partial class PlacementSolver
             : null;
     }
 
-    /// <summary>Share of the estimated decode speed an expert cache may lose to the GPU MTP draft head: a CPU draft
-    /// layer costs a speculative step about 5 ms (Qwen4-35B-A3B, about 10% of a step), the GPU one well under 1 ms.
-    /// Above it the draft head is left out (<see cref="PlanOptions.MtpOnGpuOnly"/>) or runs on the CPU.</summary>
-    public const double MtpCacheTolerance = 0.05;
+    /// <summary>Share of the estimated plain decode speed, with the context full, an expert cache may lose to the GPU MTP
+    /// draft head. Above it a head that joins the plan is left out (<see cref="PlanOptions.MtpJoins"/>). A few
+    /// percent of plain speed buy 18-28% on repetitive text, which is what agents write (Qwen4-35B-A3B, docs/decisions.md,
+    /// "The draft head joins the plan without it").</summary>
+    public const double MtpCacheTolerance = 0.10;
+
+    /// <summary>The same share where the head does not join (<see cref="PlanOptions.MtpJoins"/>) but is planned with the
+    /// context and the batch: <c>--speculative on</c>, whose head runs on the CPU instead (a speculative step costs about 5 ms
+    /// there, 1.4 on the GPU), a trunk with CPU layers, and the search for a longer context.</summary>
+    public const double MtpPlannedCacheTolerance = 0.05;
+
+    /// <summary><c>--speculative auto</c> beside a trunk that is wholly on the GPU: <paramref name="off"/>, the options chosen
+    /// without the draft head (the context and the prefill batch of <c>--speculative off</c>), with the head and the
+    /// speculation of <paramref name="o"/>. The solver
+    /// then places the head or leaves it out, so neither it nor its limit can move the context or the batch. It is left out as
+    /// well where the plan with it would read a context past <see cref="ContextSize.AgentTarget"/> in more than
+    /// <paramref name="readSeconds"/>. Null: the trunk is not wholly on the GPU.</summary>
+    internal static PlanOptions? WithDraftHead(ModelInventory inv, HardwareInfo hw, PlanOptions off, PlanOptions o, double? readSeconds)
+    {
+        PlacementPlan? Try(PlanOptions options)
+        {
+            try
+            {
+                return Solve(inv, hw, options with { KvFirst = false }); // as the context search reads it
+            }
+            catch (OutOfVideoMemoryException)
+            {
+                return null;
+            }
+        }
+        if (Try(off) is not { } plain || plain.GpuLayers < plain.LayerCount || !plain.HeadOnGpu)
+        {
+            return null;
+        }
+        PlanOptions with = off with { Mtp = o.Mtp, MtpOnGpuOnly = true, MtpJoins = true, Speculation = o.Speculation };
+        if (readSeconds is { } most && off.ContextSize > ContextSize.AgentTarget &&
+            Try(with) is { MtpOnGpu: true, ReadSeconds: var read } && read > most)
+        {
+            string minutes = (read / 60).ToString("F1", CultureInfo.InvariantCulture);
+            return with with { Mtp = false, NoMtpNote = $"with it, {off.ContextSize} tokens would take {minutes} min to read from nothing (at most {most / 60:F0})" };
+        }
+        return with;
+    }
 
     /// <summary>Where the MTP draft head of a plan with <paramref name="count"/> GPU layers goes: on the GPU (its
     /// VRAM) when every layer and the head are there, the kernels cover it and it fits, costing a slot cache at most
-    /// <see cref="MtpCacheTolerance"/> of its estimated speed and resident experts nothing; else on the CPU, with a
+    /// <see cref="MtpCacheTolerance"/> (<see cref="MtpPlannedCacheTolerance"/>) of its estimated speed and resident experts nothing; else on the CPU, with a
     /// note. Returns the expert choice next to it.</summary>
     private static (ulong Bytes, string? Note, ExpertChoice Experts) PlanMtp(ModelInventory inv, HardwareInfo hw,
         PlanOptions o, int count, bool headOnGpu, ulong available, ulong used, ExpertChoice experts)
@@ -376,7 +416,7 @@ internal static partial class PlacementSolver
         ExpertChoice with;
         try
         {
-            with = Experts(inv, o, count, available, used + bytes);
+            with = Experts(inv, o, count, available, used + bytes, o.MtpJoins ? bytes : 0);
         }
         catch (OutOfVideoMemoryException)
         {
@@ -393,7 +433,7 @@ internal static partial class PlacementSolver
                 o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys, uploads: DecodeUploadsOf(hw, o));
             DecodeEstimate smaller = Estimate(inv, hw.Cost, count, headOnGpu, with.Mode, with.Slots,
                 o.Debug.DecodeMissPolicy, null, ram, o.DecodeKeys, uploads: DecodeUploadsOf(hw, o));
-            if (with.Slots < MinSlots(c) || smaller.TokensPerSecond < (1 - MtpCacheTolerance) * full.TokensPerSecond)
+            if (with.Slots < MinSlots(c) || smaller.TokensPerSecond < (1 - (o.MtpJoins ? MtpCacheTolerance : MtpPlannedCacheTolerance)) * full.TokensPerSecond)
             {
                 return (0, $"its {bytes >> 20} MiB would cost the expert cache {experts.Slots - with.Slots} slots, " +
                            $"est. {full.TokensPerSecond:F1} -> {smaller.TokensPerSecond:F1} tok/s", experts);
@@ -409,7 +449,7 @@ internal static partial class PlacementSolver
     /// milliseconds on the GPU and in seconds on the CPU, so a few cache slots are worth it. Returns the expert
     /// choice next to it.</summary>
     private static (ulong Bytes, string? Note, ExpertChoice Experts) PlanVision(ModelInventory inv, PlanOptions o,
-        int count, ulong available, ulong used, ExpertChoice experts)
+        int count, ulong available, ulong used, ulong draftHead, ExpertChoice experts)
     {
         ulong bytes = inv.VisionVramBytes;
         if (inv.VisionBytes == 0)
@@ -432,7 +472,7 @@ internal static partial class PlacementSolver
         ExpertChoice with;
         try
         {
-            with = Experts(inv, o, count, available, used + bytes);
+            with = Experts(inv, o, count, available, used + bytes, draftHead);
         }
         catch (OutOfVideoMemoryException)
         {
@@ -458,8 +498,10 @@ internal static partial class PlacementSolver
 
     /// <summary>Experts of the first <paramref name="count"/> layers: resident if they all fit next to
     /// <paramref name="used"/> bytes, else a slot cache, else the CPU (or the forced mode; throws
-    /// <see cref="OutOfVideoMemoryException"/> when that does not fit).</summary>
-    internal static ExpertChoice Experts(ModelInventory inv, PlanOptions o, int count, ulong available, ulong used)
+    /// <see cref="OutOfVideoMemoryException"/> when that does not fit). <paramref name="draftHead"/>: the part of
+    /// <paramref name="used"/> that is the MTP draft head, which costs the cache slots but not its super-batches (<see cref="PlanOptions.MtpJoins"/>; 0 elsewhere).</summary>
+    internal static ExpertChoice Experts(ModelInventory inv, PlanOptions o, int count, ulong available, ulong used,
+        ulong draftHead = 0)
     {
         ModelConfig c = inv.Config;
         ExpertMode mode = ExpertMode.Cpu;
@@ -494,7 +536,7 @@ internal static partial class PlacementSolver
             ulong superBatch = count == c.LayerCount && o.Debug.SuperBatchTokens is null
                 ? SuperBatchBytes(c, DebugOptions.AutoSuperBatchTokens, Math.Max(1, o.MaxBatch), o.Debug.RouteAhead)
                 : 0;
-            if (superBatch > Math.Min(free, maxCache) * AutoSuperBatchCacheShare)
+            if (superBatch > Math.Min(free + draftHead, maxCache) * AutoSuperBatchCacheShare)
             {
                 superBatch = 0;
             }

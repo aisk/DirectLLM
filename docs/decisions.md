@@ -65,6 +65,7 @@ Entries keep the option names of their time where they quote a measurement.
 - [The MTP head in long prefill: all of it, in groups of 256](#the-mtp-head-in-long-prefill-all-of-it-in-groups-of-256)
 - [The CPU MTP head in prefill: only the KV](#the-cpu-mtp-head-in-prefill-only-the-kv)
 - [No CPU draft head beside a GPU trunk](#no-cpu-draft-head-beside-a-gpu-trunk)
+- [The draft head joins the plan without it](#the-draft-head-joins-the-plan-without-it)
 - [Prefill batch chosen by the planner](#prefill-batch-chosen-by-the-planner)
 - [Context and prefill batch weighed on a short turn](#context-and-prefill-batch-weighed-on-a-short-turn)
 - [Super-batches on by default](#super-batches-on-by-default)
@@ -1628,7 +1629,7 @@ The first speculative step of a session pays speculation's set-up (70-100 ms aga
 | 32 | 17.5, 26.0 | 30.5, 30.1 | 32.2, 30.9 |
 | 256 | 31.5, 30.6 | 40.2, 40.2, 39.0 | 36.8, 37.1 |
 
-The first 32 tokens are cold plain steps, where auto differs from `off` only by the head's VRAM. With the context full, the head and its KV take 285 of the 2289 slots `off` keeps, within the planner's tolerance for the head (`MtpCacheTolerance`, 5% of the estimate). On [the roadmap](roadmap.md#performance).
+The first 32 tokens are cold plain steps, where auto differs from `off` only by the head's VRAM. With the context full, the head and its KV take 285 of the 2289 slots `off` keeps, within the planner's tolerance for the head (`MtpCacheTolerance`, then 5% of the estimate). On [the roadmap](roadmap.md#performance).
 
 **Evidence: 16K and 64K** (the same call with `--points 16K,64K`, 64 decode tokens per point, alternating runs):
 
@@ -1691,7 +1692,7 @@ A profiled 0-16K (`profile=cpu`): the head's attention core 10.2 s before the GQ
 **What would change it.** The head beside the GPU's next batch (its own CPU pool and scratch; about 0.29 ms a token to hide at 16K, 4.7 s of a 16K prompt), or a faster CPU int8 GEMM for eh_proj; a model whose MTP layer is several layers deep (the rows of a lower layer then need their output).
 
 ## No CPU draft head beside a GPU trunk
-**Decision (2027-01-02).** With `--speculative auto`, a model whose layers and output head are all on the GPU has its MTP draft head there too, or none (`PlanOptions.MtpOnGpuOnly`, `PlacementPlan.NoMtp`). The head used to go to the CPU where its VRAM would cost the expert cache too much. Plans with layers on the CPU, CPU-only models, `--speculative on` and `mtp-device=cpu` keep the CPU head. The load decides for the engine: a model loaded without the head gets none in a later rebuild.
+**Decision (2027-01-02).** With `--speculative auto`, a model whose layers and output head are all on the GPU has its MTP draft head there too, or none (`PlanOptions.MtpOnGpuOnly`, `PlacementPlan.NoMtp`). The head used to go to the CPU where its VRAM would cost the expert cache too much. Plans with layers on the CPU, CPU-only models, `--speculative on` and `mtp-device=cpu` keep the CPU head. Once a load or a rebuild left the head out, later rebuilds do not bring it back.
 
 **Why.** The CPU head computes every prompt row's KV while the GPU waits, about 0.28 ms a token, whether the reply speculates or not. Since the agents' default context rose to 262144 (ac62cd3b), Qwen4-35B-A3B on a 16 GB card was in that case.
 
@@ -1717,6 +1718,71 @@ A profiled 0-16K (`profile=cpu`): the head's attention core 10.2 s before the GQ
 **Saved conversations** move between engines with and without the head, in RAM and on disk: the identity does not name the head, a reader without one skips the draft rows, and one with a head drops what it lacks and runs the restored rows again without the trunk's features (only the drafts suffer).
 
 **What would change it.** A CPU head that costs a prompt next to nothing. A lane that runs its `eh_proj` beside the GPU's next batch exists as a patch series (`artifacts/patches/mtp-lane`, on e7301eb5; its speed was never measured, its tests passed in part, and it is not in the repository). It would pay only where a CPU head stays: plans with CPU layers, and `on`.
+
+## The draft head joins the plan without it
+**Decision (2027-01-02).** With `--speculative auto`, the context and the prefill batch are those of `--speculative off`. Where that plan has its whole trunk on the GPU, the draft head is then added on the GPU (`PlacementSolver.WithDraftHead`) if
+
+- it fits with the context full,
+- it costs the expert cache at most 10% of the estimated plain decode speed with the context full (`MtpCacheTolerance`, 5% before), and
+- `auto:agents` still reads a context past 64K within its 600 s.
+
+Otherwise there is no head and the plan is exactly the one of `off`. The one exception is a longer context: the search of before, with the head in the plan and the limit of 5%, still runs, and where it reaches further its plan is taken whole.
+
+**Why the longer context.** A long conversation is worth more to an agent than a few percent. The rules of a context measure it against the plan at 4096 tokens, which the head makes slower, so with the head in the plan they allow more: 236K against 128K on 12 GiB with 16 GiB of RAM (`agents`), 64K against 32K on 8 GiB with 16 GiB (`auto`). The price on the first: a short chat is estimated 8% slower than at 4096 tokens without a head (43.3 against 46.9 tok/s), where the rule that stops `off` allows 5%. `--speculative off` keeps its 128K there, which comes from plain `auto`, has no such rule and is estimated at 42.5. So on the same card `auto` and `off` can both run without a head and still have different contexts: `auto` also takes what the rules allow against the slower 4096-token plan that has the head. The cache the head shrinks keeps its super-batches: their 5% share (`AutoSuperBatchCacheShare`) is taken of the cache as it was without the head. `--speculative on` and trunks with CPU layers are planned as before: with the head from the start and a limit of 5% (`MtpPlannedCacheTolerance`).
+
+**Why.** A few percent of plain speed are given up for 18-28% on repetitive text, which is what agents write ([the measurement](#no-cpu-draft-head-beside-a-gpu-trunk)). For the same reason the decode rule of `auto` for a full context (75%, or 7.5 ms a token) is not checked again with the head, which can decode up to 10% slower than it allows.
+
+**Evidence** (Qwen4-35B-A3B Q4_K_M, RX 6800, 14.1 GiB of usable VRAM, 25.5 GiB of RAM free, `-c 262144 --kv-first on`, both prefix caches off, the batch and context the same in both arms; 2914 slots at the start with the head, 3300 without). `dllm run` as in [the measurement above](#no-cpu-draft-head-beside-a-gpu-trunk), and `ctxbench` over this repository's C# files, 256 tokens at each point. One run each, the head's first; tok/s:
+
+| | `off` | GPU head | |
+|---|---|---|---|
+| Code 16K, decode, both replies | 48.5, 51.8 | 57.0, 68.1 | +17%, +31% |
+| Code 64K, decode, both replies | 46.3, 55.0 | 47.2, 52.8 | +2%, -4% |
+| Prose 64K, decode, both replies | 51.0, 46.2 | 51.6, 45.3 | +1%, -2% |
+| `ctxbench` decode at 64K, 128K, 192K, 250K | 47.8, 44.2, 37.8, 36.9 | 51.2, 42.0, 42.3, 43.7 | +7%, -5%, +12%, +18% |
+| Code, prefill to 17K | 1360 | 1265 | -7% |
+| Code, prefill from 17K to 68K | 1582 | 1401 | -11% |
+| Prose, prefill to 57K | 1414 | 1558 | +10% |
+| `ctxbench` prefill, the four segments | 1228, 1200, 1179, 1075 | 1154, 1151, 1115, 1053 | -6%, -4%, -5%, -2% |
+
+- The gain on code is uneven: clear at 16K and at 192K and 250K, about nothing at 64K and 128K. The replies at 64K were short (71 to 191 tokens, other texts in the two arms) and had 69-74% of their drafts accepted, against 100% at 16K.
+- The code segment from 17K to 68K missed the limit set before the run (prefill at most 10% slower), so it was repeated, `off` and the head in turn, `off` first: 1426, 1593, 1592 against 1509, 1511, 1510. The pairs are -11% (the first run), +6%, -5% and -5%, on average -4%. The first repeat of `off` still ran on a cold file cache (972 to 17K, 1368-1376 later); without that pair the average is -7%. The warm repeats say 5%.
+- The same repeats decoded the code reply at 16K at 57.5-57.6 against 48.4-48.8, and the one at 64K at 47.5-53.0 against 43.5-49.5, with the two warm pairs at +3% and +8%.
+- A turn of 2000 new tokens and a reply of 400, from these rates: 9.7 s without and 8.5 s with the head at 16K, 10.7 and 11.3 s at 128K, 12.7 and 11.1 s at 250K.
+- 255K tokens of code were read in 228 s with the head (1118 tok/s) and 218 s without (1170).
+- Not measured: speculation off with the head loaded near 250K, so the cost of the plain steps alone is unknown there; other cards, which have only the estimates below.
+
+**Plans that change** (Qwen4-35B-A3B with `--speculative auto`, estimates on synthetic cards with 1 to 24 GiB of usable VRAM and 16 or 24 GiB of RAM; context, batch, head, then tok/s of plain decoding with the context half full / prefill of a cold 20K prompt). "Before" already has no CPU head; without the head, `off` gives the same context and batch as "after":
+
+| Usable VRAM, RAM | Context | Before (5%, head planned with the rest) | After |
+|---|---|---|---|
+| 7 GiB, 16 | `auto` | 32K b1024 none, 28.6 / 587 | 32K b1024 GPU, 26.3 / 498 |
+| 7 GiB, 16 | `agents` | 64K b256 none, 29.2 / 232 | 64K b256 GPU, 26.4 / 205 |
+| 7 GiB, 24 | `auto` | 32K b1024 none, 35.5 / 587 | 32K b1024 GPU, 33.2 / 498 |
+| 7 GiB, 24 | `agents` | 64K b512 none, 35.4 / 376 | 64K b512 GPU, 33.6 / 300 |
+| 8 GiB, 24 | `auto` | 64K b2048 none, 36.5 / 903 | 64K b2048 GPU, 33.5 / 800 |
+| 10 GiB, 16 | `auto` and `agents` | 128K b1024 none, 33.2 / 692 | 128K b512 GPU, 30.1 / 1087 |
+| 10 GiB, 24 | `auto` and `agents` | 128K b2048 none, 35.6 / 985 | 128K b512 GPU, 37.0 / 1164 |
+| 12 GiB, 16 | `auto` | 128K b1024 none, 36.4 / 1307 | 128K b1024 GPU, 33.9 / 1231 |
+| 12 GiB, 24 | `auto` | 128K b1024 none, 41.9 / 1396 | 128K b1024 GPU, 40.0 / 1316 |
+| 14.1 GiB, 16 | `auto` | 128K b1024 none, 41.9 / 1350 | 128K b1024 GPU, 39.4 / 1275 |
+| 14.1 GiB, 16 | `agents` | 256K b1024 none, 37.5 / 1344 | 256K b1024 GPU, 32.9 / 1257 |
+| 14.1 GiB, 24 | `agents` | 256K b256 none, 43.4 / 1186 | 256K b1024 GPU, 39.6 / 1376 |
+| 16 GiB, 16 | `auto` | 128K b512 GPU, 48.7 / 1346 | 128K b1024 GPU, 44.6 / 1339 |
+| 16 GiB, 16 | `agents` | 256K b512 none, 44.2 / 1312 | 256K b512 GPU, 40.7 / 1240 |
+| 16 GiB, 24 | `agents` | 256K b1024 none, 46.8 / 1526 | 256K b1024 GPU, 44.1 / 1437 |
+| 20 GiB, 16 | `agents` | 256K b2048 none, 52.6 / 1680 | 256K b1024 GPU, 50.5 / 1533 |
+| 20 GiB, 24 | `agents` | 256K b512 GPU, 52.3 / 1414 | 256K b1024 GPU, 50.5 / 1533 |
+| 24 GiB, 16 | `agents` | 256K b1024 GPU, 56.4 / 1586 | 256K b2048 GPU, 55.1 / 1658 |
+| 24 GiB, 24 | `agents` | 256K b1024 GPU, 56.4 / 1586 | 256K b2048 GPU, 55.1 / 1658 |
+
+- Half full, plain decoding loses up to 12% (14.1 GiB with 16 GiB of RAM), since the limit is applied with the context full, and the batch of `off` can cost slots too.
+- No context gets shorter.
+- Trunks with CPU layers, `on`, `off` and Qwen3.5-0.8B keep their plans. The Qwen3.5-9B and 35B-A3B files here have no MTP layer.
+
+**Rejected: a limit alone.** At 8%, with the context and the batch chosen with the head in the plan, Qwen4-35B-A3B kept the head at 262144 tokens on 14.1 GiB of VRAM by less than 0.1 point, so the free RAM of the day decided. A higher limit changed more than the head: at 9% `auto` went from 64K to 32K on 8 GiB, and at 10% a 16 GiB card with 16 GiB of RAM got a larger batch and a slower decode without getting the head.
+
+**What would change it.** A measured loss on ordinary prose, or with the context nearly full, where the head costs the most slots.
 
 ## Prefill batch chosen by the planner
 **Decision (2026-12-10, upload-bound plans 2026-12-21).** A GPU plan takes the largest of 512, 256 and 128 tokens per prefill step that keeps the 128-token plan's layers, head and expert mode and 98% of its decode estimate; the CPU keeps 256. A plan whose prefill uploads the routed experts per batch (an expert cache, or CPU experts with prefill slots) also weighs 1024, 2048 and 4096: of the batches that keep the layers, head and expert mode and 97% of the best decode estimate among them, the one with the shortest estimated turn (a 20K-token prompt from position 0 plus 256 decoded tokens).

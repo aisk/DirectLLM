@@ -99,7 +99,10 @@ internal static partial class ModelBuilder
             Selection.KernelSelectors.StampsOf(device));
 
     /// <summary>The GPU plan of <paramref name="inventory"/> on the hardware <paramref name="at"/> gives for a context
-    /// size: the MTP choice, then the context and batch when the options leave them to the plan.</summary>
+    /// size: the MTP choice, then the context and batch when the options leave them to the plan. Where
+    /// <see cref="PlanOptions.MtpOnGpuOnly"/> holds, those two are chosen without the draft head, which then joins that plan
+    /// (<see cref="PlacementSolver.WithDraftHead"/>); beside a trunk with CPU layers, and where that gives the longer context,
+    /// they are chosen with it.</summary>
     private static PlanReport PlanGpu(ModelInventory inventory, Options options, Func<int, HardwareInfo> at)
     {
         bool wanted = WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculation, gpu: true);
@@ -110,7 +113,7 @@ internal static partial class ModelBuilder
             NoMtpNote = options.NoMtpNote,
             Speculation = PlannedSpeculation(inventory.Config, options.Speculation, gpu: true),
         };
-        PlanOptions Choose(Func<int, HardwareInfo> on)
+        PlanOptions ContextAndBatch(Func<int, HardwareInfo> on, PlanOptions o)
         {
             if (options.AutoContext && options.AutoTarget is null && options.AutoBatch)
             {
@@ -118,14 +121,29 @@ internal static partial class ModelBuilder
                 (int context, int batch, string note) = PlacementSolver.ChooseContextAndBatch(inventory, on, o, options.ContextSize);
                 return o with { ContextSize = context, ContextNote = note, MaxBatch = batch };
             }
-            return ChooseContext(inventory, options, on, o);
+            PlanOptions chosen = ChooseContext(inventory, options, on, o);
+            return options.AutoBatch
+                ? chosen with { MaxBatch = PlacementSolver.ChooseBatch(inventory, on(chosen.ContextSize), chosen) }
+                : chosen;
+        }
+        PlanOptions Choose(Func<int, HardwareInfo> on)
+        {
+            PlanOptions planned = ContextAndBatch(on, o);
+            if (o.MtpOnGpuOnly)
+            {
+                PlanOptions off = ContextAndBatch(on, o with { Mtp = false, MtpOnGpuOnly = false, Speculation = null });
+                // The rules of a context measure it against the plan at the floor, which is slower with the head: planned with
+                // it a longer context can pass them all, and the longer context wins.
+                if (planned.ContextSize <= off.ContextSize && PlacementSolver.WithDraftHead(inventory, on(off.ContextSize), off, o,
+                        options.AutoContext ? options.AutoReadSeconds : null) is { } joined)
+                {
+                    return joined;
+                }
+            }
+            return planned;
         }
         PlanOptions chosen = Choose(at);
         string? shortContext = WhyShort(options, at, chosen.ContextSize, on => Choose(on).ContextSize);
-        if (options.AutoBatch && !(options.AutoContext && options.AutoTarget is null))
-        {
-            chosen = chosen with { MaxBatch = PlacementSolver.ChooseBatch(inventory, at(chosen.ContextSize), chosen) };
-        }
         return new PlanReport(inventory, at(chosen.ContextSize), chosen) { ShortContext = shortContext };
     }
 
