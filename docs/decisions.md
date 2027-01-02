@@ -64,6 +64,7 @@ Entries keep the option names of their time where they quote a measurement.
 - [Speculation at long context: CPU verify misses, the draft KV in the KV share, cold steps](#speculation-at-long-context-cpu-verify-misses-the-draft-kv-in-the-kv-share-cold-steps)
 - [The MTP head in long prefill: all of it, in groups of 256](#the-mtp-head-in-long-prefill-all-of-it-in-groups-of-256)
 - [The CPU MTP head in prefill: only the KV](#the-cpu-mtp-head-in-prefill-only-the-kv)
+- [No CPU draft head beside a GPU trunk](#no-cpu-draft-head-beside-a-gpu-trunk)
 - [Prefill batch chosen by the planner](#prefill-batch-chosen-by-the-planner)
 - [Context and prefill batch weighed on a short turn](#context-and-prefill-batch-weighed-on-a-short-turn)
 - [Super-batches on by default](#super-batches-on-by-default)
@@ -1688,6 +1689,34 @@ With speculation on, prefill is now 4.6% behind `off` at 16K and 5.1% at 64K (wa
 A profiled 0-16K (`profile=cpu`): the head's attention core 10.2 s before the GQA change, 4.9 s after (the whole layer then still ran: 20.4 s of head work against 26 s before); with the KV-only rows `mtp.input` 4.5 s and `mtp.fill` 1.2 s; with the shared eh_proj `mtp.input` 3.1 s. The CPU head now costs 27-28% of the prefill at 16K-64K and 25% at 127K instead of 68-71%: 2.25x the speed at 16K and 2.5x at 64K. Drafts are unchanged: the same greedy text and the same acceptance from the build before and after (`run`, 256 tokens, `--speculative on --debug mtp-device=cpu,decode-miss=upload`: code prompt 125/132, explanation 118/138, a 5733-token prompt 116/140, which prefilled at 749 tok/s against 349), and that text is `--speculative off`'s. The prefill estimate prices the CPU head as its fill (`PlacementSolver.MtpFillFlops` at `CpuMtpFillShare` 0.45 of the CPU prefill rate: +1%, -2% and +12% on the three segments above).
 
 **What would change it.** The head beside the GPU's next batch (its own CPU pool and scratch; about 0.29 ms a token to hide at 16K, 4.7 s of a 16K prompt), or a faster CPU int8 GEMM for eh_proj; a model whose MTP layer is several layers deep (the rows of a lower layer then need their output).
+
+## No CPU draft head beside a GPU trunk
+**Decision (2027-01-02).** With `--speculative auto`, a model whose layers and output head are all on the GPU has its MTP draft head there too, or none (`PlanOptions.MtpOnGpuOnly`, `PlacementPlan.NoMtp`). The head used to go to the CPU where its VRAM would cost the expert cache too much. Plans with layers on the CPU, CPU-only models, `--speculative on` and `mtp-device=cpu` keep the CPU head. The load decides for the engine: a model loaded without the head gets none in a later rebuild.
+
+**Why.** The CPU head computes every prompt row's KV while the GPU waits, about 0.28 ms a token, whether the reply speculates or not. Since the agents' default context rose to 262144 (ac62cd3b), Qwen4-35B-A3B on a 16 GB card was in that case.
+
+**Evidence** (Qwen4-35B-A3B Q4_K_M, RX 6800, `-c 262144 --kv-first on`, both prefix caches off, `dllm run`, 256 greedy tokens a reply, two replies at each fill; code: reprint a C# file with a rename, then the edits as JSON tool calls; prose: two essays). "GPU head" ran at `-c 81920`, where the plan places it (3131 slots at the start against 3304), so it stands for the head's cost at these fills, not in a nearly full 256K context. tok/s, one figure per run:
+
+| | CPU head (before) | none | GPU head |
+|---|---|---|---|
+| Code 16K, prefill | 915, 982 | 1319, 1370 | 1282, 1275 |
+| Code 16K, decode, first reply | 38.1, 44.8 | 47.5, 48.3 | 56.2, 56.8 |
+| Code 16K, decode, second reply | 46.0, 52.9 | 52.8, 52.7 | 66.3, 66.5 |
+| Code 64K, prefill from 17K | 1042 | 1586 | 1503 |
+| Code 64K, decode, both replies | 48.3, 50.3 | 47.0, 47.3 | 59.4, 60.6 |
+| Prose 16K, prefill | 1045, 1003 | 1440, 1390 | 1372, 1483 |
+| Prose 16K, decode, first reply | 45.8, 52.1 | 53.3, 54.4 | 51.9, 56.8 |
+| Prose 16K, decode, second reply | 47.2, 52.4 | 53.6, 55.8 | 53.2, 57.3 |
+
+- Acceptance was 97-100% on code in every arm, and 47-62% on prose with the GPU head.
+- The CPU head prefilled 27-34% slower, and `auto` hardly used it: 3-16 speculative steps in 10 of 12 replies, whatever the acceptance. Where it did speculate (70 steps) it decoded 52.9 against 52.7, and 58.3 against 50.9.
+- `ctxbench --text docs`, 128 tokens, the same day: CPU head against `off` 1079 against 1556 tok/s to 16K and 1126 against 1631 from there to 64K; decode 44.7 against 49.1 at 16K, 50.5 and 42.8 against 53.5 at 64K.
+
+**Not decided by estimated turn seconds.** That rule was considered. The speculative estimate of `auto` is the larger of the plain and the speculative speed, so it cannot show the loss measured here ([roadmap](roadmap.md#performance)).
+
+**Saved conversations** move between engines with and without the head, in RAM and on disk: the identity does not name the head, a reader without one skips the draft rows, and one with a head drops what it lacks and runs the restored rows again without the trunk's features (only the drafts suffer).
+
+**What would change it.** A CPU head that costs a prompt next to nothing. A lane that runs its `eh_proj` beside the GPU's next batch exists as a patch series (`artifacts/patches/mtp-lane`, on e7301eb5; its speed was never measured, its tests passed in part, and it is not in the repository). It would pay only where a CPU head stays: plans with CPU layers, and `on`.
 
 ## Prefill batch chosen by the planner
 **Decision (2026-12-10, upload-bound plans 2026-12-21).** A GPU plan takes the largest of 512, 256 and 128 tokens per prefill step that keeps the 128-token plan's layers, head and expert mode and 98% of its decode estimate; the CPU keeps 256. A plan whose prefill uploads the routed experts per batch (an expert cache, or CPU experts with prefill slots) also weighs 1024, 2048 and 4096: of the batches that keep the layers, head and expert mode and 97% of the best decode estimate among them, the one with the shortest estimated turn (a 20K-token prompt from position 0 plus 256 decoded tokens).
