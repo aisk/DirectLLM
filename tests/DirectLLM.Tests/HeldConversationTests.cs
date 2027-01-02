@@ -659,7 +659,7 @@ public class HeldConversationTests(ITestOutputHelper output)
             e.DiskStore.Options = new DiskTierOptions
             {
                 MinDiskTokens = 64, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
-                UnloadWriteSeconds = 60, DiskCostShare = 1000, // no real-time limit that a busy PC could exceed
+                WaitedWriteSeconds = 60, RestoreCostShare = 1000, // no real-time limit that a busy PC could exceed
             };
             e.DiskStore.ReadBytesPerSecond = 2e9;
             return e;

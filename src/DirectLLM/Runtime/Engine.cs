@@ -853,7 +853,7 @@ public sealed partial class Engine : IDisposable
                     {
                         using (Gate.Enter())
                         {
-                            s.WriteWhenIdle(_saveCut.Token, Math.Min(o.UnloadWriteSeconds - disk.Time.GetElapsedTime(from).TotalSeconds,
+                            s.WriteWhenIdle(_saveCut.Token, Math.Min(o.WaitedWriteSeconds - disk.Time.GetElapsedTime(from).TotalSeconds,
                                 o.UnloadTotalSeconds - disk.Time.GetElapsedTime(start).TotalSeconds));
                         }
                     }
@@ -878,10 +878,10 @@ public sealed partial class Engine : IDisposable
                 return;
             }
             left.Remove(next);
-            double seconds = o.UnloadWriteSeconds - others;
+            double seconds = o.WaitedWriteSeconds - others;
             if (Qualifies(next))
             {
-                seconds = Math.Max(o.UnloadWriteSeconds, o.SpillCostShare * Prefill(next));
+                seconds = Math.Max(o.WaitedWriteSeconds, o.SpillCostShare * Prefill(next));
             }
             DiskWriteResult r;
             try
@@ -946,7 +946,7 @@ public sealed partial class Engine : IDisposable
             return;
         }
         SaveAtUnload();
-        disk.Close(TimeSpan.FromSeconds(disk.Options.UnloadWriteSeconds), _saveCut.Token);
+        disk.Close(TimeSpan.FromSeconds(disk.Options.WaitedWriteSeconds), _saveCut.Token);
     }
 
     /// <summary>Records a prefill of <paramref name="tokens"/> evaluated tokens in <paramref name="seconds"/>.</summary>

@@ -142,7 +142,7 @@ public sealed class PrefixDiskModelTests : IDisposable
         using Engine engine = Load("qwen35moe", ComputeDevice.Cpu, DiskTriggers.ReturnedTo);
         PrefixAnchorTests.SmallThresholds(engine);
         DiskPrefixStore disk = Disk(engine);
-        disk.Options = disk.Options with { ParkWriteDelaySeconds = 0 };
+        disk.Options = disk.Options with { ReturnWriteDelaySeconds = 0 };
         int[] a = [.. LongPrompts.SystemBlock(engine, 1, 150), .. LongPrompts.Random(engine, 2, 150)];
         int[] b = LongPrompts.Random(engine, 4, 300);
         using Session s = engine.CreateSession();

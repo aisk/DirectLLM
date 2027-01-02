@@ -539,7 +539,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     {
         using Engine engine = Load(with: o => o with { Debug = o.Debug with { PrefixDiskWrite = DiskTriggers.ReturnedTo } });
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
-        disk.Options = disk.Options with { SpillUnprovenSeconds = 30, ParkWriteDelaySeconds = 0 };
+        disk.Options = disk.Options with { SpillUnprovenSeconds = 30, ReturnWriteDelaySeconds = 0 };
         engine.PrefixStore!.BudgetBytes = 1L << 30;
         using Session s = engine.CreateSession();
         int[][] both = [LongPrompts.Random(engine, 1, 260), LongPrompts.Random(engine, 2, 260)];

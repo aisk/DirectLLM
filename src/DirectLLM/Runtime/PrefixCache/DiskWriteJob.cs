@@ -21,16 +21,17 @@ internal sealed record DiskTierOptions
 
     /// <summary>A restore from disk may cost at most this share of the prefill it replaces; the read stops at that
     /// deadline.</summary>
-    public double DiskCostShare { get; init; } = 0.5;
+    public double RestoreCostShare { get; init; } = 0.5;
 
     /// <summary>Files unused for this long are deleted.</summary>
     public int MaxAgeDays { get; init; } = 30;
 
     /// <summary>T3: a conversation restored from RAM is written this long after the restore.</summary>
-    public double ParkWriteDelaySeconds { get; init; } = 10;
+    public double ReturnWriteDelaySeconds { get; init; } = 10;
 
-    /// <summary>T5: the time at unload for the conversations that the rule of T6 would not write, together.</summary>
-    public double UnloadWriteSeconds { get; init; } = 5;
+    /// <summary>T5: the time at unload for the conversations that the rule of T6 would not write, together. Also what the memory
+    /// governor writes at once on an idle engine (<see cref="Engine.EvictForRam"/>).</summary>
+    public double WaitedWriteSeconds { get; init; } = 5;
 
     /// <summary>T5: the time at unload for all conversations together. One that the rule of T6 would write gets
     /// <see cref="SpillCostShare"/> of the prefill it saves within it.</summary>
@@ -249,7 +250,7 @@ internal static class DiskRestorePolicy
 {
     /// <summary>The candidate with the largest gain over prefilling from <paramref name="keepLive"/>, if it saves at
     /// least <see cref="DiskTierOptions.MinDiskRestoreSeconds"/> and <paramref name="minTokens"/> tokens and costs at
-    /// most <see cref="DiskTierOptions.DiskCostShare"/> of the prefill it replaces; else null with the reason.</summary>
+    /// most <see cref="DiskTierOptions.RestoreCostShare"/> of the prefill it replaces; else null with the reason.</summary>
     public static DiskCandidate? Choose(DiskPlan plan, int keepLive, int minTokens, PrefixRates rates, DiskTierOptions o,
         out double cost, out double prefill, out string? refusal)
     {
@@ -293,7 +294,7 @@ internal static class DiskRestorePolicy
         prefill = PrefixScore.Prefill(tokens, rates.PrefillTokensPerSecond);
         cost = PrefixScore.Transfer(bytes, Math.Min(rates.DiskBytesPerSecond ?? 1e9, rates.UploadBytesPerSecond)) +
                files * rates.DiskLatencySeconds;
-        return prefill - cost >= o.MinDiskRestoreSeconds && cost <= o.DiskCostShare * prefill;
+        return prefill - cost >= o.MinDiskRestoreSeconds && cost <= o.RestoreCostShare * prefill;
     }
 
     public static string Estimate(double cost, double prefill) => $"estimated {cost:F1} s against a {prefill:F1} s prefill";

@@ -123,11 +123,12 @@ public sealed partial class Engine
             }));
     }
 
-    /// <summary>Under the gate: evicts parked conversations, oldest first, until <paramref name="bytes"/> are freed, keeping
-    /// the newest when <paramref name="keepNewest"/>. A reply does not wait for the disk: those worth it go to the writer,
-    /// which frees their memory, and when its queue has no room or RAM is <paramref name="critical"/>, nowhere. Critical also
-    /// drops what is queued. Only between turns (<paramref name="idle"/>) they are written here instead, for at most
-    /// <see cref="PrefixCache.DiskTierOptions.UnloadWriteSeconds"/> together, and a request that arrives ends the write
+    /// <summary>Under the gate: evicts parked conversations, the lowest score first
+    /// (<see cref="PrefixCache.PrefixStore.ShrinkTo"/>), until <paramref name="bytes"/> are freed, keeping the newest when
+    /// <paramref name="keepNewest"/>. A reply does not wait for the disk: those worth it go to the writer, which frees
+    /// their memory, and when its queue has no room or RAM is <paramref name="critical"/>, nowhere. Critical also drops
+    /// what is queued. Only between turns (<paramref name="idle"/>) they are written here instead, for at most
+    /// <see cref="PrefixCache.DiskTierOptions.WaitedWriteSeconds"/> together, and a request that arrives ends the write
     /// before its next block.</summary>
     internal ulong EvictForRam(ulong bytes, bool keepNewest, bool idle, bool critical)
     {
@@ -146,7 +147,7 @@ public sealed partial class Engine
         bool waits = idle && !LiveSessions().Any(s => s.InTurn);
         using RequestWatch? watch = waits ? new RequestWatch(Gate) : null;
         using WriteScope wait = watch is null ? default
-            : WaitForWrites(watch.Arrived, new PrefixCache.DiskWaits(), inFile: true, DiskStore?.Options.UnloadWriteSeconds);
+            : WaitForWrites(watch.Arrived, new PrefixCache.DiskWaits(), inFile: true, DiskStore?.Options.WaitedWriteSeconds);
         _pressure = (critical, watch is null ? null : Waits);
         try
         {

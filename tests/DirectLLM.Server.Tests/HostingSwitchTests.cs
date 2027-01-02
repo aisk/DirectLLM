@@ -238,7 +238,7 @@ public class HostingSwitchTests
             disk.Options = disk.Options with
             {
                 MinDiskTokens = 64, MinDiskGainSeconds = 0, MinDiskRestoreSeconds = 0, FreeSpaceFloor = 0, FreeSpaceShare = 0,
-                UnloadWriteSeconds = 60,
+                WaitedWriteSeconds = 60,
             };
             m.Session.Sync(Enumerable.Range(0, 5000).Select(i => 5 + i % 50).ToArray(), out _);
             string? saving = null;

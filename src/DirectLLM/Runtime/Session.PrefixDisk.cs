@@ -71,7 +71,7 @@ public sealed partial class Session
     {
         DiskPrefixStore disk = _engine.DiskStore!;
         var sw = Stopwatch.StartNew();
-        double deadline = disk.Options.DiskCostShare * _diskPrefill;
+        double deadline = disk.Options.RestoreCostShare * _diskPrefill;
         if (WindowRefusal() is { } refusal)
         {
             _engine.Log($"prefix-cache: not restored from disk ({refusal}); reading the prompt again");
@@ -384,7 +384,7 @@ public sealed partial class Session
         (!_kv.IsRecurrent || disk.Has(DiskNodeKind.Anchor, prompt.HashAt(p)));
 
     /// <summary>T3: a parked conversation that a request returned to is written (its rows not on disk yet)
-    /// <see cref="DiskTierOptions.ParkWriteDelaySeconds"/> later: the <paramref name="first"/> time, and after that only when
+    /// <see cref="DiskTierOptions.ReturnWriteDelaySeconds"/> later: the <paramref name="first"/> time, and after that only when
     /// reading again what is not on disk takes <see cref="DiskTierOptions.SpillUnprovenSeconds"/>. Otherwise conversations
     /// that alternate would be written at every switch, on a hybrid model with a copy of the recurrent states each.</summary>
     private void QueueReturnedTo(PrefixEntry entry, bool first)
@@ -394,7 +394,7 @@ public sealed partial class Session
         {
             return;
         }
-        DateTimeOffset when = store.Time.GetUtcNow().AddSeconds(disk.Options.ParkWriteDelaySeconds);
+        DateTimeOffset when = store.Time.GetUtcNow().AddSeconds(disk.Options.ReturnWriteDelaySeconds);
         if (JobFor(entry.Snapshot, disk, DiskTriggers.ReturnedTo, _engine.PrefixRates.PrefillTokensPerSecond, when, out _) is not { } job ||
             (!first && (!disk.Ready || PrefixScore.Prefill(job.Length - disk.OnDisk(job), job.PrefillTokensPerSecond) < disk.Options.SpillUnprovenSeconds)))
         {

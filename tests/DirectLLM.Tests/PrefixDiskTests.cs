@@ -363,7 +363,7 @@ public sealed class PrefixDiskTests : IDisposable
         };
         long block = DiskFormat.Pad(DiskFormat.BlockBytes(Layouts, null));
         s.ReadBytesPerSecond = block; // 8 blocks and two anchors take over 8 s, 3 blocks and an anchor under 7
-        s.Options = s.Options with { MinDiskGainSeconds = double.NegativeInfinity, MinDiskRestoreSeconds = double.NegativeInfinity, DiskCostShare = double.PositiveInfinity };
+        s.Options = s.Options with { MinDiskGainSeconds = double.NegativeInfinity, MinDiskRestoreSeconds = double.NegativeInfinity, RestoreCostShare = double.PositiveInfinity };
         DiskWriteResult r = s.WriteNow(job, new DiskWriteLimits { Seconds = 7, AtUnload = true });
         Assert.Equal(position, r.Position);
         Assert.Contains("and there are 7 s for it", r.Refusal);
@@ -386,7 +386,7 @@ public sealed class PrefixDiskTests : IDisposable
         s.Options = s.Options with
         {
             MinDiskTokens = 1, SpillUnprovenSeconds = 0, MinDiskGainSeconds = double.NegativeInfinity,
-            MinDiskRestoreSeconds = double.NegativeInfinity, DiskCostShare = double.PositiveInfinity,
+            MinDiskRestoreSeconds = double.NegativeInfinity, RestoreCostShare = double.PositiveInfinity,
         };
         s.ReadBytesPerSecond = (block + DiskFormat.Page + 2 * state) / (cut ? 7.0 : 70.0);
         using var cts = new CancellationTokenSource();
