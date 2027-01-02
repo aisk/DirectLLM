@@ -66,13 +66,13 @@ public class KvQuantPathTests
     [Fact]
     public void AFormatWithoutAKernelIsRefused()
     {
-        KvFormat blocks = new("q8b32", KvCoding.Q8, 32, 64), rotation48 = new("q8b32", KvCoding.Q8, 0, 48),
-            tooWide = new("q8b32", KvCoding.Q8, 0, 256), narrow = new("q8b32", KvCoding.Q8, 0, 32);
+        KvFormat rotation48 = new("q8x", KvCoding.Q8, 48), tooWide = new("q8x", KvCoding.Q8, 256),
+            narrow = new("q8x", KvCoding.Q8, 32);
         ModelConfig c = Dense8B().Config;
-        foreach (KvFormats kv in new[] { new KvFormats(blocks, KvFormat.F16), new KvFormats(KvFormat.F16, blocks), new(rotation48, KvFormat.F16),
+        foreach (KvFormats kv in new KvFormats[] { new(rotation48, KvFormat.F16), new(KvFormat.F16, rotation48),
                      new(tooWide, KvFormat.F16), new(KvFormat.F16, narrow) })
         {
-            Assert.Contains("q8b32", Assert.Throws<NotSupportedException>(() => GpuDenseAttention.CheckShapes(c with { Kv = kv })).Message);
+            Assert.Contains("q8x", Assert.Throws<NotSupportedException>(() => GpuDenseAttention.CheckShapes(c with { Kv = kv })).Message);
             Assert.Throws<NotSupportedException>(() => GpuGatedAttention.CheckShapes(c with { Kv = kv }));
         }
         GpuDenseAttention.CheckShapes(c with { Kv = KvFormats.Q8Head });

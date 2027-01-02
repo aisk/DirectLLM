@@ -21,19 +21,16 @@ public unsafe class KvFormatTests
 
     private static KvFormats Of(string id) => new[] { KvFormats.F16, Q8Head, Mixed }.Single(f => f.Id == id);
 
-    /// <summary>The last column: a format with a scale per 32 values, which none uses; the size follows from the format
-    /// alone.</summary>
     [Theory]
-    [InlineData(64, 128, 68, 68)]
-    [InlineData(128, 256, 132, 136)]
-    [InlineData(256, 512, 260, 272)]
-    public void AHeadIsItsScalesAndItsValues(int headDim, int f16, int q8Head, int q8Blocks)
+    [InlineData(64, 128, 68)]
+    [InlineData(128, 256, 132)]
+    [InlineData(256, 512, 260)]
+    public void AHeadIsItsScalesAndItsValues(int headDim, int f16, int q8Head)
     {
         Assert.Equal((0, 0, f16), Layout(KvFormat.F16));
         Assert.Equal((1, 4, q8Head), Layout(Q8Head.K));
-        Assert.Equal((headDim / 32, q8Blocks - headDim, q8Blocks), Layout(new KvFormat("test", KvCoding.Q8, 32, 0)));
 
-        (int, int, int) Layout(KvFormat f) => (f.Scales(headDim), f.ValueOffset(headDim), f.HeadBytes(headDim));
+        (int, int, int) Layout(KvFormat f) => (f.Scales, f.ValueOffset, f.HeadBytes(headDim));
     }
 
     /// <summary>Two configs of one file are equal, have the fp16 rows, and print nothing of the format.</summary>

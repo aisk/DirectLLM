@@ -253,7 +253,7 @@ internal static class KvRowCheck
                     return new CheckResult(false, double.NaN, $"wrong result: {name}: the scale's padding is written");
                 }
                 float sa = Fp16.ToFloat(BitConverter.ToUInt16(a)), sb = Fp16.ToFloat(BitConverter.ToUInt16(b));
-                for (int j = f.ValueOffset(hd); j < headBytes; j++)
+                for (int j = f.ValueOffset; j < headBytes; j++)
                 {
                     double y = (double)sb * (sbyte)b[j], d = (double)sa * (sbyte)a[j] - y;
                     off += d * d;

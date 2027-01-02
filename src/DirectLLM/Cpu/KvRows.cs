@@ -54,7 +54,7 @@ internal static unsafe class KvRows
         ushort stored = Fp16.FromFloat(max / 127);
         float scale = Fp16.ToFloat(stored);
         *(uint*)head = stored; // the scale, then two zero bytes
-        var q = (sbyte*)(head + format.ValueOffset(hd));
+        var q = (sbyte*)(head + format.ValueOffset);
         for (int i = 0; i < hd; i++)
         {
             q[i] = scale == 0 ? (sbyte)0 : (sbyte)Math.Clamp(MathF.Round(r[i] / scale), -127, 127);
@@ -65,7 +65,7 @@ internal static unsafe class KvRows
     public static void WidenScalar(byte* head, float* x, int hd, KvFormat format)
     {
         float scale = Fp16.ToFloat(*(ushort*)head);
-        var q = (sbyte*)(head + format.ValueOffset(hd));
+        var q = (sbyte*)(head + format.ValueOffset);
         for (int i = 0; i < hd; i++)
         {
             x[i] = q[i] * scale;
@@ -157,7 +157,7 @@ internal static unsafe class KvRows
         ushort stored = Fp16.FromFloat(m / 127);
         float scale = Fp16.ToFloat(stored);
         *(uint*)head = stored;
-        byte* q = head + format.ValueOffset(hd);
+        byte* q = head + format.ValueOffset;
         if (scale == 0)
         {
             new Span<byte>(q, hd).Clear();

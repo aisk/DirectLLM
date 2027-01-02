@@ -117,7 +117,7 @@ public unsafe class KvQ8CpuTests(ITestOutputHelper output)
             (KvFormats.For(KvType.Q8, 96), KvFormats.Refusal(KvType.Q8, 96)));
         Assert.Equal((KvFormats.F16, null), (KvFormats.For(KvType.F16, 96), KvFormats.Refusal(KvType.F16, 96)));
         Assert.Throws<NotSupportedException>(() => new CpuKvLayer(8, KOnly, 1, 96));
-        Assert.Throws<NotSupportedException>(() => new CpuKvLayer(8, new(KvFormat.F16, new("test", KvCoding.Q8, 32, 64)), 1, 64));
+        Assert.Throws<NotSupportedException>(() => new CpuKvLayer(8, new(KvFormat.F16, new("test", KvCoding.Q8, 48)), 1, 64));
     }
 
     // ------------------------------------------------------------------ sessions

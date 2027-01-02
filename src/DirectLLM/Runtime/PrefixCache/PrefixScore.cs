@@ -22,8 +22,7 @@ internal readonly record struct ScoreView(UseCount Uses, double Saved, long Byte
 internal static class PrefixScore
 {
     /// <summary>Half-lives of the use count per tier: a tier that is cheap to refill forgets fast.</summary>
-    public static readonly TimeSpan VramHalfLife = TimeSpan.FromMinutes(5), RamHalfLife = TimeSpan.FromHours(1),
-        DiskHalfLife = TimeSpan.FromDays(7);
+    public static readonly TimeSpan RamHalfLife = TimeSpan.FromHours(1), DiskHalfLife = TimeSpan.FromDays(7);
 
     /// <summary><paramref name="u"/>'s count decayed to <paramref name="now"/>.</summary>
     public static double Decayed(UseCount u, DateTimeOffset now, TimeSpan halfLife)
