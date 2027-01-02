@@ -223,7 +223,7 @@ public sealed class PrefixDiskTests : IDisposable
         s.ReadBytesPerSecond = BitConverter.Int64BitsToDouble(0x7FF8_0000_0000_0001);
         Assert.Null(s.ReadBytesPerSecond);
         s.MeasureIfUnknown();
-        Assert.True(SpinWait.SpinUntil(() => s.ReadBytesPerSecond is not null, TimeSpan.FromSeconds(120)));
+        Assert.True(TestWait.Until(() => s.ReadBytesPerSecond is not null, TimeSpan.FromSeconds(120)));
         Assert.Equal(3e9, s.ReadBytesPerSecond);
     }
 
@@ -1117,7 +1117,7 @@ public sealed class PrefixDiskTests : IDisposable
         s.Options = Options with { CalibrationDirectory = calibration.Path };
         s.ReadBytesPerSecond = null;
         s.MeasureIfUnknown();
-        Assert.True(SpinWait.SpinUntil(() => _log.ToArray().Any(l => l.Contains("not measured", StringComparison.Ordinal)),
+        Assert.True(TestWait.Until(() => _log.ToArray().Any(l => l.Contains("not measured", StringComparison.Ordinal)),
             TimeSpan.FromSeconds(60)));
         Assert.Null(s.ReadBytesPerSecond);
         Assert.Equal(0, s.BytesWritten);

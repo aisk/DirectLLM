@@ -642,7 +642,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             }
             Assert.True(atFile.Wait(TimeSpan.FromSeconds(60)));
             BackgroundJob job = Assert.Single(engine.Background.Jobs, j => j.Name == "prefix-cache memory");
-            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref collected) > 0, TimeSpan.FromSeconds(60)));
+            Assert.True(TestWait.Until(() => Volatile.Read(ref collected) > 0, TimeSpan.FromSeconds(60)));
             Assert.Equal((10, true), (job.Steps, disk.Pending > 0));
             Assert.True(small.DeadBytes > 0);
         }
@@ -676,11 +676,11 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             Assert.True(reply.MoveNext()); // parked the longer A
             Assert.True(store.DeadBytes > 0);
             BackgroundJob job = Assert.Single(engine.Background.Jobs, j => j.Name == "prefix-cache memory");
-            Assert.True(SpinWait.SpinUntil(() => job.Steps > 0, TimeSpan.FromSeconds(60)));
+            Assert.True(TestWait.Until(() => job.Steps > 0, TimeSpan.FromSeconds(60)));
             Assert.Equal(0, Volatile.Read(ref collected));
         }
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref collected) > 0, TimeSpan.FromSeconds(60)));
-        Assert.True(SpinWait.SpinUntil(() => _log.Any(l => l.Contains("of entries that left RAM")), TimeSpan.FromSeconds(60)));
+        Assert.True(TestWait.Until(() => Volatile.Read(ref collected) > 0, TimeSpan.FromSeconds(60)));
+        Assert.True(TestWait.Until(() => _log.Any(l => l.Contains("of entries that left RAM")), TimeSpan.FromSeconds(60)));
         Assert.Equal(1, collected);
         Assert.Contains(_log, l => l.Contains("memory of that park") && l.Contains("ms paused"));
     }
@@ -1381,7 +1381,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
                 engine.DiskStore.FileWrittenForTest = null;
                 Assert.Equal(DiskNodeKind.Extent, Assert.Single(engine.DiskStore.Nodes).Kind);
             }
-            Assert.True(SpinWait.SpinUntil(() => engine.DiskStore.Nodes.Count == 2, TimeSpan.FromSeconds(60)));
+            Assert.True(TestWait.Until(() => engine.DiskStore.Nodes.Count == 2, TimeSpan.FromSeconds(60)));
             Assert.InRange(engine.PrefixStore!.Bytes, 1, PrefixStore.DiskAnchorBytes); // the anchor at the system prompt's end
             Assert.True(engine.DiskStore!.Drain(TimeSpan.FromSeconds(60), now: true));
             Assert.Contains(engine.DiskStore.Nodes, n => n.Kind == DiskNodeKind.Anchor && n.First == PrefixAnchor.MinPosition);
