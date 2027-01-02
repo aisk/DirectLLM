@@ -1042,6 +1042,10 @@ public sealed partial class Engine : IDisposable
                 if (model is not null)
                 {
                     _build = _build.WithPlan(plan);
+                    if (plan.NoMtp)
+                    {
+                        _build = _build with { NoMtpNote = plan.MtpNote };
+                    }
                     if (model.Hardware?.BudgetShare is { } share)
                     {
                         // The key's, or the smaller one a demoted load ended with: later builds do not try the larger again.

@@ -826,7 +826,7 @@ internal static partial class ModelBuilder
             return plan.ExpertSource == ExpertSource.Arena
                 ? CreateStore(file, config, plan, options.Debug, cpu, log)
                 : null;
-        }, options.Debug.Cpu, options.Debug.Attention, options.Speculative, log, new MemoryPolicy
+        }, options.Debug.Cpu, options.Debug.Attention, options.Speculation, log, new MemoryPolicy
         {
             Enabled = options.Debug.MemoryGovernor,
             RamReserve = (ulong)options.Debug.RamReserve,
@@ -834,7 +834,8 @@ internal static partial class ModelBuilder
             windowed?.WindowReserve ?? KvWindow.DefaultReserve);
     }
 
-    /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>): the MTP layer on the GPU when the
+    /// <summary>The MTP draft head when the build wants it (<see cref="WantsMtp"/>) and the plan does not leave it out
+    /// (<see cref="PlacementPlan.NoMtp"/>): the MTP layer on the GPU when the
     /// plan put it there (<see cref="PlacementPlan.MtpOnGpu"/>), else on the CPU; the projection over the trunk head's
     /// matrix where the head runs. A head that cannot be built (an unsupported weight) is a warning, not a failed load:
     /// generation decodes plainly. Running out of video memory is the caller's (a GPU build backs off).</summary>
@@ -843,8 +844,13 @@ internal static partial class ModelBuilder
     {
         ModelConfig config = b.Config;
         GpuBackend? gpu = b.Gpu;
-        if (!WantsMtp(arch, config, options.Speculative, gpu is not null))
+        if (!WantsMtp(arch, config, options.Speculation, gpu is not null))
         {
+            return null;
+        }
+        if (placement is { NoMtp: true })
+        {
+            log($"GPU: no MTP draft head, speculative decoding is off: {placement.MtpNote} (--speculative on loads it on the CPU)");
             return null;
         }
         bool onGpu = gpu is not null && placement is { MtpOnGpu: true } && head is GpuOutputHead;

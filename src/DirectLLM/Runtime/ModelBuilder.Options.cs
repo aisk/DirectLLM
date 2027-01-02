@@ -137,7 +137,7 @@ internal static partial class ModelBuilder
             AgentTarget = plan.AgentTarget,
             AgentFit = plan.AgentFit,
             AgentCost = plan.AgentCost,
-            Mtp = plan.MtpOnGpu,
+            Mtp = plan.MtpOnGpu || plan.NoMtp, // left out by its own rule, not given up for the context
         }, plan.GpuLayers > 0);
 
         /// <summary>These options with the context fixed at <paramref name="tokens"/>.</summary>
@@ -169,6 +169,15 @@ internal static partial class ModelBuilder
         /// <summary>Whether the plan may put the MTP draft head on the GPU (<see cref="PlanOptions.Mtp"/>); a build
         /// that ran out of video memory gives it up first (<see cref="BackOff"/>).</summary>
         public bool GpuMtp { get; init; } = true;
+
+        /// <summary>Why the engine was built, at its load or in a rebuild, without the draft head it wanted
+        /// (<see cref="PlacementPlan.NoMtp"/>): its later builds, whatever moves where, load none either. Null: it has one,
+        /// wants none, or is not loaded yet.</summary>
+        public string? NoMtpNote { get; init; }
+
+        /// <summary><see cref="Speculative"/>, off after a build without the draft head.</summary>
+        public SpeculativeOptions Speculation =>
+            NoMtpNote is null ? Speculative : Speculative with { Mode = SpeculativeMode.Off };
 
         /// <summary>Where the device caches compiled shaders (<see cref="EngineOptions.CacheDirectory"/>); null:
         /// the process's (<see cref="CachePaths.Default"/>).</summary>

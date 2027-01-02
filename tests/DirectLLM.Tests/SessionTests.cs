@@ -921,7 +921,7 @@ public abstract class SessionTests(SessionModelFixture fixture, ITestOutputHelpe
         IMtpHead mtp = engine.Model.Mtp;
         Output.WriteLine($"MTP draft head on the {mtp.Device}; plan: {engine.Placement?.MtpNote ?? "-"}");
         Assert.Equal(engine.Placement is { MtpOnGpu: true } ? "gpu" : "cpu", mtp.Device);
-        if (engine.Placement is { } p && p.GpuLayers == engine.Config.LayerCount && p.HeadOnGpu && p.MtpNote is null)
+        if (engine.Placement is { } p && p.GpuLayers == engine.Config.LayerCount && p.HeadOnGpu && engine.Options.Speculative.Mode == SpeculativeMode.Auto)
         {
             Assert.Equal("gpu", mtp.Device);
         }

@@ -2678,6 +2678,12 @@ Result:
   <data name="Plan_PaidDraftHead" xml:space="preserve">
     <value>the draft head on the CPU</value>
   </data>
+  <data name="Plan_PaidSpeculation" xml:space="preserve">
+    <value>no speculative decoding</value>
+  </data>
+  <data name="Plan_NoDraftHead" xml:space="preserve">
+    <value>Speculative decoding is off: the model runs without its draft head, which would cost more here than it gains. The plan details give the reason.</value>
+  </data>
   <data name="Plan_Paid" xml:space="preserve">
     <value>{0}; est. {1} tok/s for a short chat instead of {2} ({3} with the context full)</value>
   </data>

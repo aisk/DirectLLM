@@ -344,7 +344,7 @@ internal static partial class PlacementSolver
 
     /// <summary>Share of the estimated decode speed an expert cache may lose to the GPU MTP draft head: a CPU draft
     /// layer costs a speculative step about 5 ms (Qwen4-35B-A3B, about 10% of a step), the GPU one well under 1 ms.
-    /// Above it the draft head runs on the CPU.</summary>
+    /// Above it the draft head is left out (<see cref="PlanOptions.MtpOnGpuOnly"/>) or runs on the CPU.</summary>
     public const double MtpCacheTolerance = 0.05;
 
     /// <summary>Where the MTP draft head of a plan with <paramref name="count"/> GPU layers goes: on the GPU (its

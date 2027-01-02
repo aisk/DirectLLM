@@ -172,7 +172,7 @@ Open **Settings** at the bottom left. Change fields, then **Save** (folder chang
 | | Warm expert cache | On (the default) or off. MoE models only: the experts the GPU kept last time are listed at unload, and after the next load they are uploaded while the app is idle. The first reply then decodes about as fast as later ones instead of at half speed. It never delays a request |
 | | Device | `auto`, `cpu`, `gpu`, or `gpu:N` for graphics adapter N |
 | | CPU threads | Threads for the parts that run on the CPU; empty for the physical cores |
-| | Speculative decoding | `auto`, `on` or `off`: the model drafts a few tokens ahead with its own prediction layer, where it has one (auto: while it is faster) |
+| | Speculative decoding | `auto`, `on` or `off`: the model drafts a few tokens ahead with its own prediction layer, where it has one (auto: while it is faster, and not when that layer does not fit in video memory beside the model) |
 | | LoRA adapter | A LoRA adapter (llama.cpp's GGUF adapter format) made for the model, picked with Choose… and applied at the scale beside it (1: as trained), as `--lora-scaled FILE:SCALE` does; Clear removes it. An adapter for another model fails the load with a message naming it |
 | | Debug keys | `key=value`, separated by commas, for troubleshooting when asked; `dllm dev keys` lists them. Leave empty |
 | Models | Download folder, Model folders | See [Where models are kept](#where-models-are-kept) |

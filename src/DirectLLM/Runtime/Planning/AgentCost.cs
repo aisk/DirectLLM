@@ -32,6 +32,9 @@ internal sealed record AgentCost
     /// <summary>The MTP draft head moved to the CPU.</summary>
     public bool Mtp { get; init; }
 
+    /// <summary>The MTP draft head is not loaded (<see cref="PlacementPlan.NoMtp"/>).</summary>
+    public bool NoMtp { get; init; }
+
     /// <summary>Decode estimates, tok/s: this plan with the context empty and full, and plain auto's empty.</summary>
     public double EmptyTokensPerSecond { get; init; }
     public double FullTokensPerSecond { get; init; }
@@ -45,12 +48,13 @@ internal sealed record AgentCost
             Layers = Math.Max(0, auto.GpuLayers - p.GpuLayers),
             Head = auto.HeadOnGpu && !p.HeadOnGpu,
             Experts = p.ExpertMode != auto.ExpertMode ? (p.Experts, auto.Experts) : null,
-            Mtp = auto.MtpOnGpu && !p.MtpOnGpu,
+            Mtp = auto.MtpOnGpu && !p.MtpOnGpu && !p.NoMtp,
+            NoMtp = p.NoMtp && !auto.NoMtp,
             EmptyTokensPerSecond = p.EstimatedEmptyTokensPerSecond,
             FullTokensPerSecond = p.EstimatedFullTokensPerSecond,
             AutoEmptyTokensPerSecond = auto.EstimatedEmptyTokensPerSecond,
         };
-        return cost is { Layers: 0, Head: false, Experts: null, Mtp: false } ? null : cost;
+        return cost is { Layers: 0, Head: false, Experts: null, Mtp: false, NoMtp: false } ? null : cost;
     }
 
     /// <summary>"3 layers and the output head on the CPU: est. 27.3 tok/s for a short chat instead of 76.1 (16.8 with the context full)".</summary>
@@ -62,6 +66,7 @@ internal sealed record AgentCost
             Layers > 0 || Head ? string.Join(" and ", moved.OfType<string>()) + " on the CPU" : null,
             Experts is { } e ? $"experts {e.Now} instead of {e.Auto}" : null,
             Mtp ? "the MTP draft head on the CPU" : null,
+            NoMtp ? "no speculative decoding" : null,
         ];
         return string.Create(CultureInfo.InvariantCulture,
             $"{string.Join(", ", parts.OfType<string>())}: est. {EmptyTokensPerSecond:F1} tok/s for a short chat instead of " +

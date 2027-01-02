@@ -468,6 +468,67 @@ public class PlannerTests
         }
     }
 
+    /// <summary>The rule of <c>--speculative auto</c>: beside a trunk that is wholly on the GPU the draft head is on the GPU or
+    /// left out, and the plan is then the one of <c>--speculative off</c>; a trunk with CPU layers, <c>on</c> and
+    /// <c>mtp-device=cpu</c> keep the CPU head.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void AutoLeavesOutADraftHeadThatDoesNotFitOnTheGpu()
+    {
+        TestModels.Require(TestModels.Qwen4_35B_A3B);
+        using var f = Gguf.GgufFile.Open(TestModels.Qwen4_35B_A3B);
+        PlacementPlan Plan(SpeculativeMode mode, double vram, DebugOptions? debug = null, int context = 4096) =>
+            Engine.Plan(f, Machine(vram, 20, Measured), new EngineOptions
+            {
+                Context = context, Speculative = new SpeculativeOptions { Mode = mode }, Debug = debug ?? new DebugOptions(),
+            }).Plan;
+        Assert.True(Plan(SpeculativeMode.Auto, 14) is { MtpOnGpu: true, NoMtp: false, MtpNote: null, Speculation: not null });
+
+        PlacementPlan none = Plan(SpeculativeMode.Auto, 14, context: 262144), off = Plan(SpeculativeMode.Off, 14, context: 262144),
+            on = Plan(SpeculativeMode.On, 14, context: 262144);
+        Assert.Equal(none.LayerCount, none.GpuLayers);
+        Assert.True(none is { NoMtp: true, MtpOnGpu: false, Speculation: null }, none.Describe());
+        Assert.Contains("would cost the expert cache", none.MtpNote);
+        Assert.Contains("MTP draft head: none, speculative decoding is off", none.Describe());
+        Assert.DoesNotContain("With speculative decoding", none.Describe());
+        Assert.Equal(off.ExpertSlots, none.ExpertSlots);
+        Assert.Equal(off.TotalBytes, none.TotalBytes);
+        Assert.Equal(off.PrefixEntryBytes, none.PrefixEntryBytes);
+        Assert.Equal(off.PrefixCacheBytes, none.PrefixCacheBytes);
+        Assert.Equal(off.EstimatedColdPrefillTokensPerSecond, none.EstimatedColdPrefillTokensPerSecond);
+        Assert.True(on is { NoMtp: false, MtpOnGpu: false, MtpNote: not null, Speculation: not null }, on.Describe());
+        Assert.True(on.EstimatedColdPrefillTokensPerSecond < none.EstimatedColdPrefillTokensPerSecond);
+        Assert.Contains("MTP draft head: on CPU", on.Describe());
+
+        PlacementPlan forced = Plan(SpeculativeMode.Auto, 14, new DebugOptions { GpuMtp = false });
+        Assert.True(forced is { NoMtp: false, MtpOnGpu: false, Speculation: not null }, forced.Describe());
+        PlacementPlan partial = Plan(SpeculativeMode.Auto, 14, new DebugOptions { GpuLayers = none.LayerCount - 1 });
+        Assert.True(partial is { NoMtp: false, MtpOnGpu: false, MtpNote: not null, Speculation: not null }, partial.Describe());
+        PlacementPlan cpu = Engine.Plan(f, Machine(0, 20, Measured), new EngineOptions { Context = 4096, Device = ComputeDevice.Cpu }).Plan;
+        Assert.True(cpu is { NoMtp: false, Speculation: not null }, cpu.Describe());
+    }
+
+    /// <summary>An engine loaded without the draft head plans without it from then on, whatever its layers do.</summary>
+    [SkippableFact]
+    [Trait("Category", "Model")]
+    public void ALoadWithoutTheDraftHeadStaysWithoutIt()
+    {
+        TestModels.Require(TestModels.Qwen4_35B_A3B);
+        using var f = Gguf.GgufFile.Open(TestModels.Qwen4_35B_A3B);
+        var build = new ModelBuilder.Options { ContextSize = 4096, NoMtpNote = "no room at the load" };
+        foreach (double vram in (double[])[6, 14])
+        {
+            PlacementPlan p = ModelBuilder.PlanOn(f, build, Machine(vram, 20, Measured), gpu: true).Plan;
+            Assert.True(p is { NoMtp: true, MtpOnGpu: false, Speculation: null, MtpNote: "no room at the load" }, p.Describe());
+        }
+        PlacementPlan half = ModelBuilder.PlanOn(f, build with { Debug = new DebugOptions { GpuLayers = 20 } }, Machine(14, 20, Measured), gpu: true).Plan;
+        Assert.Equal(20, half.GpuLayers);
+        Assert.True(half is { NoMtp: true, Speculation: null }, half.Describe());
+        Assert.Null(ModelBuilder.PlanOn(f, build, Machine(14, 20, Measured), gpu: false).Plan.Speculation);
+        // Without the note the same build drafts.
+        Assert.True(ModelBuilder.PlanOn(f, build with { NoMtpNote = null }, Machine(14, 20, Measured), gpu: true).Plan.MtpOnGpu);
+    }
+
     /// <summary>The speculative estimate stands beside the plain one and changes nothing else: a step costs the plain
     /// step times 1.5 plus the draft and decides 1 + acceptance tokens; auto never goes below plain decoding, on
     /// speculates every step.</summary>

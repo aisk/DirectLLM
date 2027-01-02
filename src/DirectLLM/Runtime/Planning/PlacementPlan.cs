@@ -219,8 +219,8 @@ internal sealed record PlacementPlan
     };
 
     /// <summary>VRAM of the MTP draft head on the GPU (<see cref="Gpu.GpuMtpHead"/>: the MTP layer's weights, its
-    /// resident experts, its KV for every planned session and its buffers); 0 = the draft head runs on the CPU, or
-    /// speculative decoding is off (<see cref="MtpNote"/> says which).</summary>
+    /// resident experts, its KV for every planned session and its buffers); 0 = the draft head runs on the CPU, is left
+    /// out (<see cref="NoMtp"/>), or is not wanted.</summary>
     public ulong MtpBytes { get; init; }
 
     /// <summary>The part of <see cref="MtpBytes"/> that is the MTP layer's KV with the context full (every planned session):
@@ -236,7 +236,12 @@ internal sealed record PlacementPlan
     public bool ExpertsOnGpu =>
         IsMoe && GpuLayers > 0 && (ExpertMode != ExpertMode.Cpu || PrefillExpertSlots > 0 || MtpOnGpu);
 
-    /// <summary>Why a wanted MTP draft head stays on the CPU (null: on the GPU, or not wanted).</summary>
+    /// <summary>A wanted MTP draft head is not loaded (<see cref="PlanOptions.MtpOnGpuOnly"/>): the model decodes
+    /// plainly.</summary>
+    public bool NoMtp { get; init; }
+
+    /// <summary>Why a wanted MTP draft head stays on the CPU, or is left out (<see cref="NoMtp"/>); null: on the GPU, or not
+    /// wanted.</summary>
     public string? MtpNote { get; init; }
 
     /// <summary>VRAM of the prefill stream (<see cref="GpuLayerStream"/>): prefill batches of the CPU layers run on
@@ -646,7 +651,10 @@ internal sealed record PlacementPlan
         }
         if (MtpOnGpu || MtpNote is not null)
         {
-            s.AppendLine($"MTP draft head: {(MtpOnGpu ? $"on GPU ({M(MtpBytes)}, experts resident)" : $"on CPU ({MtpNote})")}");
+            s.AppendLine("MTP draft head: " + (MtpOnGpu ? $"on GPU ({M(MtpBytes)}, experts resident)"
+                : NoMtp ? $"none, speculative decoding is off ({MtpNote}; on the CPU it would slow the prompts down, " +
+                          "--speculative on loads it there)"
+                : $"on CPU ({MtpNote})"));
         }
         if (StreamBytes > 0 && StreamCost is { } sc)
         {

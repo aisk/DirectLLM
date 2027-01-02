@@ -102,10 +102,13 @@ internal static partial class ModelBuilder
     /// size: the MTP choice, then the context and batch when the options leave them to the plan.</summary>
     private static PlanReport PlanGpu(ModelInventory inventory, Options options, Func<int, HardwareInfo> at)
     {
+        bool wanted = WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculation, gpu: true);
         PlanOptions o = options.PlanOptions with
         {
-            Mtp = options.GpuMtp && options.Debug.GpuMtp && WantsMtp(ModelArchitectures.Of(inventory.Config), inventory.Config, options.Speculative, gpu: true),
-            Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: true),
+            Mtp = options.GpuMtp && options.Debug.GpuMtp && wanted,
+            MtpOnGpuOnly = wanted && options.Debug.GpuMtp && options.Speculation.Mode == SpeculativeMode.Auto,
+            NoMtpNote = options.NoMtpNote,
+            Speculation = PlannedSpeculation(inventory.Config, options.Speculation, gpu: true),
         };
         PlanOptions Choose(Func<int, HardwareInfo> on)
         {
@@ -161,7 +164,7 @@ internal static partial class ModelBuilder
         options = options with { AutoBatch = false }; // a CPU build keeps its batch
         PlanOptions o = options.CpuPlanOptions with
         {
-            Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: false),
+            Speculation = PlannedSpeculation(inventory.Config, options.Speculation, gpu: false),
         };
         PlanOptions chosen = ChooseContext(inventory, options, _ => hw, o);
         return new PlanReport(inventory, hw, chosen)

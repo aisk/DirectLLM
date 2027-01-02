@@ -59,7 +59,7 @@ internal static class DebugKeys
             { Apply = (t, v) => t with { Attention = t.Attention with { QsaTrace = v == "off" ? null : v } }, KeepCase = true },
         new("prefill-miss", "cpu / upload", "upload", "expert cache misses in prefill")
             { Apply = (t, v) => t with { PrefillMissPolicy = Miss(v) } },
-        new("mtp-device", "auto / cpu", "auto", "the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU")
+        new("mtp-device", "auto / cpu", "auto", "the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU, else none there with --speculative auto (auto), or on the CPU")
             { Apply = (t, v) => t with { GpuMtp = Choice(v, ("auto", true), ("cpu", false)) } },
         new("spec-probe", "N", SpeculationController.DefaultProbeInterval.ToString(CultureInfo.InvariantCulture), "--speculative auto: plain decode steps between two speculative probes while plain decoding measures faster, doubled after each probe that loses up to 4 times as many and reset at each reply (while speculation does, a plain probe every 8 times as many steps); 0 = speculate on every step")
             { Apply = (t, v) => t with { SpeculativeProbe = Int(v, 0) } },

@@ -39,6 +39,16 @@ internal sealed record PlanOptions
     /// layer is there and its VRAM costs the expert cache little (<see cref="PlacementPlan.MtpBytes"/>).</summary>
     public bool Mtp { get; init; }
 
+    /// <summary>Beside a trunk that is wholly on the GPU the draft head runs on the GPU or not at all
+    /// (<see cref="SpeculativeMode.Auto"/>, unless <c>mtp-device=cpu</c> asks for the CPU): a CPU head holds up every
+    /// prompt batch, which its drafts do not earn back (docs/decisions.md, "No CPU draft head beside a GPU trunk").
+    /// False: what does not fit goes to the CPU.</summary>
+    public bool MtpOnGpuOnly { get; init; }
+
+    /// <summary>Why the engine was built without its draft head (<see cref="PlacementPlan.NoMtp"/>): every later plan of
+    /// the engine leaves it out too. Null: this plan decides.</summary>
+    public string? NoMtpNote { get; init; }
+
     /// <summary>The build speculates with one draft per step (<see cref="SpeculativeMode.Auto"/> or
     /// <see cref="SpeculativeMode.On"/>; null: plain decoding, or a depth the estimate does not model). The decode
     /// estimate stays the plain one; the plan adds the speculative one beside it

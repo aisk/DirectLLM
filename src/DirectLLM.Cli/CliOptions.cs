@@ -85,7 +85,7 @@ internal static class CliOptions
         Arity = ArgumentArity.OneOrMore,
     };
 
-    public static readonly Option<SpeculativeMode> Speculative = new("--speculative") { Description = "Draft tokens with the model's multi-token-prediction layer and verify them in one pass: auto (for the families that have one, speculating while it measures faster than plain decoding), on or off", DefaultValueFactory = _ => SpeculativeMode.Auto };
+    public static readonly Option<SpeculativeMode> Speculative = new("--speculative") { Description = "Draft tokens with the model's multi-token-prediction layer and verify them in one pass: auto (for the families that have one, speculating while it measures faster than plain decoding, and not where the whole model is on the GPU without room for that layer), on or off", DefaultValueFactory = _ => SpeculativeMode.Auto };
     public static readonly Option<int> SpeculativeDepth = new("--speculative-depth") { Description = $"Drafts per decode step, 1 to {SpeculativeOptions.MaxDepth} (0 = the model's default)" };
 
     public static readonly Option<string?> Mmproj = new("--mmproj") { Description = "Vision encoder (mmproj GGUF) for image input; default: the one mmproj*.gguf next to the model that fits it, 'none' for no images" };

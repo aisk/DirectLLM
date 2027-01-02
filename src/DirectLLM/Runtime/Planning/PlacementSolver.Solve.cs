@@ -250,6 +250,10 @@ internal static partial class PlacementSolver
         public ExpertChoice Experts;
         public ulong MtpBytes;
         public string? MtpNote;
+        public bool NoMtp;
+
+        /// <summary>The build speculates, so saved states hold the draft layer's rows too.</summary>
+        public bool Drafts => (O.Speculation is not null || O.Mtp) && !NoMtp;
         public ulong VisionBytes;
         public string? VisionNote;
 
@@ -436,11 +440,22 @@ internal static partial class PlacementSolver
         d.Experts = Experts(d.Inv, o, d.Count, d.Available, d.Used);
     }
 
-    /// <summary>The MTP draft head next to the experts, before the DirectML reservation (decode speed first).</summary>
+    /// <summary>The MTP draft head next to the experts, before the DirectML reservation (decode speed first); none where
+    /// it would have to run on the CPU beside a trunk that is wholly on the GPU
+    /// (<see cref="PlanOptions.MtpOnGpuOnly"/>).</summary>
     private static void PlanMtp(PlanDraft d)
     {
         (d.MtpBytes, d.MtpNote, d.Experts) = PlanMtp(d.Inv, d.Hw, d.O, d.Count, d.HeadOnGpu, d.Available, d.Used,
             d.Experts);
+        if (d.O.NoMtpNote is { } note)
+        {
+            (d.NoMtp, d.MtpNote) = (true, note);
+        }
+        else if (d.O.MtpOnGpuOnly && d.MtpBytes == 0 && d.C.NextnLayers > 0 && d.Count == d.C.LayerCount && d.HeadOnGpu)
+        {
+            d.NoMtp = true;
+            d.MtpNote ??= "its VRAM went to the rest of the plan"; // a smaller build, or an agents' context, gave it up
+        }
         d.Used += d.MtpBytes;
     }
 
@@ -693,7 +708,7 @@ internal static partial class PlacementSolver
         {
             return KvFirstKeep(d.C, HostTierOf(d), shared, atLoad, off, With) with { KvFirst = true };
         }
-        ulong longest = Math.Max(d.Inv.SnapshotBytes(o.ContextSize, o.Speculation is not null || o.Mtp),
+        ulong longest = Math.Max(d.Inv.SnapshotBytes(o.ContextSize, d.Drafts),
             PrefixCachePageCacheEntries * off.PrefixEntryBytes);
         return KvFirstSplit(d.C, HostTierOf(d), shared, longest, off, With) with { KvFirst = true };
     }
@@ -810,7 +825,7 @@ internal static partial class PlacementSolver
         ulong hostItems = HostFixedBytes(d, count, headOnGpu) +
                           (hostTier.Source == ExpertSource.Arena ? (ulong)hostTier.ArenaSlots * hostTier.SlotBytes : 0);
         ulong entryBytes = inv.SnapshotBytes(Math.Min(PlacementPlan.PrefixCacheExampleTokens, o.ContextSize),
-            o.Speculation is not null || o.Mtp);
+            d.Drafts);
         // The page cache the mmap's experts would fill: at most the RAM it has (RamExpertBytes), 0 for a dense model.
         ulong pageCache = hostTier.Source == ExpertSource.Mmap
             ? (ulong)Math.Min((double)hostTier.HostExpertBytes, hostTier.RamExpertBytes) : 0;
@@ -880,7 +895,7 @@ internal static partial class PlacementSolver
             EstimatedCpuTokensPerSecond = cpuOnly.TokensPerSecond,
             EstimatedEmptyTokensPerSecond = At(0),
             EstimatedFullTokensPerSecond = At(o.ContextSize),
-            Speculation = Speculate(o.Speculation, count > 0 ? est.TokensPerSecond : cpuOnly.TokensPerSecond,
+            Speculation = Speculate(d.NoMtp ? null : o.Speculation, count > 0 ? est.TokensPerSecond : cpuOnly.TokensPerSecond,
                 draftOnGpu: d.MtpBytes > 0),
             Estimator = new DecodeEstimator(AtHit),
             CostModel = cost,
@@ -910,6 +925,7 @@ internal static partial class PlacementSolver
             AgentCost = o.AgentCost,
             MtpBytes = d.MtpBytes,
             MtpKvBytes = d.MtpBytes > 0 ? inv.MtpKvBytes(o.ContextSize, o.Sessions) : 0,
+            NoMtp = d.NoMtp,
             MtpNote = d.MtpNote,
             VisionVramBytes = d.VisionBytes,
             VisionNote = d.VisionNote,

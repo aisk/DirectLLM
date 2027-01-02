@@ -87,8 +87,9 @@ public sealed partial class PlanViewModel : ObservableObject
             }
             string speed = EstimateText.Speed(s.EstimatedTokensPerSecond, s.EstimatedSpeculativeTokensPerSecond);
             speed = s.Calibrated ? Loc.Format("Plan_Speed", speed) : Loc.Format("Plan_SpeedRough", speed);
-            return s.Adapter is null ? speed
+            speed = s.Adapter is null ? speed
                 : Loc.Format("Plan_SpeedAndCpu", speed, Models.Recommender.Speed(s.EstimatedCpuTokensPerSecond));
+            return s.NoDraftHead ? speed + "\n" + Loc.Get("Plan_NoDraftHead") : speed;
         }
     }
 
@@ -157,6 +158,7 @@ public sealed partial class PlanViewModel : ObservableObject
             cost.Head ? Loc.Get("Plan_PaidHead") : null,
             cost.Experts is { } e ? Loc.Format("Plan_PaidExperts", ExpertsText(e.Now), ExpertsText(e.Auto)) : null,
             cost.Mtp ? Loc.Get("Plan_PaidDraftHead") : null,
+            cost.NoMtp ? Loc.Get("Plan_PaidSpeculation") : null,
         ];
         return Loc.Format("Plan_Paid", string.Join(Loc.Get("Models_ListSeparator"), parts.OfType<string>()),
             Models.Recommender.Speed(cost.EmptyTokensPerSecond), Models.Recommender.Speed(cost.AutoEmptyTokensPerSecond),

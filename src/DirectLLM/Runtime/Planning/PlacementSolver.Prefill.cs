@@ -133,7 +133,7 @@ internal static partial class PlacementSolver
         int lastAttention = Enumerable.Range(0, layers).LastOrDefault(i => c.Linear?.RecurrentLayers[i] != true);
         // The MTP layer runs over every prompt token (it fills its own KV): on the GPU when the plan placed it there,
         // else on the CPU (the KV only).
-        bool mtp = o.Mtp && c.NextnLayers > 0;
+        bool mtp = o.Mtp && !p.NoMtp && c.NextnLayers > 0;
         bool mtpGpu = mtp && p.MtpOnGpu;
         double Efficiency(double rows) => rows / (rows + k.GemmHalfRows);
         double Touched(int n) => experts * (1 - Math.Pow(1 - (double)used / experts, n));

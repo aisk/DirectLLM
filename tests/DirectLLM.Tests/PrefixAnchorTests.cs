@@ -57,7 +57,7 @@ public class PrefixAnchorTests(ITestOutputHelper output)
     /// <summary>Loads <paramref name="model"/>: a property of <see cref="TestModels"/> (skips when its file is missing)
     /// or a name in <see cref="SyntheticModels.All"/>.</summary>
     internal static Engine Load(string model, ComputeDevice device, int context = 4096, string? diskDir = null,
-        long? diskBytes = 0, DebugOptions? debug = null)
+        long? diskBytes = 0, DebugOptions? debug = null, SpeculativeMode speculative = SpeculativeMode.Off)
     {
         if (device == ComputeDevice.Gpu)
         {
@@ -74,7 +74,7 @@ public class PrefixAnchorTests(ITestOutputHelper output)
             PrefixCacheBytes = 2L << 30,
             PrefixCacheDiskBytes = diskBytes,
             PrefixCacheDirectory = diskDir,
-            Speculative = new SpeculativeOptions { Mode = SpeculativeMode.Off },
+            Speculative = new SpeculativeOptions { Mode = speculative },
             Debug = debug ?? new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32") },
         });
     }

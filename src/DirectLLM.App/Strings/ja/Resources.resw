@@ -2518,6 +2518,12 @@
   <data name="Plan_PaidDraftHead" xml:space="preserve">
     <value>ドラフト ヘッドを CPU に配置</value>
   </data>
+  <data name="Plan_PaidSpeculation" xml:space="preserve">
+    <value>投機的デコードなし</value>
+  </data>
+  <data name="Plan_NoDraftHead" xml:space="preserve">
+    <value>投機的デコードはオフです。この環境ではドラフト ヘッドの負担が効果を上回るため、使わずに実行します。理由はプランの詳細にあります。</value>
+  </data>
   <data name="Plan_Paid" xml:space="preserve">
     <value>{0}。短い会話で推定 {1} tok/s（本来は {2}、コンテキスト満杯時は {3}）</value>
   </data>

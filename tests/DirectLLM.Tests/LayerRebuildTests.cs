@@ -126,6 +126,74 @@ public class LayerRebuildTests(GpuFixture gpu, ITestOutputHelper output)
         Assert.True(d.MeanKl < 1e-3, $"mean KL {d.MeanKl}");
     }
 
+    /// <summary>A model loaded without its draft head, for which the GPU had no room, has none after a rebuild that moves
+    /// layers to the CPU either, where a fresh load would put the head.</summary>
+    [SkippableFact]
+    public void ARebuildKeepsTheDraftHeadLeftOut()
+    {
+        gpu.Require();
+        string path = TestModels.Require(TestModels.Qwen35_08B);
+        EngineOptions o = Options(new DebugOptions { PrefillBatch = 64, VramBudgetShare = 1 });
+        ulong off, with;
+        using (var vram = new FixedVram())
+        {
+            using var f = Gguf.GgufFile.Open(path);
+            Skip.If(ModelArchitectures.ReadConfig(f).NextnLayers == 0, "no MTP layer");
+            off = Plan(SpeculativeMode.Off).TotalBytes;
+            with = Plan(SpeculativeMode.Auto).TotalBytes;
+            Assert.True(with > off);
+        }
+        // Room for every layer, the output head and half the draft head.
+        ulong limit = off + (with - off) / 2;
+        using var fixedVram = new FixedVram();
+        using Engine engine = Engine.Load(path, o with { VramLimit = (long)limit });
+        output.WriteLine(engine.Placement!.Describe());
+        Assert.True(engine.Placement is { NoMtp: true, HeadOnGpu: true });
+        Assert.Equal(engine.Config.LayerCount, engine.Placement.GpuLayers);
+        Assert.Null(engine.Model.Mtp);
+        int[] tokens = engine.Tokenizer.Encode(Text, parseSpecial: false, addBos: false).Take(48).ToArray();
+        _ = Run(engine, tokens, 32, () =>
+        {
+            using (engine.Gate.Enter())
+            {
+                engine.RebuildLayers(false, off / 2, "test");
+            }
+        });
+        Assert.InRange(engine.Placement!.GpuLayers, 1, engine.Config.LayerCount - 1);
+        Assert.True(engine.Placement.NoMtp);
+        Assert.Null(engine.Model.Mtp);
+
+        PlacementPlan Plan(SpeculativeMode mode) =>
+            Engine.Plan(path, o with { Speculative = new SpeculativeOptions { Mode = mode } }).Plan;
+    }
+
+    /// <summary>A model that loses its draft head in a rebuild to a full GPU trunk without room for it does not get it back in
+    /// a later rebuild with room.</summary>
+    [SkippableFact]
+    public void ADraftHeadARebuildLeftOutDoesNotComeBack()
+    {
+        gpu.Require();
+        string path = TestModels.Require(TestModels.Qwen35_08B);
+        using var vram = new FixedVram();
+        using Engine engine = Engine.Load(path, Options());
+        Skip.If(engine.Config.NextnLayers == 0, "no MTP layer");
+        PlacementPlan full = engine.Placement!;
+        Assert.True(full.MtpOnGpu, full.Describe());
+        Assert.NotNull(engine.Model.Mtp);
+        ulong tight = full.TotalBytes - full.MtpBytes / 2;
+        foreach (ulong cap in (ulong[])[tight, 0])
+        {
+            using (engine.Gate.Enter())
+            {
+                engine.RebuildLayers(cap == 0, cap, "test");
+            }
+            output.WriteLine($"cap {cap >> 20} MiB: {engine.Placement!.PlacedText}, {engine.Placement.MtpNote}");
+            Assert.Equal(engine.Config.LayerCount, engine.Placement.GpuLayers);
+            Assert.True(engine.Placement.NoMtp);
+            Assert.Null(engine.Model.Mtp);
+        }
+    }
+
     /// <summary>A probe whose snapshot the test sets; it asks for a sample at every step boundary.</summary>
     private sealed class ScriptedProbe(GpuDevice device) : IMemoryProbe
     {

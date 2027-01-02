@@ -266,7 +266,7 @@ public class GoldenPlanTests
         ("DmlAttentionBytes", p => p.DmlAttentionBytes),
         ("DmlAttentionMinKeys", p => p.DmlAttentionMinKeys),
         ("MtpBytes", p => p.MtpBytes),
-        ("MtpOnCpu", p => p.MtpNote is not null),
+        ("MtpOnCpu", p => p.NoMtp ? "none" : p.MtpNote is not null),
         ("StreamBytes", p => p.StreamBytes),
         ("StreamHostBytes", p => p.StreamHostBytes),
         ("VisionBytes", p => p.VisionBytes),

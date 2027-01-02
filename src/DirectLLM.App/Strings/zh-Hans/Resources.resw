@@ -2518,6 +2518,12 @@
   <data name="Plan_PaidDraftHead" xml:space="preserve">
     <value>草稿头放在 CPU 上</value>
   </data>
+  <data name="Plan_PaidSpeculation" xml:space="preserve">
+    <value>不用推测解码</value>
+  </data>
+  <data name="Plan_NoDraftHead" xml:space="preserve">
+    <value>推测解码已关闭：在这里使用草稿头得不偿失，因此不加载它。具体原因见方案详情。</value>
+  </data>
   <data name="Plan_Paid" xml:space="preserve">
     <value>{0}；短对话预计 {1} tok/s，原为 {2}（上下文满时 {3}）</value>
   </data>

@@ -81,6 +81,10 @@ public sealed record PlanSummary
     /// 0 when it decodes plainly.</summary>
     public double EstimatedSpeculativeTokensPerSecond { get; init; }
 
+    /// <summary>The model is loaded without its draft head, which does not belong beside it on the GPU
+    /// (<see cref="PlacementPlan.NoMtp"/>); <see cref="PlanText"/> has the reason.</summary>
+    public bool NoDraftHead { get; init; }
+
     /// <summary>The cost model was measured on this machine (else the estimate is rough).</summary>
     public required bool Calibrated { get; init; }
 
@@ -261,6 +265,7 @@ public sealed record PlanSummary
             EstimatedCpuTokensPerSecond = shown.EstimatedCpuTokensPerSecond,
             // The speculative estimate is of the plan's side: none when a GPU plan loses to the CPU.
             EstimatedSpeculativeTokensPerSecond = gpu || plan.GpuLayers == 0 ? shown.Speculation?.TokensPerSecond ?? 0 : 0,
+            NoDraftHead = gpu && plan.NoMtp,
             Calibrated = hw.Cost.Calibrated,
             SsdUncalibrated = hw.Cost.Calibrated && !hw.Cost.SsdCalibrated,
             Fit = Recommender.FitOf(plan),

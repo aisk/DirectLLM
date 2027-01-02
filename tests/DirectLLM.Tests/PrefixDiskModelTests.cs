@@ -34,8 +34,8 @@ public sealed class PrefixDiskModelTests : IDisposable
         Load(_dir, model, device, triggers);
 
     private static Engine Load(PrefixDiskDir dir, string model, ComputeDevice device,
-        DiskTriggers triggers = DiskTriggers.StableHead) =>
-        PrefixAnchorTests.Load(model, device, diskDir: dir.Path, diskBytes: 128L << 20,
+        DiskTriggers triggers = DiskTriggers.StableHead, SpeculativeMode speculative = SpeculativeMode.Off) =>
+        PrefixAnchorTests.Load(model, device, diskDir: dir.Path, diskBytes: 128L << 20, speculative: speculative,
             debug: new DebugOptions { PrefillBatch = 64, Kernels = Runtime.Selection.KernelSelectors.Parse("gemm-*:fp32"), PrefixDiskWrite = triggers, PrefixDiskCap = dir.Allowance });
 
     private DiskPrefixStore Disk(Engine engine) => Disk(_dir, engine);
@@ -83,6 +83,43 @@ public sealed class PrefixDiskModelTests : IDisposable
         Assert.Equal(PrefixSource.Disk, x.LastPrefixSource);
         Assert.Equal(head, reused);
         Assert.Equal(expected, restored);
+    }
+
+    /// <summary>States written by an engine with the draft head restore in one without it, and the reverse (the planner may
+    /// leave the head out after an update, or in another context): the trunk's rows give the same replies, the draft
+    /// layer's are skipped, or missing and filled again.</summary>
+    [SkippableTheory]
+    [InlineData(SpeculativeMode.On, SpeculativeMode.Off)]
+    [InlineData(SpeculativeMode.Off, SpeculativeMode.On)]
+    public void StatesMoveBetweenEnginesWithAndWithoutTheDraftHead(SpeculativeMode writer, SpeculativeMode reader)
+    {
+        const int reply = 12;
+        int[] prompt, next, expected;
+        int[] Reply(Session s, int[] p) => [.. s.Generate(p, new SamplingOptions { Temperature = 0 },
+            new GenerationOptions { MaxTokens = reply }).Select(x => x.Token).Where(t => t >= 0)];
+        using (Engine first = Load(_dir, nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, speculative: writer))
+        {
+            PrefixAnchorTests.SmallThresholds(first);
+            first.PrefixStore!.Chain = first.DiskStore!.Chain;
+            DiskPrefixStore disk = Disk(first);
+            Assert.Equal(writer == SpeculativeMode.On, first.Model.Mtp is not null);
+            int[] head = LongPrompts.SystemBlock(first, 1, PrefixAnchor.MinPosition + 100);
+            prompt = [.. head, .. LongPrompts.Random(first, 2, 300)];
+            next = [.. prompt[..PrefixAnchor.MinPosition], .. LongPrompts.Random(first, 3, 300)];
+            using Session s = first.CreateSession();
+            _ = Reply(s, prompt);
+            Assert.True(disk.Drain(TimeSpan.FromSeconds(60), now: true));
+            expected = Reply(s, next);
+        }
+        using Engine again = Load(_dir, nameof(TestModels.Qwen4Tiny), ComputeDevice.Cpu, speculative: reader);
+        PrefixAnchorTests.SmallThresholds(again);
+        again.PrefixStore!.Chain = again.DiskStore!.Chain;
+        Disk(again);
+        using Session x = again.CreateSession();
+        Assert.Equal(reader == SpeculativeMode.On, x.Speculates);
+        Assert.Equal(expected, Reply(x, next));
+        Assert.Equal(PrefixSource.Disk, x.LastPrefixSource);
+        Assert.Equal(reader == SpeculativeMode.On, x.LastStats.DraftedTokens > 0);
     }
 
     /// <summary>A request with <c>cache_prompt: false</c> writes nothing, and with the tier off nothing is read.</summary>
