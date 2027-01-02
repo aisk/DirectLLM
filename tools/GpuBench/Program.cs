@@ -38,6 +38,13 @@ using DirectLLM.Model;
 // The fp32 GEMM tiles against one without groupshared memory, for GPUs with 16 lanes a wave (GemmWaveBench.cs):
 //   [gemmwave --types Q4_K,Q8_0 --ms 16,256 --rounds 3]
 // [gemmcheck]: GEMM tiles agree on an 8B shape, and timestamp regions match wall-clock time.
+// Random 4 and 8 KiB blocks from VRAM and host memory, what a cold KV tier would read (options: ScatterBench.cs):
+//   [scatter --gib 2 --rounds 15]
+if (args.Contains("scatter"))
+{
+    Environment.ExitCode = ScatterBench.Run(args);
+    return;
+}
 if (args.Contains("predication"))
 {
     Environment.ExitCode = PredicationBench.Run(args);
