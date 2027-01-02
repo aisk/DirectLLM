@@ -1649,9 +1649,12 @@
     <value>ウィンドウを閉じても通知領域で実行を続ける（サーバーがオンの間、またはダウンロード中）</value>
   </data>
   <data name="Settings_KvFirstHint.Text" xml:space="preserve">
-    <value>短い要求の間も長い会話をすぐ続けられるように保ち、速度への影響が小さい場合は会話に RAM を割り当てます。コード エージェント向けのコンテキストは最大 256K（オフのときは 64K）です。コードエージェントにおすすめです</value>
+    <value>短い要求の間も長い会話をすぐ続けられるように保ち、速度への影響が小さい場合は会話に RAM を割り当てます。コード エージェント向けのコンテキストは最大 256K（オフのときは 64K）です。コード エージェントにおすすめです</value>
   </data>
   <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
+    <value>会話を優先</value>
+  </data>
+  <data name="Settings_KvFirstSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
     <value>会話を優先</value>
   </data>
   <data name="Settings_KvFirstSwitch.OffContent" xml:space="preserve">

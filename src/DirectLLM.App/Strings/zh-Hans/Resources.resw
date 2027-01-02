@@ -1654,6 +1654,9 @@
   <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
     <value>会话优先</value>
   </data>
+  <data name="Settings_KvFirstSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>会话优先</value>
+  </data>
   <data name="Settings_KvFirstSwitch.OffContent" xml:space="preserve">
     <value>关</value>
   </data>
@@ -1664,7 +1667,7 @@
     <value>会话内存格式</value>
   </data>
   <data name="Settings_KvTypeHint.Text" xml:space="preserve">
-    <value>f16（默认）或 q8：同样长度的会话，q8 占用的内存约为一半，但在我们的测量中，每 100 个位置约有 2 到 5 个的首选词元与 f16 不同（部分模型更多），速度可能变快，也可能变慢。下次加载时生效</value>
+    <value>f16（默认）或 q8：同样长度的会话，q8 占用的内存约为一半，但在我们的测量中，每 100 个位置约有 2 到 5 个的首选 token 与 f16 不同（部分模型更多），速度可能变快，也可能变慢。下次加载时生效</value>
   </data>
   <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
     <value>会话内存格式</value>

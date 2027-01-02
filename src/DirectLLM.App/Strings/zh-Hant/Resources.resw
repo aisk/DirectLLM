@@ -1654,6 +1654,9 @@
   <data name="Settings_KvFirstLabel.Text" xml:space="preserve">
     <value>對話優先</value>
   </data>
+  <data name="Settings_KvFirstSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>對話優先</value>
+  </data>
   <data name="Settings_KvFirstSwitch.OffContent" xml:space="preserve">
     <value>關</value>
   </data>
@@ -1664,7 +1667,7 @@
     <value>對話記憶體格式</value>
   </data>
   <data name="Settings_KvTypeHint.Text" xml:space="preserve">
-    <value>f16（預設）或 q8：同樣長度的對話，q8 佔用的記憶體約為一半，但在我們的測量中，每 100 個位置約有 2 到 5 個的首選詞元與 f16 不同（部分模型更多），速度可能變快，也可能變慢。下次載入時生效</value>
+    <value>f16（預設）或 q8：同樣長度的對話，q8 佔用的記憶體約為一半，但在我們的測量中，每 100 個位置約有 2 到 5 個的首選 token 與 f16 不同（部分模型更多），速度可能變快，也可能變慢。下次載入時生效</value>
   </data>
   <data name="Settings_KvTypeLabel.Text" xml:space="preserve">
     <value>對話記憶體格式</value>

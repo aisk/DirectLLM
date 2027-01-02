@@ -1790,6 +1790,9 @@ Result:
     <value>Conversations first</value>
     <comment>--kv-first: a long conversation is held in video memory beside a short request; RAM goes to conversations before the model's experts where that is nearly free.</comment>
   </data>
+  <data name="Settings_KvFirstSwitch.[using:Microsoft.UI.Xaml.Automation]AutomationProperties.Name" xml:space="preserve">
+    <value>Conversations first</value>
+  </data>
   <data name="Settings_KvFirstSwitch.OffContent" xml:space="preserve">
     <value>Off</value>
   </data>
