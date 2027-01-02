@@ -189,7 +189,7 @@ public class MemorySettleTests
             {
                 Assert.Equal(262144, engine.ContextSize);
             }
-            Assert.InRange((now - begin).TotalSeconds, 5.5, 5.9); // 12.8 of 32 GiB are no longer little
+            Assert.Equal(MemorySettle.LongestLow, now - begin); // the RAM grows to the end
             Assert.Single(log, l => l.Contains("giving memory back"));
             Assert.DoesNotContain(log, l => l.Contains("the context is"));
 
