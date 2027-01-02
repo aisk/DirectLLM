@@ -251,13 +251,14 @@ public sealed partial class Session
         {
             var evicted = new List<Eviction>();
             var ev = new PrefixEvent();
-            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            TimeProvider time = _engine.PrefixStore?.Time ?? TimeProvider.System;
+            long start = time.GetTimestamp();
             using Engine.WriteScope wait = WaitForWrites(ct);
             GiveWay(positions, e.Message, evicted, ref ev, ct);
             LogEvictions(evicted);
             _lastPrefix = _lastPrefix with
             {
-                SwapSeconds = _lastPrefix.SwapSeconds + System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalSeconds,
+                SwapSeconds = _lastPrefix.SwapSeconds + time.GetElapsedTime(start).TotalSeconds,
             };
         }
     }

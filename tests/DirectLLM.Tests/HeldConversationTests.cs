@@ -473,21 +473,24 @@ public class HeldConversationTests(ITestOutputHelper output)
     public void AHeldConversationThatGivesWayTakesNoPrefillTime()
     {
         int dropped = 0;
+        var clock = new ManualClock(DateTimeOffset.UnixEpoch);
         using Engine engine = LoadWithoutRam(auto: false, l =>
         {
             if (l.Contains("dropped"))
             {
                 dropped++;
-                Thread.Sleep(500);
+                clock.Advance(TimeSpan.FromSeconds(500));
             }
         });
+        engine.PrefixStore = new PrefixStore(0, engine.PrefixStore!.Options) { Time = clock };
         using Session s = engine.CreateSession();
         s.SideKvRoomForTest = long.MaxValue;
         s.Sync(LongPrompts.Random(engine, 1, 2200), out _);
         s.FailSideGrowthAtForTest = 50;
         HeldScenarios.Generate(s, LongPrompts.Random(engine, 2, 100), 1);
         Assert.Equal((1, 2200, 0), (dropped, s.LastStats.HeldTokens, s.HeldTokens));
-        Assert.InRange(s.LastStats.SwapSeconds, 0.45, double.MaxValue);
+        Assert.InRange(s.LastStats.SwapSeconds, 500, double.MaxValue);
+        Assert.Equal(0, s.LastStats.PrefillSeconds); // all of its real time is less than that
     }
 
     /// <summary>A short read, as after going back in a conversation, says nothing about the prefill rate.</summary>
