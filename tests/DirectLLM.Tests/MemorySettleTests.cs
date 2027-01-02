@@ -12,7 +12,7 @@ public class MemorySettleTests
     /// <summary>Waits on a clock that only the pauses move. <paramref name="at"/>: the free memory at a time in
     /// seconds.</summary>
     private static (MemorySettle.Outcome Outcome, int Pauses) Run(MemorySettle.Free first, Func<double, MemorySettle.Free> at,
-        ulong low = 0)
+        ulong low = 0, double watch = 0, double waited = 0)
     {
         TimeSpan now = TimeSpan.Zero;
         int pauses = 0;
@@ -20,7 +20,7 @@ public class MemorySettleTests
         {
             now += t;
             pauses++;
-        }, () => now, ram => ram < low);
+        }, () => now, ram => ram < low, TimeSpan.FromSeconds(watch), TimeSpan.FromSeconds(waited));
         return (o, pauses);
     }
 
@@ -33,20 +33,40 @@ public class MemorySettleTests
         Assert.Equal((0, TimeSpan.Zero, true), (pauses, o.Waited, o.Steady));
     }
 
-    /// <summary>As measured after a kill: nothing for a second, then 2.5 GiB a second. Little free RAM is watched that long; the
-    /// whole wait stays within 3 s.</summary>
+    /// <summary>As measured after a kill: nothing for a while, then 2.5 GiB a second. Only a load that watches sees it.</summary>
     [Fact]
-    public void LittleFreeRamIsWatchedForTheFirstGrowth()
+    public void AWatchSeesGrowthThatBeginsLate()
     {
-        Func<double, MemorySettle.Free> at = t => new((ulong)((7 + 2.5 * Math.Max(0, t - 0.5)) * G), null);
-        (MemorySettle.Outcome o, _) = Run(new(7 * G, null), at, low: 19 * G);
-        Assert.Equal((true, false, TimeSpan.FromSeconds(3)), (o.Rose, o.Steady, o.Waited));
-        Assert.Equal(13.25, o.Last.Ram / (double)G, 2);
-
-        (o, _) = Run(new(7 * G, null), at); // not little here: no wait
+        static MemorySettle.Free At(double t) => new((ulong)((7 + 2.5 * Math.Clamp(t - 0.5, 0, 2)) * G), null);
+        (MemorySettle.Outcome o, _) = Run(new(7 * G, null), At);
         Assert.Equal((false, TimeSpan.Zero), (o.Rose, o.Waited));
-        (o, _) = Run(new(7 * G, null), _ => new(7 * G, null), low: 19 * G); // little, and it stays so
+        (o, _) = Run(new(7 * G, null), At, watch: 1);
+        Assert.Equal((true, true, 12 * G), (o.Rose, o.Steady, o.Last.Ram));
+        Assert.InRange(o.Waited.TotalSeconds, 2.75, 2.95);
+        (o, _) = Run(new(7 * G, null), _ => new(7 * G, null), watch: 1);
         Assert.Equal((false, MemorySettle.Watch), (o.Rose, o.Waited));
+    }
+
+    /// <summary>Past 3 s a load waits only while little RAM is free and it still grows, up to 8 s.</summary>
+    [Theory]
+    [InlineData(1.0, 100, 0, 8.0, false)] // little to the end
+    [InlineData(2.5, 100, 0, 3.0, false)] // 11.5 GiB after 3 s: no longer little
+    [InlineData(1.0, 4.0, 0, 4.25, true)] // little, but it stops growing after 4 s
+    [InlineData(1.0, 100, 2, 6.0, false)] // 2 s were waited before
+    public void TheLongWaitNeedsLittleRamThatStillGrows(double perSecond, double until, double waited, double seconds, bool steady)
+    {
+        (MemorySettle.Outcome o, _) = Run(new(3 * G, null), t => new((ulong)((4 + perSecond * Math.Min(t, until)) * G), null),
+            low: 11 * G + (perSecond == 1.0 ? 9 * G : 0), waited: waited);
+        Assert.Equal((true, steady), (o.Rose, o.Steady));
+        Assert.InRange(o.Waited.TotalSeconds, seconds - 0.05, seconds + 0.1);
+    }
+
+    /// <summary>VRAM that still grows is no reason to wait longer than 3 s.</summary>
+    [Fact]
+    public void GrowingVramAloneDoesNotProlongTheWait()
+    {
+        (MemorySettle.Outcome o, _) = Run(new(3 * G, 1 * G), t => new(4 * G, (ulong)((2 + t) * G)), low: 19 * G);
+        Assert.Equal(TimeSpan.FromSeconds(3), o.Waited);
     }
 
     [Fact]
@@ -133,8 +153,22 @@ public class MemorySettleTests
             Assert.Equal(MemorySettle.SteadyRam, now);
             Assert.DoesNotContain(log, l => l.Contains("the context is"));
 
+            // The RAM only begins to come back after the plan: that is short, the load watches, waits and plans again.
+            TimeSpan begin = now;
+            HardwareInfo.RamForTest.Value = () => Ram(little + (ulong)(2.5 * G * Math.Max(0, (now - begin).TotalSeconds - 0.5)));
+            log.Clear();
+            using (Engine engine = Engine.Load(SyntheticModels.Granite, Options(log.Add)))
+            {
+                Assert.Equal(262144, engine.ContextSize);
+            }
+            Assert.InRange((now - begin).TotalSeconds, 5.5, 5.9); // 12.8 of 32 GiB are no longer little
+            Assert.Single(log, l => l.Contains("giving memory back"));
+            Assert.DoesNotContain(log, l => l.Contains("the context is"));
+
+            // It does not come back: one second of watching, and the warning.
             HardwareInfo.RamForTest.Value = () => Ram(little);
             log.Clear();
+            begin = now;
             using (Engine engine = Engine.Load(SyntheticModels.Granite, Options(log.Add)))
             {
                 Assert.Equal(131072, engine.ContextSize);
@@ -143,13 +177,17 @@ public class MemorySettleTests
             string warning = Assert.Single(log, l => l.Contains("the context is"));
             Assert.StartsWith("warning: the context is 131072 tokens, not 262144, because only ", warning);
             Assert.Contains("of 32.0 GiB RAM were free", warning);
+            Assert.Equal(MemorySettle.Watch, now - begin);
 
+            // The same model again in this process: neither.
             log.Clear();
+            begin = now;
             using (Engine engine = Engine.Load(SyntheticModels.Granite, Options(log.Add)))
             {
                 Assert.Equal(131072, engine.ContextSize);
             }
             Assert.DoesNotContain(log, l => l.Contains("the context is"));
+            Assert.Equal(begin, now);
         }
         finally
         {

@@ -86,6 +86,10 @@ internal static partial class ModelBuilder
         /// it short (<see cref="ShortContext"/>), or null. Loading sets it.</summary>
         public Action<string?>? OnContextChosen { get; init; }
 
+        /// <summary>With <see cref="OnContextChosen"/>: asked when the context came out short, whether memory has come back
+        /// meanwhile, so that the plan is made again.</summary>
+        public Func<bool>? MemoryCameBack { get; init; }
+
         /// <summary>With <see cref="AutoContext"/>: the agent target of <c>auto:N</c>
         /// (<see cref="PlacementSolver.ChooseAgentContext"/>); null for plain auto.</summary>
         public int? AutoTarget { get; init; }

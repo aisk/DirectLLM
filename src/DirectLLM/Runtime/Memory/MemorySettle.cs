@@ -7,8 +7,11 @@ namespace DirectLLM.Runtime.Memory;
 /// <summary>Free memory at the start of a load and before its plan. A process that just ended (the server before a
 /// restart) gives its memory back over a second or so, and a plan made meanwhile keeps a small context and expert arena
 /// until the next load: when the free memory grew between the two samples, the load waits until it is steady
-/// (<see cref="WaitSteady"/>). Otherwise it costs the second sample only, unless little RAM is free: Windows begins to
-/// give back the RAM of a killed server only 1 to 1.4 s after the kill, so such a load watches for <see cref="Watch"/>.
+/// (<see cref="WaitSteady"/>). Otherwise it costs the second sample only.
+///
+/// Windows may begin to give back the RAM of a killed server only 1 to 1.4 s after the kill, after both samples. So a load
+/// whose context comes out short for want of memory (<see cref="ShortContext"/>) watches for <see cref="Watch"/>, and plans
+/// again when memory came back (<see cref="WaitForMore"/>).
 ///
 /// VRAM that comes back alone may be missed: its counters are refreshed about once a second, so two samples within one
 /// refresh show no growth, and waiting for the next one would delay every load. A process that ends gives its RAM back at
@@ -34,10 +37,10 @@ internal sealed class MemorySettle : IDisposable
     /// (<see cref="PdhGpuCounters"/>).</summary>
     internal static readonly TimeSpan SteadyRam = TimeSpan.FromMilliseconds(300), SteadyVram = TimeSpan.FromMilliseconds(1200);
 
-    /// <summary>The longest wait, <see cref="Watch"/> included.</summary>
-    internal static readonly TimeSpan Longest = TimeSpan.FromSeconds(3);
+    /// <summary>The longest wait of a load in all, and while little RAM is free and it still grows: 14 GiB took 6 s.</summary>
+    internal static readonly TimeSpan Longest = TimeSpan.FromSeconds(3), LongestLow = TimeSpan.FromSeconds(8);
 
-    /// <summary>How long a load with little free RAM looks for the first growth.</summary>
+    /// <summary>How long a load with a short context looks for the first growth.</summary>
     internal static readonly TimeSpan Watch = TimeSpan.FromSeconds(1);
 
     /// <summary>How long the plan waits for the VRAM counters, opened in the background while the file is read.</summary>
@@ -55,36 +58,64 @@ internal sealed class MemorySettle : IDisposable
         _vram = Task.Run(() => gpu() ? VramCounter.TryOpen(adapterIndex) : null);
     }
 
+    /// <summary>The last sample, how long this load has waited, and whether <see cref="WaitForMore"/> found nothing.</summary>
+    private Free? _last;
+    private TimeSpan _waited;
+    private bool _nothingCame;
+
     /// <summary>Takes the second sample, and waits while memory is given back.</summary>
     public Outcome Wait(CancellationToken ct)
     {
         _vram.Wait(CounterWait, ct);
-        VramCounter? Vram() => _vram.IsCompletedSuccessfully ? _vram.Result : null; // late counters join a wait
-        Free first = new(_ram, Vram()?.First);
-        Free Sample() => new(Ram(), Vram()?.Read());
-        if (ClockForTest.Value is { } fake)
+        return Run(TimeSpan.Zero, ct);
+    }
+
+    /// <summary>After a plan whose context is short: watches for memory that only now comes back. Not again once nothing
+    /// came.</summary>
+    public Outcome WaitForMore(CancellationToken ct)
+    {
+        if (_nothingCame)
         {
-            return WaitSteady(first, Sample, fake.Pause, fake.Now, IsLow);
+            return default;
         }
+        Outcome o = Run(Watch, ct);
+        _nothingCame = !o.Rose;
+        return o;
+    }
+
+    private Outcome Run(TimeSpan watch, CancellationToken ct)
+    {
+        VramCounter? Vram() => _vram.IsCompletedSuccessfully ? _vram.Result : null; // late counters join a wait
+        Free first = _last ?? new(_ram, Vram()?.First);
+        Free Sample() => new(Ram(), Vram()?.Read());
         var clock = Stopwatch.StartNew();
-        return WaitSteady(first, Sample, pause =>
+        (Action<TimeSpan> pause, Func<TimeSpan> now) = ClockForTest.Value ?? (t =>
         {
-            ct.WaitHandle.WaitOne(pause);
+            ct.WaitHandle.WaitOne(t);
             ct.ThrowIfCancellationRequested();
-        }, () => clock.Elapsed, IsLow);
+        }, () => clock.Elapsed);
+        Outcome o = WaitSteady(first, Sample, pause, now, IsLow, watch, _waited);
+        _last = o.Last;
+        _waited += o.Waited;
+        return o;
     }
 
     /// <summary>Tests: the clock of a load's wait (in this async flow).</summary>
     internal static readonly AsyncLocal<(Action<TimeSpan> Pause, Func<TimeSpan> Now)?> ClockForTest = new();
 
+    /// <param name="first">The earlier sample.</param>
+    /// <param name="sample">Takes the next one.</param>
     /// <param name="low">Whether that much free RAM is little for this PC.</param>
-    internal static Outcome WaitSteady(Free first, Func<Free> sample, Action<TimeSpan> pause, Func<TimeSpan> now, Func<ulong, bool> low)
+    /// <param name="watch">How long to look for the first growth after the second sample.</param>
+    /// <param name="waited">What the load has waited before, which counts for the limits.</param>
+    internal static Outcome WaitSteady(Free first, Func<Free> sample, Action<TimeSpan> pause, Func<TimeSpan> now, Func<ulong, bool> low,
+        TimeSpan watch = default, TimeSpan waited = default)
     {
         Free last = sample();
         TimeSpan began = now();
         while (!Grew(first, last, Rising))
         {
-            if (!low(last.Ram) || now() - began >= Watch)
+            if (now() - began >= watch)
             {
                 return new Outcome(first, last, now() - began, Rose: false, Steady: true);
             }
@@ -92,21 +123,25 @@ internal sealed class MemorySettle : IDisposable
             pause(Interval);
             last = sample();
         }
-        TimeSpan grew = now(), end = began + Longest;
+        TimeSpan grew = now(), ramGrew = grew;
         Free mark = last;
         while (true)
         {
-            TimeSpan left = end - now();
-            pause(left < TimeSpan.Zero ? TimeSpan.Zero : left < Interval ? left : Interval);
+            pause(Interval);
             last = sample();
             TimeSpan t = now();
+            if (last.Ram >= mark.Ram + Growing)
+            {
+                ramGrew = t;
+            }
             if (Grew(mark, last, Growing) || (mark.Vram is null && last.Vram is not null))
             {
                 mark = new Free(Math.Max(mark.Ram, last.Ram), last.Vram is { } v ? Math.Max(mark.Vram ?? 0, v) : mark.Vram);
                 grew = t;
             }
-            bool steady = t - grew >= (last.Vram is null ? SteadyRam : SteadyVram);
-            if (steady || t >= end)
+            TimeSpan window = last.Vram is null ? SteadyRam : SteadyVram, all = waited + (t - began);
+            bool steady = t - grew >= window;
+            if (steady || all >= LongestLow || (all >= Longest && !(low(last.Ram) && t - ramGrew < window)))
             {
                 return new Outcome(first, last, t - began, Rose: true, steady);
             }

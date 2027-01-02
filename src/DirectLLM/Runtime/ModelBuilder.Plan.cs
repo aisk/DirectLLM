@@ -24,7 +24,27 @@ internal static partial class ModelBuilder
     }
 
     /// <summary>Probes <paramref name="device"/> (after any hog it holds) for the GPU placement.</summary>
-    internal static PlanReport Plan(GgufFile file, Options options, GpuDevice device)
+    internal static PlanReport Plan(GgufFile file, Options options, GpuDevice device) =>
+        WithReturnedMemory(options, () => PlanOnDevice(file, options, device));
+
+    /// <summary><paramref name="plan"/>, which probes; once more when the context is short and memory has come back since
+    /// (<see cref="Options.MemoryCameBack"/>). Then tells the load about the context.</summary>
+    private static PlanReport WithReturnedMemory(Options options, Func<PlanReport> plan)
+    {
+        PlanReport report = plan();
+        if (options is not { AutoContext: true, OnContextChosen: { } told })
+        {
+            return report;
+        }
+        if (report.ShortContext is not null && options.MemoryCameBack?.Invoke() == true)
+        {
+            report = plan();
+        }
+        told(report.ShortContext);
+        return report;
+    }
+
+    private static PlanReport PlanOnDevice(GgufFile file, Options options, GpuDevice device)
     {
         int threads = options.Threads > 0 ? options.Threads : CpuThreadPool.DefaultThreads;
         Selection.KernelChoices kernels = ResolveKernels(device, options);
@@ -98,24 +118,22 @@ internal static partial class ModelBuilder
             return ChooseContext(inventory, options, on, o);
         }
         PlanOptions chosen = Choose(at);
-        ReportContext(options, at, chosen.ContextSize, on => Choose(on).ContextSize);
+        string? shortContext = WhyShort(options, at, chosen.ContextSize, on => Choose(on).ContextSize);
         if (options.AutoBatch && !(options.AutoContext && options.AutoTarget is null))
         {
             chosen = chosen with { MaxBatch = PlacementSolver.ChooseBatch(inventory, at(chosen.ContextSize), chosen) };
         }
-        return new PlanReport(inventory, at(chosen.ContextSize), chosen);
+        return new PlanReport(inventory, at(chosen.ContextSize), chosen) { ShortContext = shortContext };
     }
 
-    /// <summary>Tells a load (<see cref="Options.OnContextChosen"/>) whether little free memory made its automatic context
-    /// <paramref name="context"/> short. <paramref name="choose"/>: the context chosen on other hardware.</summary>
-    private static void ReportContext(Options options, Func<int, HardwareInfo> at, int context, Func<Func<int, HardwareInfo>, int> choose)
-    {
-        if (options is { AutoContext: true, OnContextChosen: { } told })
-        {
-            told(ShortContext.Warning(at(context), context, Math.Min(options.AutoTarget ?? options.ContextSize, options.ContextSize),
-                on => choose(ctx => on(at(ctx)))));
-        }
-    }
+    /// <summary>For a load that asks (<see cref="Options.OnContextChosen"/>): the warning that little free memory made its
+    /// automatic context <paramref name="context"/> short. <paramref name="choose"/>: the context chosen on other
+    /// hardware.</summary>
+    private static string? WhyShort(Options options, Func<int, HardwareInfo> at, int context, Func<Func<int, HardwareInfo>, int> choose) =>
+        options is { AutoContext: true, OnContextChosen: not null }
+            ? ShortContext.Warning(at(context), context, Math.Min(options.AutoTarget ?? options.ContextSize, options.ContextSize),
+                on => choose(ctx => on(at(ctx))))
+            : null;
 
     /// <summary>The plan on <paramref name="hw"/> as given (no probe, no device; DirectML attention unprobed): the GPU
     /// plan when <paramref name="gpu"/> and the hardware has a GPU, else the CPU-only plan.</summary>
@@ -131,12 +149,12 @@ internal static partial class ModelBuilder
     internal static readonly AsyncLocal<Func<HardwareInfo, HardwareInfo>?> ProbeForTest = new();
 
     /// <summary>The CPU-only plan (no device): where the host copy of the experts lives.</summary>
-    internal static PlanReport PlanCpu(GgufFile file, Options options)
+    internal static PlanReport PlanCpu(GgufFile file, Options options) => WithReturnedMemory(options, () =>
     {
         HardwareInfo hw = options.Limit(HardwareInfo.Probe(null, options.Threads, file.Path, calibrationDirectory: options.CalibrationDirectory,
             rebuildHeld: options.RebuildHeld));
         return PlanCpu(options.Inventory(file), options, hw);
-    }
+    });
 
     internal static PlanReport PlanCpu(ModelInventory inventory, Options options, HardwareInfo hw)
     {
@@ -146,8 +164,10 @@ internal static partial class ModelBuilder
             Speculation = PlannedSpeculation(inventory.Config, options.Speculative, gpu: false),
         };
         PlanOptions chosen = ChooseContext(inventory, options, _ => hw, o);
-        ReportContext(options, _ => hw, chosen.ContextSize, on => ChooseContext(inventory, options, on, o).ContextSize);
-        return new PlanReport(inventory, hw, chosen);
+        return new PlanReport(inventory, hw, chosen)
+        {
+            ShortContext = WhyShort(options, _ => hw, chosen.ContextSize, on => ChooseContext(inventory, options, on, o).ContextSize),
+        };
     }
 
     /// <summary><paramref name="o"/> with the context the plan chooses when the options leave it to the plan: plain

@@ -18,6 +18,10 @@ internal sealed class PlanReport
 
     internal PlanOptions Options { get; }
 
+    /// <summary>The warning that little free memory made the automatic context short (<see cref="Runtime.ShortContext"/>); null
+    /// when it did not, or nobody asked (<see cref="ModelBuilder.Options.OnContextChosen"/>).</summary>
+    internal string? ShortContext { get; init; }
+
     /// <summary>The solver's plan, solved on first access (the solver is pure), so a caller can show the inputs
     /// before a solver error (e.g. <see cref="Gpu.OutOfVideoMemoryException"/> for too many explicit GPU layers).</summary>
     public PlacementPlan Plan => _plan ??= PlacementSolver.Solve(Inventory, Hardware, Options);

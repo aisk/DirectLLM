@@ -398,18 +398,28 @@ public sealed partial class Engine : IDisposable
             Threads = _build.Threads;
 
             step = LoadStep.Build;
-            if (settle?.Wait(ct) is { Rose: true } memory)
+            bool CameBack(MemorySettle.Outcome? memory)
             {
-                log(MemorySettle.Describe(memory));
+                if (memory is not { Rose: true } o)
+                {
+                    return false;
+                }
+                log(MemorySettle.Describe(o));
+                return true;
             }
+            CameBack(settle?.Wait(ct));
             string? shortContext = null;
             string model = Path.GetFullPath(path).ToUpperInvariant();
             if (!s_warnedShortContext.ContainsKey(model))
             {
-                _build = _build with { OnContextChosen = warning => shortContext = warning };
+                _build = _build with
+                {
+                    OnContextChosen = warning => shortContext = warning, MemoryCameBack = () => CameBack(settle?.WaitForMore(ct)),
+                };
             }
             (Model, Placement) = BuildModel(options.Device, GpuFallback.Auto);
-            _build = _build with { Cancellation = default, OnContextChosen = null }; // rebuilds after the load are not the load's to cancel
+            // Rebuilds after the load are not the load's to cancel, and do not wait.
+            _build = _build with { Cancellation = default, OnContextChosen = null, MemoryCameBack = null };
             if (shortContext is not null && s_warnedShortContext.TryAdd(model, true))
             {
                 LogWarning(shortContext);
