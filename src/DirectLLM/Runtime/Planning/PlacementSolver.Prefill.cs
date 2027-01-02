@@ -413,7 +413,7 @@ internal sealed record PrefillConstants
     public required double TiledShare256 { get; init; }
 
     /// <summary>... and with groups of 4 (Qwen3.5-9B: its ctxbench segments to 178K, whose time per token grows
-    /// 27.6-28.7 us per 1K keys).</summary>
+    /// 27.6-28.7 us per 1K keys). Smaller groups get it too, unmeasured.</summary>
     public required double TiledShare256Group4 { get; init; }
 
     /// <summary>Share of the grouped kernel with groups of 4 (Qwen3-8B: 3.1 TFLOP/s, the earlier fit) ...</summary>
