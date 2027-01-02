@@ -147,6 +147,16 @@ internal sealed record UnloadSave(int Tokens, bool Returned, Func<DiskWriteLimit
 {
     /// <summary>It is in the session's caches, which a device loss takes along, not in RAM.</summary>
     public bool Live { get; init; }
+
+    /// <summary>Of a live one: the parked conversations it goes on with from where they resume.</summary>
+    public IReadOnlyList<PrefixEntry> Continues { get; init; } = [];
+
+    /// <summary>Of a parked one: the live ones that continue it. It is not written once one of them is on disk as far as its
+    /// <see cref="Tokens"/>.</summary>
+    public IReadOnlyList<UnloadSave> ContinuedBy { get; init; } = [];
+
+    /// <summary>What the next load can restore of it once it is saved whole; 0 otherwise.</summary>
+    public int SavedTo { get; set; }
 }
 
 /// <summary>What a write did: the bytes written, the longest prefix of the conversation the folder can restore afterwards

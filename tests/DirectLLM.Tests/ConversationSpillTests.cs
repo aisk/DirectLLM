@@ -801,8 +801,8 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.Equal(2, disk.Pending);
         engine.SaveAtUnload();
         Assert.Equal(0, disk.Pending);
-        Assert.Equal([156, 226, 226], Ends(disk));
-        Assert.Equal(3, _log.Count(l => l.Contains("saving a conversation of")));
+        Assert.Equal([226, 226], Ends(disk));
+        Assert.Equal(2, _log.Count(l => l.Contains("saving a conversation of")));
     }
 
     /// <summary>RAM is short when a request parks. The client leaves during the first write: the entries not evicted yet stay.
@@ -1475,6 +1475,37 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Assert.StartsWith("warning: prefix-cache: a conversation of 256 tokens was not saved whole (", warning);
         Assert.Contains(why, warning);
         Assert.EndsWith("the next load can restore 0 tokens of it", warning);
+    }
+
+    /// <summary>A conversation in RAM that the live one continues is not written beside it at an unload; it is when the live
+    /// one could not be saved. Another conversation in RAM is written in both cases.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnUnloadSkipsAParkedCopyThatTheLiveOneContinues(bool fails)
+    {
+        using Engine engine = LoadFor(DiskTriggers.Unload);
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
+        engine.PrefixStore!.BudgetBytes = 1L << 30;
+        using Session s = engine.CreateSession();
+        int[] a = LongPrompts.Random(engine, 1, 260);
+        s.Sync(a, out _);
+        s.Sync(LongPrompts.Random(engine, 2, 140), out _);
+        s.Sync([.. a[..^4], .. LongPrompts.Random(engine, 3, 24)], out _); // the next prompt leaves the last one before its end
+        Assert.Equal((PrefixSource.Restored, 2), (s.LastPrefixSource, engine.PrefixStore.Count));
+        bool failed = !fails;
+        disk.FileWrittenForTest = _ =>
+        {
+            if (!failed)
+            {
+                failed = true;
+                throw new IOException("a full disk");
+            }
+        };
+        engine.SaveAtUnload();
+        Assert.Equal(fails ? [136, 256] : [136, 276], Anchors(disk));
+        Assert.Equal(fails ? 0 : 1, _log.Count(l => l.Contains("the parked copy of 256 tokens is not written")));
+        Assert.Equal(fails ? 1 : 0, _log.Count(l => l.Contains("was not saved whole (a full disk)")));
     }
 
     /// <summary>The device goes while the first of three conversations is saved: it is recorded once, and one warning names all of

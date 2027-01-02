@@ -835,12 +835,20 @@ public sealed partial class Engine : IDisposable
         bool conversations = (DiskTriggersInUse & DiskTriggers.Unload) != 0, prefixes = true;
         double rate = PrefixRates.PrefillTokensPerSecond;
         DiskTierOptions o = disk.Options;
-        List<UnloadSave> left = LiveSessions().SelectMany(s => s.UnloadSaves(disk)).ToList();
-        foreach (PrefixEntry e in (conversations ? PrefixStore?.Entries : null) ?? [])
+        List<PrefixEntry> parked;
+        using (Gate.Enter()) // the memory governor's idle check may evict meanwhile
+        {
+            parked = [.. (conversations ? PrefixStore?.Entries : null) ?? []];
+        }
+        List<UnloadSave> left = LiveSessions().SelectMany(s => s.UnloadSaves(disk, parked)).ToList(), live = [.. left];
+        foreach (PrefixEntry e in parked)
         {
             if (Session.JobFor(e.Snapshot, disk, DiskTriggers.Unload, rate, default, out _) is { } job)
             {
-                left.Add(new UnloadSave(job.Length, e.Returned, limits => disk.WriteNow(job, limits)));
+                left.Add(new UnloadSave(job.Length, e.Returned, limits => disk.WriteNow(job, limits))
+                {
+                    ContinuedBy = live.Where(l => l.Continues.Contains(e)).ToList(),
+                });
             }
             else if (!e.Snapshot.NoDisk && e.Snapshot.Length >= o.MinDiskTokens)
             {
@@ -859,7 +867,7 @@ public sealed partial class Engine : IDisposable
             }
             double Prefill(UnloadSave s) => PrefixScore.Prefill(s.Tokens, rate);
             bool Qualifies(UnloadSave s) => s.Returned || Prefill(s) >= o.SpillUnprovenSeconds;
-            UnloadSave? next = left.OrderByDescending(Qualifies).ThenByDescending(s => s.Tokens).FirstOrDefault();
+            UnloadSave? next = left.OrderByDescending(Qualifies).ThenByDescending(s => s.Tokens).ThenByDescending(s => s.Live).FirstOrDefault();
             long from = disk.Time.GetTimestamp();
             if (prefixes && (next is null || !Qualifies(next)))
             {
@@ -895,6 +903,11 @@ public sealed partial class Engine : IDisposable
                 return;
             }
             left.Remove(next);
+            if (next.ContinuedBy.Any(l => l.SavedTo >= next.Tokens))
+            {
+                Log($"prefix-cache: the parked copy of {next.Tokens} tokens is not written: the conversation that continues it is on disk");
+                continue;
+            }
             double seconds = o.WaitedWriteSeconds - others;
             if (Qualifies(next))
             {
@@ -925,6 +938,7 @@ public sealed partial class Engine : IDisposable
             }
             if (r.Refusal is not { } why)
             {
+                next.SavedTo = r.Position;
                 continue;
             }
             if (r.NotWorth && Prefill(next) < o.SpillUnprovenSeconds)

@@ -587,8 +587,10 @@ public sealed partial class Session
     }
 
     /// <summary>T5: the session's conversations, the current one and the one held beside it, to be written from their caches
-    /// (<see cref="Engine.SaveAtUnload"/>). None of a request with <c>cache_prompt: false</c>.</summary>
-    internal List<UnloadSave> UnloadSaves(DiskPrefixStore disk)
+    /// (<see cref="Engine.SaveAtUnload"/>). None of a request with <c>cache_prompt: false</c>. Which of
+    /// <paramref name="parked"/> they continue is read here, under the gate: a request or the end of a hold changes the
+    /// caches.</summary>
+    internal List<UnloadSave> UnloadSaves(DiskPrefixStore disk, IReadOnlyList<PrefixEntry> parked)
     {
         using (_engine.Gate.Enter())
         {
@@ -603,7 +605,10 @@ public sealed partial class Session
                 int tokens = SessionSnapshot.ResumeTarget(promptLength, kv.Length);
                 if (tokens > 0 && !noDisk)
                 {
-                    saves.Add(new UnloadSave(tokens, returned, limits => WriteAtUnload(disk, held, limits)) { Live = true });
+                    saves.Add(new UnloadSave(tokens, returned, limits => WriteAtUnload(disk, held, limits))
+                    {
+                        Live = true, Continues = [.. parked.Where(e => Continues(kv, e.Snapshot))],
+                    });
                 }
             }
             Add(_kv, _livePromptLength, _liveNoDisk, _returned, held: false);
@@ -613,6 +618,24 @@ public sealed partial class Session
             }
             return saves;
         }
+    }
+
+    /// <summary>Whether <paramref name="kv"/> holds what <paramref name="parked"/> has up to its restore point.</summary>
+    private static bool Continues(KvCache kv, SessionSnapshot parked)
+    {
+        int length = parked.ResumeLength;
+        if (kv.Length < length || !kv.History(length).SequenceEqual(parked.Tokens[..length]))
+        {
+            return false;
+        }
+        for (int i = 0; (kv.HasMedia || parked.Main.Keys is not null) && i < length; i++)
+        {
+            if (kv.MediaKey(i) != parked.MediaKey(i))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private DiskWriteResult WriteAtUnload(DiskPrefixStore disk, bool held, DiskWriteLimits limits)

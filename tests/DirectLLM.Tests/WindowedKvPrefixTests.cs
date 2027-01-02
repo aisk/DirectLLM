@@ -93,7 +93,7 @@ public sealed class WindowedKvPrefixTests : IDisposable
             Assert.True(first.DiskStore!.Drain(TimeSpan.FromSeconds(60), now: true));
             Assert.Equal(!trimmed, first.DiskStore.Nodes.Any(n => n.End == 256));
             // Without time to write, so that only the reason is asked for.
-            DiskWriteResult unload = Assert.Single(s.UnloadSaves(first.DiskStore)).Write(new DiskWriteLimits { Seconds = 0, AtUnload = true });
+            DiskWriteResult unload = Assert.Single(s.UnloadSaves(first.DiskStore, [])).Write(new DiskWriteLimits { Seconds = 0, AtUnload = true });
             Assert.Equal(trimmed, unload.Refusal!.Contains("sliding window"));
             using Session fresh = first.CreateSession();
             expected = fresh.Sync(second, out _);
