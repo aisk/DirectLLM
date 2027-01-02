@@ -414,9 +414,9 @@ public class PrefixStoreTests
         var evicted = new List<Eviction>();
         store.Add(Snap(Tokens(0, 600), 40), null, evicted);
         store.Add(Snap(Tokens(10_000, 600), 40), null, evicted); // evicts the first: over budget
-        Assert.Equal(600, store.WasEvicted(Tokens(0, 700)));
-        Assert.Equal(0, store.WasEvicted(Tokens(1, 700)));
-        Assert.Equal(0, store.WasEvicted(Tokens(0, 100))); // too short to tell
+        Assert.Equal(600, store.Left.WasEvicted(Tokens(0, 700)));
+        Assert.Equal(0, store.Left.WasEvicted(Tokens(1, 700)));
+        Assert.Equal(0, store.Left.WasEvicted(Tokens(0, 100))); // too short to tell
     }
 
     [Fact]

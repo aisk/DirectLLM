@@ -220,13 +220,13 @@ public sealed partial class Session
             target.Returned = true;
             QueueReturnedTo(target, first);
         }
-        if (!_returned && cachePrompt && _prompt is { } whole && store.ContinuesGone(result, n, whole.HashAt))
+        if (!_returned && cachePrompt && _prompt is { } whole && store.Left.ContinuesGone(result, n, whole.HashAt))
         {
             _returned = true; // read again after it was evicted or dropped
         }
-        if (result < PrefixStore.EvictedPrefix && cachePrompt)
+        if (result < LeftConversations.EvictedPrefix && cachePrompt)
         {
-            ev = ev with { LostTokens = store.WasEvicted(tokens, media is null ? null : media.KeyAt) };
+            ev = ev with { LostTokens = store.Left.WasEvicted(tokens, media is null ? null : media.KeyAt) };
             if (ev.LostTokens > 0)
             {
                 _engine.Log($"prefix-cache: lost {ev.LostTokens} tokens: this prompt continues a conversation that was parked and evicted");
@@ -313,7 +313,7 @@ public sealed partial class Session
         refused.Add($"not written to disk ({notWritten})");
         if (mayDrop)
         {
-            store.RememberGone(_kv.History(_kv.Length), _kv.HasMedia ? _kv.MediaKey : null, LiveResumeLength(), _livePromptLength);
+            store.Left.RememberGone(_kv.History(_kv.Length), _kv.HasMedia ? _kv.MediaKey : null, LiveResumeLength(), _livePromptLength);
         }
         _engine.Log($"prefix-cache: {(mayDrop ? "dropped" : "still holding")} {lost} tokens: {string.Join("; ", refused)}");
         return false;
