@@ -60,10 +60,10 @@ public class ContextSizeTests
     }
 
     /// <summary>Qwen3-8B reads 144 KiB of K and V per token from its 36 layers, so decode slows down as the cache
-    /// fills: the estimates fall with the context, and auto stops where the next doubling would decode with the cache
-    /// full under 75% of the estimate at 4096, although 32K fits in VRAM.</summary>
+    /// fills: the estimates fall with the context, and auto stops where the next doubling would take a token with the
+    /// cache full past the limit (<see cref="ContextSize.AutoFullLimit"/>), although 32K fits in VRAM.</summary>
     [Fact]
-    public void AutoKeepsTheFullDecodeEstimateAboveTheShare()
+    public void AutoKeepsAFullContextsTokenWithinTheLimit()
     {
         ModelInventory inv = Dense8B();
         HardwareInfo hw = Machine(24, 32);
@@ -75,12 +75,45 @@ public class ContextSizeTests
         Assert.True(at4k.EstimatedTokensPerSecond > at4k.EstimatedFullTokensPerSecond);
         Assert.Equal(36, Plan(32768).GpuLayers);
         (int ctx, string why) = PlacementSolver.ChooseContext(inv, _ => hw, Opts, 32768);
-        double floor = at4k.EstimatedTokensPerSecond;
-        Assert.True(Full(ctx) >= ContextSize.AutoFullDecodeShare * floor);
-        Assert.True(Full(ctx * 2) < ContextSize.AutoFullDecodeShare * floor);
+        double limit = ContextSize.AutoFullLimit(1 / at4k.EstimatedTokensPerSecond);
+        Assert.True(1 / Full(ctx) <= limit);
+        Assert.True(1 / Full(ctx * 2) > limit);
         Assert.InRange(ctx, 8192, 16384);
-        Assert.Contains("the largest that keeps 75%", why);
+        Assert.Contains("the largest that, when full, keeps 75%", why);
         Assert.Contains($"{ctx * 2} full", why); // the estimate that stopped the next doubling
+    }
+
+    /// <summary>A third of a token's time, or 7.5 ms where that is more; the two meet at 22.5 ms.</summary>
+    [Fact]
+    public void AFullContextMayAddAThirdOfATokenOrAFixedTime()
+    {
+        Assert.Equal(0.0115, ContextSize.AutoFullLimit(0.004), 9);
+        Assert.Equal(0.030, ContextSize.AutoFullLimit(0.0225), 9);
+        Assert.Equal(0.200, ContextSize.AutoFullLimit(0.150), 9);
+        Assert.Equal(2.92, ContextSize.AutoFullLimit(1, tokens: 256), 9); // a short turn: the same for each of its tokens
+    }
+
+    /// <summary>An estimate that only takes a constant off every token (here a cheaper round trip per MoE layer) does not
+    /// shorten the context: what the context costs is the same as before. The share alone did, since it is one of a
+    /// shorter token.</summary>
+    [Fact]
+    public void AnEstimateWithLessConstantTimeKeepsTheContext()
+    {
+        ModelInventory inv = Moe30B();
+        CostModel faster = Measured with { SyncSeconds = Measured.SyncSeconds - 21.4e-6 };
+        int plans = 0;
+        for (double gib = 4; gib <= 16; gib += 0.5)
+        {
+            int Auto(CostModel cost) => PlacementSolver.ChooseContext(inv, _ => Machine(gib, 32, cost), Opts, 32768).Context;
+            PlacementPlan at4k = PlacementSolver.Solve(inv, Machine(gib, 32, Measured), Opts with { ContextSize = 4096 });
+            if (at4k.ExpertMode != ExpertMode.Cache || at4k.EstimatedTokensPerSecond < 1 / 0.0225)
+            {
+                continue;
+            }
+            plans++;
+            Assert.True(Auto(faster) >= Auto(Measured), $"{gib} GiB: {Auto(Measured)} became {Auto(faster)}");
+        }
+        Assert.True(plans > 5, $"only {plans} plans in the range");
     }
 
     /// <summary>KV grows on demand: with an expert cache the plan reserves the KV of 4096 positions and the cache holds

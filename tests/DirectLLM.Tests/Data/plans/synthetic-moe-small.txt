@@ -126,8 +126,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 4G vision: 24/24 head=True experts=cached (547 slots) #BA7902940915E8CD
 4G vision-mtp: 24/24 head=True experts=cached (547 slots) #BA7902940915E8CD
 4G batch: 512
-4G context: 16384
-4G context-batch: 16384 batch 2048
+4G context: 32768
+4G context-batch: 32768 batch 1024
 4G agent: 32768 Ok mtp=False 24/24 head=True experts=cached (674 slots) #C507D7A7C30E2AA0
 4G agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=cached (674 slots) #60BC052F74F76F72
 6G ctx4k: 24/24 head=True experts=cached (1277 slots) #517CB637914A134A
@@ -159,8 +159,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 6G vision: 24/24 head=True experts=cached (1144 slots) #CA1B07EDF6C46757
 6G vision-mtp: 24/24 head=True experts=cached (1144 slots) #CA1B07EDF6C46757
 6G batch: 1024
-6G context: 16384
-6G context-batch: 16384 batch 512
+6G context: 32768
+6G context-batch: 32768 batch 1024
 6G agent: 32768 Ok mtp=False 24/24 head=True experts=cached (1272 slots) #7D49DF069EFB84A0
 6G agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=cached (1272 slots) #827DA596F0F40C25
 10G ctx4k: 24/24 head=True experts=cached (2519 slots) #5045681C5AE71BBE
@@ -192,8 +192,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 10G vision: 24/24 head=True experts=cached (2386 slots) #146C79B37C221126
 10G vision-mtp: 24/24 head=True experts=cached (2386 slots) #146C79B37C221126
 10G batch: 2048
-10G context: 16384
-10G context-batch: 16384 batch 2048
+10G context: 32768
+10G context-batch: 32768 batch 2048
 10G agent: 32768 Ok mtp=False 24/24 head=True experts=cached (2513 slots) #A2DCED6D9B0E04DE
 10G agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=cached (2513 slots) #E546DD26FA428562
 14G ctx4k: 24/24 head=True experts=resident #C867C490A4EE0575
@@ -225,8 +225,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 14G vision: 24/24 head=True experts=resident #F2713659DF089FAF
 14G vision-mtp: 24/24 head=True experts=resident #F2713659DF089FAF
 14G batch: 512
-14G context: 8192
-14G context-batch: 8192 batch 512
+14G context: 32768
+14G context-batch: 32768 batch 512
 14G agent: 32768 Ok mtp=False 24/24 head=True experts=resident #7589C32DA7F0055C
 14G agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=resident #E3FFE3646F3AF652
 24G ctx4k: 24/24 head=True experts=resident #6F5FDF995E9D85A0
@@ -258,8 +258,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 24G vision: 24/24 head=True experts=resident #6C3F23046A2C6701
 24G vision-mtp: 24/24 head=True experts=resident #6C3F23046A2C6701
 24G batch: 512
-24G context: 8192
-24G context-batch: 8192 batch 512
+24G context: 32768
+24G context-batch: 32768 batch 512
 24G agent: 32768 Ok mtp=False 24/24 head=True experts=resident #665023C17E37270A
 24G agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=resident #AB85BF4566B5642F
 8G-ram8 ctx4k: 24/24 head=True experts=cached (1891 slots) #8ECE36793583D212
@@ -316,8 +316,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 8G-ram8 vision: 24/24 head=True experts=cached (1758 slots) #84F1AD7B255E5E64
 8G-ram8 vision-mtp: 24/24 head=True experts=cached (1758 slots) #84F1AD7B255E5E64
 8G-ram8 batch: 2048
-8G-ram8 context: 16384
-8G-ram8 context-batch: 16384 batch 1024
+8G-ram8 context: 32768
+8G-ram8 context-batch: 32768 batch 1024
 8G-ram8 agent: 32768 Ok mtp=False 24/24 head=True experts=cached (1885 slots) #026766E0E92C8B8A
 8G-ram8 agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=cached (1885 slots) #DA6FA2E1605EA00F
 14G-ramlimit6 ctx4k: 24/24 head=True experts=resident #24636676C4006D06
@@ -349,8 +349,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 14G-ramlimit6 vision: 24/24 head=True experts=resident #5555DC730D54DF7A
 14G-ramlimit6 vision-mtp: 24/24 head=True experts=resident #5555DC730D54DF7A
 14G-ramlimit6 batch: 512
-14G-ramlimit6 context: 8192
-14G-ramlimit6 context-batch: 8192 batch 512
+14G-ramlimit6 context: 32768
+14G-ramlimit6 context-batch: 32768 batch 512
 14G-ramlimit6 agent: 32768 Ok mtp=False 24/24 head=True experts=resident #FC8A9837303E9509
 14G-ramlimit6 agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=resident #3C47E05C701C255E
 6G-uma ctx4k: 24/24 head=True experts=cached (1277 slots) #3F9AA15D44BBE69A
@@ -415,8 +415,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 14G-dml-unprobed vision: 24/24 head=True experts=resident #F89BAD451DF3D1A3
 14G-dml-unprobed vision-mtp: 24/24 head=True experts=resident #F89BAD451DF3D1A3
 14G-dml-unprobed batch: 512
-14G-dml-unprobed context: 8192
-14G-dml-unprobed context-batch: 8192 batch 512
+14G-dml-unprobed context: 32768
+14G-dml-unprobed context-batch: 32768 batch 512
 14G-dml-unprobed agent: 32768 Ok mtp=False 24/24 head=True experts=resident #1C67916271A98CE4
 14G-dml-unprobed agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=resident #71C9192E2BEF975F
 14G-dml-wins ctx4k: 24/24 head=True experts=resident #DDF8946A63F8B73D
@@ -448,8 +448,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 14G-dml-wins vision: 24/24 head=True experts=resident #2D7C97E3EA379B72
 14G-dml-wins vision-mtp: 24/24 head=True experts=resident #2D7C97E3EA379B72
 14G-dml-wins batch: 512
-14G-dml-wins context: 8192
-14G-dml-wins context-batch: 8192 batch 512
+14G-dml-wins context: 32768
+14G-dml-wins context-batch: 32768 batch 512
 14G-dml-wins agent: 32768 Ok mtp=False 24/24 head=True experts=resident #7E971A1C837760BB
 14G-dml-wins agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=resident #E26C74C143B57653
 4G-default-cost ctx4k: 24/24 head=True experts=cached (680 slots) #DB2D8417AF2BFCD4
@@ -514,8 +514,8 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 10G-sata vision: 24/24 head=True experts=cached (2386 slots) #D24126D41F3B9488
 10G-sata vision-mtp: 24/24 head=True experts=cached (2386 slots) #D24126D41F3B9488
 10G-sata batch: 2048
-10G-sata context: 16384
-10G-sata context-batch: 16384 batch 2048
+10G-sata context: 32768
+10G-sata context-batch: 32768 batch 2048
 10G-sata agent: 32768 Ok mtp=False 24/24 head=True experts=cached (2513 slots) #25EB4B0A71D8AE12
 10G-sata agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=cached (2513 slots) #093F65AF034F0C91
 16G-probed ctx4k: 24/24 head=True experts=resident #E57FBA1959AC790E
@@ -551,7 +551,7 @@ cpu agents-kv-first: 16384 Short mtp=False 0/24 head=False experts=on CPU #DDEC9
 16G-probed vision: 24/24 head=True experts=resident #D4DFB02ABEF10AA1
 16G-probed vision-mtp: 24/24 head=True experts=resident #D4DFB02ABEF10AA1
 16G-probed batch: 512
-16G-probed context: 8192
-16G-probed context-batch: 8192 batch 512
+16G-probed context: 32768
+16G-probed context-batch: 32768 batch 512
 16G-probed agent: 32768 Ok mtp=False 24/24 head=True experts=resident #907DC394E39F9170
 16G-probed agents-kv-first: 32768 Ok mtp=False 24/24 head=True experts=resident #7C6FDFC04927BCAE

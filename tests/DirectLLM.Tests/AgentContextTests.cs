@@ -61,7 +61,7 @@ public class AgentContextTests
     }
 
     /// <summary>Past 64K the default goal stops at the last step whose full context is read from nothing in time, says
-    /// so, and never gives less than without conversations first; a named target goes past it.</summary>
+    /// so, and never goes below 64K for it, but below plain auto's longer result; a named target goes past it.</summary>
     [Fact]
     public void TheReadingTimeLimitsOnlyTheDefaultGoal()
     {
@@ -83,14 +83,11 @@ public class AgentContextTests
         Assert.StartsWith("auto:agents: the largest within the reading time; ", limited.ContextNote);
         Assert.Contains("min to read from nothing", limited.ContextNote);
 
-        int off = PlacementSolver.ChooseAgentContext(inv, _ => hw, Opts, ContextSize.AutoCeiling, ContextSize.AgentTarget).ContextSize;
+        // Plain auto goes further, and does not hold the goal past the limit.
         PlanOptions least = Of(0.001);
-        Assert.True(least.ContextSize >= off);
-
-        // Auto goes further than the limit would: the note is about its result, not about a smaller context.
         (int auto, _) = PlacementSolver.ChooseContext(inv, _ => hw, Opts, ContextSize.AutoCeiling);
-        Assert.Equal((131072, auto), (auto, least.ContextSize));
-        Assert.Equal("auto:agents: auto's result, which the reading limit (0 min) does not go below", least.ContextNote);
+        Assert.Equal((131072, ContextSize.AgentTarget), (auto, least.ContextSize));
+        Assert.StartsWith("auto:agents: the largest within the reading time; ", least.ContextNote);
     }
 
     /// <summary>The agents' context counts the rows of the KV format: q8 goes further where memory is the limit, and
@@ -212,7 +209,7 @@ public class AgentContextTests
 
     private static PlacementPlan Plan(ModelInventory inv, HardwareInfo hw, PlanOptions o) => PlacementSolver.Solve(inv, hw, o);
 
-    /// <summary>Qwen3-8B's shape on 24 GB: plain auto stops at 8-16K by the 75% rule, the agent goal takes the trained
+    /// <summary>Qwen3-8B's shape on 24 GB: plain auto stops at 16K by the rule for a full context, the agent goal takes the trained
     /// length (40960) with every layer and the head on the GPU, and a short chat decodes as fast.</summary>
     [Fact]
     public void StageATakesTheFillTimeCostsUpToTheTarget()

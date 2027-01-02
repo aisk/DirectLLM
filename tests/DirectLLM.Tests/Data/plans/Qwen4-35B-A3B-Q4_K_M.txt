@@ -30,7 +30,7 @@ cpu batch: 512
 cpu context: 131072
 cpu context-batch: 131072 batch 512
 cpu agent: 131072 Slow mtp=False 0/40 head=False experts=on CPU #E90A4955E2397EAD
-cpu agents-kv-first: 131072 Slow mtp=False 0/40 head=False experts=on CPU #0CA60CE861BD6D30
+cpu agents-kv-first: 65536 Slow mtp=False 0/40 head=False experts=on CPU #D5F1539C3087CF64
 1G ctx4k: 4/40 head=False experts=on CPU #7BCE7D8D5A5A959B
 1G mtp: 4/40 head=False experts=on CPU #E96EC545BF0E525D
 1G ctx32k-b512: 2/40 head=False experts=on CPU #3F540798CA381411

@@ -258,8 +258,8 @@ cpu agents-kv-first: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #01DE39
 24G vision: 48/48 head=True experts=resident #D1FE07F9935F4F19
 24G vision-mtp: 48/48 head=True experts=resident #D1FE07F9935F4F19
 24G batch: 512
-24G context: 8192
-24G context-batch: 8192 batch 512
+24G context: 16384
+24G context-batch: 16384 batch 512
 24G agent: 32768 Slow mtp=False 48/48 head=True experts=cached (5456 slots) #D94DDFA16B06B771
 24G agents-kv-first: 32768 Slow mtp=False 48/48 head=True experts=cached (5456 slots) #0044358D11F6F20E
 8G-ram8 ctx4k: 48/48 head=True experts=cached (1819 slots) #0C3E52F9147750E6
@@ -349,8 +349,8 @@ cpu agents-kv-first: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #01DE39
 14G-ramlimit6 vision: 48/48 head=True experts=cached (3570 slots) #754706F3FCB04573
 14G-ramlimit6 vision-mtp: 48/48 head=True experts=cached (3570 slots) #754706F3FCB04573
 14G-ramlimit6 batch: 1024
-14G-ramlimit6 context: 8192
-14G-ramlimit6 context-batch: 8192 batch 1024
+14G-ramlimit6 context: 16384
+14G-ramlimit6 context-batch: 16384 batch 1024
 14G-ramlimit6 agent: 32768 Ok mtp=False 48/48 head=True experts=cached (3697 slots) #65AECF1D7BA517BB
 14G-ramlimit6 agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (3697 slots) #0405CA312C859139
 6G-uma ctx4k: 48/48 head=True experts=cached (1205 slots) #7CBD200AE23627BF
@@ -514,8 +514,8 @@ cpu agents-kv-first: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #01DE39
 10G-sata vision: 48/48 head=True experts=cached (2314 slots) #3D72F5DA61D0BBDE
 10G-sata vision-mtp: 48/48 head=True experts=cached (2314 slots) #3D72F5DA61D0BBDE
 10G-sata batch: 1024
-10G-sata context: 8192
-10G-sata context-batch: 8192 batch 1024
+10G-sata context: 16384
+10G-sata context-batch: 16384 batch 512
 10G-sata agent: 32768 Ok mtp=False 48/48 head=True experts=cached (2441 slots) #0D5D1D51FFB8AE2E
 10G-sata agents-kv-first: 32768 Ok mtp=False 48/48 head=True experts=cached (2441 slots) #7A5E630A6BC3B8C6
 16G-probed ctx4k: 48/48 head=True experts=cached (4218 slots) #F0E6DC123CBDBA61

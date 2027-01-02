@@ -4,7 +4,7 @@ using static DirectLLM.TestSupport.PlannerInputs;
 namespace DirectLLM.Tests;
 
 /// <summary>The context and the prefill batch weighed together (<see cref="PlacementSolver.ChooseContextAndBatch"/>):
-/// the context rule's context, unless its plan at its batch slows the floor's reference turn by more than a quarter.</summary>
+/// the context rule's context, unless its plan at its batch slows the floor's reference turn past the limit.</summary>
 public class ContextBatchTests
 {
     private static readonly PlanOptions Opts = new() { MaxBatch = 256, Debug = new DebugOptions { PrefillStream = PrefillStreamMode.Off } };
@@ -19,7 +19,7 @@ public class ContextBatchTests
         PlacementSolver.ChooseBatch(inv, hw, Opts with { ContextSize = ctx });
 
     /// <summary>Over a sweep of card sizes: the batch is the batch rule's at the chosen context, the context at most
-    /// the context rule's, and it keeps three quarters of the floor's turn speed; a smaller one is chosen only when
+    /// the context rule's, and its turn is within the limit of the floor's; a smaller one is chosen only when
     /// the context rule's would not. A slot cache on a small card is where this moves the context: the golden plans
     /// of Qwen3-30B-A3B and Qwen4-35B-A3B pin those moves; the synthetic 30B MoE moved at 2.75-3 GiB (8192 / 512
     /// against 4096 / 512) only while the prefill estimate charged a small cache 30-40% too little, and keeps 8192 now.</summary>
@@ -43,11 +43,11 @@ public class ContextBatchTests
             double floor = Turn(inv, hw, ContextSize.AutoFloor, Batch(inv, hw, ContextSize.AutoFloor));
             if (ctx > ContextSize.AutoFloor)
             {
-                Assert.True(ContextSize.AutoFullDecodeShare * Turn(inv, hw, ctx, batch) <= floor, $"{gib} GiB: {note}");
+                Assert.True(Turn(inv, hw, ctx, batch) <= ContextSize.AutoFullLimit(floor, PlacementSolver.BatchTurnDecodeTokens), $"{gib} GiB: {note}");
             }
             if (ctx < byDecode)
             {
-                Assert.True(ContextSize.AutoFullDecodeShare * Turn(inv, hw, byDecode, Batch(inv, hw, byDecode)) > floor,
+                Assert.True(Turn(inv, hw, byDecode, Batch(inv, hw, byDecode)) > ContextSize.AutoFullLimit(floor, PlacementSolver.BatchTurnDecodeTokens),
                     $"{gib} GiB: {note}");
                 Assert.Contains("turn", note);
             }

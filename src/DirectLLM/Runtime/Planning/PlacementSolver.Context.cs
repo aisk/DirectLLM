@@ -13,8 +13,8 @@ internal static partial class PlacementSolver
     /// doubled up to <paramref name="ceiling"/> (and <paramref name="ceiling"/> itself) whose plan keeps the GPU
     /// layers, the output head and the expert mode of the plan at the floor (not DirectML attention, which only takes
     /// spare VRAM and gives way to a longer context), whose estimated
-    /// decode speed with the context full keeps <see cref="ContextSize.AutoFullDecodeShare"/> of the floor plan's
-    /// estimate, and whose KV cache of the CPU layers fits in <see cref="HostKvFraction"/> of the free RAM. The rule
+    /// time per token with the context full is within <see cref="ContextSize.AutoFullLimit"/> of the floor plan's,
+    /// and whose KV cache of the CPU layers fits in <see cref="HostKvFraction"/> of the free RAM. The rule
     /// knows no family: what decode attention reads per cached key comes from the architecture
     /// (<see cref="DecodeAttentionBytes"/>), and the expert slots a larger KV cache takes lower the estimate through
     /// the hit curve. <paramref name="hardware"/> gives the hardware for a context (the DirectML attention probe
@@ -53,7 +53,8 @@ internal static partial class PlacementSolver
         double baseline = at.EstimatedTokensPerSecond;
         static string Pct(double x) => (x * 100).ToString("F0", CultureInfo.InvariantCulture) + "%";
         string Full(int ctx, double tps) =>
-            $"{tps.ToString("F1", CultureInfo.InvariantCulture)} ({Pct(tps / baseline)}) with {ctx} full";
+            $"{tps.ToString("F1", CultureInfo.InvariantCulture)} ({Pct(tps / baseline)}, " +
+            $"{((1 / tps - 1 / baseline) * 1e3).ToString("+0.0;-0.0", CultureInfo.InvariantCulture)} ms a token) with {ctx} full";
         string? next = null; // why the next larger candidate was not taken
         foreach (int ctx in Enumerable.Reverse(candidates))
         {
@@ -76,19 +77,20 @@ internal static partial class PlacementSolver
             {
                 why = $"{ctx} would change the expert mode ({p.ExpertModeText})";
             }
-            else if (p.EstimatedFullTokensPerSecond < ContextSize.AutoFullDecodeShare * baseline)
+            else if (1 / p.EstimatedFullTokensPerSecond > ContextSize.AutoFullLimit(1 / baseline))
             {
                 why = Full(ctx, p.EstimatedFullTokensPerSecond);
             }
             if (why is null)
             {
                 string reason = ctx < ceiling
-                    ? $"the largest that keeps {Pct(ContextSize.AutoFullDecodeShare)} of the decode estimate at {floor} when full"
+                    ? $"the largest that, when full, keeps {Pct(ContextSize.AutoFullDecodeShare)} of the decode estimate at {floor} " +
+                      $"or adds at most {(ContextSize.AutoFullExtraSeconds * 1e3).ToString(CultureInfo.InvariantCulture)} ms a token"
                     : ctx == inv.Config.ContextLength ? "the model's trained length"
                     : ctx == ContextSize.AutoCeiling ? $"the auto ceiling (trained for {inv.Config.ContextLength})"
                     : "the ceiling";
-                // The empty estimate is a short chat's: the KV cache is allocated in full, so the expert slots it
-                // takes cost every token, not only those of a long conversation.
+                // The empty estimate is a short chat's. An expert cache in VRAM has the slots that the GPU layers' KV takes
+                // only as the context fills; the host's share of the KV is charged from the first token.
                 return (ctx, $"auto: {reason}; est. decode {baseline.ToString("F1", CultureInfo.InvariantCulture)} tok/s at {floor}, " +
                              $"{p!.EstimatedEmptyTokensPerSecond.ToString("F1", CultureInfo.InvariantCulture)} empty and " +
                              Full(ctx, p.EstimatedFullTokensPerSecond) + (next is null ? "" : $"; {next}"));
@@ -103,9 +105,9 @@ internal static partial class PlacementSolver
     /// of each context; then the reference turn of the batch rule, the floor's prompt
     /// (<see cref="AgentTurn.ColdPromptTokens"/>, at most the floor less one token, so every candidate holds it) from
     /// position 0 and <see cref="BatchTurnDecodeTokens"/> decoded after it, weighs the two: the largest context of
-    /// the context rule's ladder, from its choice down, whose plan at its batch keeps
-    /// <see cref="ContextSize.AutoFullDecodeShare"/> of the speed of that turn on the floor's plan at its batch (a
-    /// larger context may slow a short turn by a quarter, as it may slow decode with the context full). A larger KV
+    /// the context rule's ladder, from its choice down, whose plan at its batch takes
+    /// that turn within <see cref="ContextSize.AutoFullLimit"/> of the floor's plan at its batch (a larger context may
+    /// slow the tokens of a short turn as much as those of a full context). A larger KV
     /// cache can cost a slot cache's prefill batch: the batch rule keeps the expert mode and the decode estimate, so
     /// on a small card a context that keeps the cache only at a small batch prefills far slower than the floor, while
     /// with the KV lent to the cache a short turn decodes about the same at either.</summary>
@@ -145,7 +147,7 @@ internal static partial class PlacementSolver
         {
             int b = ctx == context ? batch : Batch(ctx);
             double t = Turn(ctx, b);
-            if (ContextSize.AutoFullDecodeShare * t <= reference)
+            if (t <= ContextSize.AutoFullLimit(reference, BatchTurnDecodeTokens))
             {
                 return ctx == context ? (ctx, b, note) : (ctx, b, $"auto: {why}");
             }

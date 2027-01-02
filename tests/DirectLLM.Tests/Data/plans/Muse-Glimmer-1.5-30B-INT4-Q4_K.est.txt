@@ -26,10 +26,10 @@ cpu speculate-on-mtp: 2.208518240093942 #D990A99C6CA08BD2
 cpu mtp-dml-on-16k: 2.1881742311849828 #3A52F45C6807DBE1
 cpu vision: 2.208518240093942 #48071A18BCBECCCA
 cpu vision-mtp: 2.208518240093942 #48071A18BCBECCCA
-cpu context: auto: the auto ceiling (trained for 1048576); est. decode 2.2 tok/s at 4096, 2.2 empty and 1.8 (84%) with 131072 full
-cpu context-batch: auto: the auto ceiling (trained for 1048576); est. decode 2.2 tok/s at 4096, 2.2 empty and 1.8 (84%) with 131072 full
+cpu context: auto: the auto ceiling (trained for 1048576); est. decode 2.2 tok/s at 4096, 2.2 empty and 1.8 (84%, +88.4 ms a token) with 131072 full
+cpu context-batch: auto: the auto ceiling (trained for 1048576); est. decode 2.2 tok/s at 4096, 2.2 empty and 1.8 (84%, +88.4 ms a token) with 131072 full
 cpu agent: 2.0149397322423295 #141E7CB6D3E957B8 (auto:64K: auto's 131072 is past the target)
-cpu agents-kv-first: 2.0149397322423295 #141E7CB6D3E957B8 (auto:agents: auto's result)
+cpu agents-kv-first: 2.110413023559977 #BDF442DECFEB4036 (auto:agents: auto's result)
 1G ctx4k: 2.2456218171745634 #799302BEFCF2D5EE
 1G mtp: 2.2456218171745634 #799302BEFCF2D5EE
 1G ctx32k-b512: 2.1971568292214494 #69CD0082C6A69717
@@ -58,10 +58,10 @@ cpu agents-kv-first: 2.0149397322423295 #141E7CB6D3E957B8 (auto:agents: auto's r
 1G mtp-dml-on-16k: 2.224591753406527 #A3F880F989297C0C
 1G vision: 2.2456218171745634 #799302BEFCF2D5EE
 1G vision-mtp: 2.2456218171745634 #799302BEFCF2D5EE
-1G context: auto: the auto ceiling (trained for 1048576); est. decode 2.2 tok/s at 4096, 2.3 empty and 1.9 (83%) with 131072 full
-1G context-batch: auto: 131072 would take a 4095-token turn 573.0 s at batch 256 against 148.2 s at 4096 (batch 512); by decode alone the auto ceiling (trained for 1048576); est. decode 2.2 tok/s at 4096, 2.3 empty and 1.9 (83%) with 131072 full
+1G context: auto: the auto ceiling (trained for 1048576); est. decode 2.2 tok/s at 4096, 2.3 empty and 1.9 (83%, +88.4 ms a token) with 131072 full
+1G context-batch: auto: 131072 would take a 4095-token turn 573.0 s at batch 256 against 148.2 s at 4096 (batch 512); by decode alone the auto ceiling (trained for 1048576); est. decode 2.2 tok/s at 4096, 2.3 empty and 1.9 (83%, +88.4 ms a token) with 131072 full
 1G agent: 2.0457786316543403 #CC7F04BCDF02704D (auto:64K: auto's 131072 is past the target)
-1G agents-kv-first: 2.0457786316543403 #CC7F04BCDF02704D (auto:agents: auto's result)
+1G agents-kv-first: 2.144268172544422 #5E3B52EBA98D0B44 (auto:agents: auto's result)
 2G ctx4k: 2.4090018758986176 #283ABB7DB6FE3220
 2G mtp: 2.4090018758986176 #283ABB7DB6FE3220
 2G ctx32k-b512: 2.316083592748407 #9C9096FE0CB47BA6
@@ -90,8 +90,8 @@ cpu agents-kv-first: 2.0149397322423295 #141E7CB6D3E957B8 (auto:agents: auto's r
 2G mtp-dml-on-16k: 2.38657153717532 #57848F30A9FBB771
 2G vision: 2.4090018758986176 #283ABB7DB6FE3220
 2G vision-mtp: 2.4090018758986176 #283ABB7DB6FE3220
-2G context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 2.4 tok/s at 4096, 2.4 empty and 2.4 (98%) with 16384 full; 32768 would cost GPU layers (2/52)
-2G context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 2.4 tok/s at 4096, 2.4 empty and 2.4 (98%) with 16384 full; 32768 would cost GPU layers (2/52)
+2G context: auto: the largest that, when full, keeps 75% of the decode estimate at 4096 or adds at most 7.5 ms a token; est. decode 2.4 tok/s at 4096, 2.4 empty and 2.4 (98%, +9.1 ms a token) with 16384 full; 32768 would cost GPU layers (2/52)
+2G context-batch: auto: the largest that, when full, keeps 75% of the decode estimate at 4096 or adds at most 7.5 ms a token; est. decode 2.4 tok/s at 4096, 2.4 empty and 2.4 (98%, +9.1 ms a token) with 16384 full; 32768 would cost GPU layers (2/52)
 2G agent: 2.38657153717532 #57848F30A9FBB771 (auto:64K: 32768 for agents is not reachable at a usable speed: best 2/52 layers, est. 2.3 tok/s full, prefill 91 tok/s)
 2G agents-kv-first: 2.38657153717532 #57848F30A9FBB771 (auto:agents: 32768 for agents is not reachable at a usable speed: best 2/52 layers, est. 2.3 tok/s full, prefill 91 tok/s)
 4G ctx4k: 2.8192272381608188 #41967CC82B38E10A
@@ -154,8 +154,8 @@ cpu agents-kv-first: 2.0149397322423295 #141E7CB6D3E957B8 (auto:agents: auto's r
 6G mtp-dml-on-16k: 3.2838223971289 #6DA6A288C7D23C4F
 6G vision: 3.3128500222882824 #854AE1FE4B3886A3
 6G vision-mtp: 3.3128500222882824 #854AE1FE4B3886A3
-6G context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 3.3 tok/s at 4096, 3.4 empty and 3.2 (98%) with 16384 full; 32768 would cost GPU layers (17/52)
-6G context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 3.3 tok/s at 4096, 3.4 empty and 3.2 (98%) with 16384 full; 32768 would cost GPU layers (17/52)
+6G context: auto: the largest that, when full, keeps 75% of the decode estimate at 4096 or adds at most 7.5 ms a token; est. decode 3.3 tok/s at 4096, 3.4 empty and 3.2 (98%, +6.2 ms a token) with 16384 full; 32768 would cost GPU layers (17/52)
+6G context-batch: auto: the largest that, when full, keeps 75% of the decode estimate at 4096 or adds at most 7.5 ms a token; est. decode 3.3 tok/s at 4096, 3.4 empty and 3.2 (98%, +6.2 ms a token) with 16384 full; 32768 would cost GPU layers (17/52)
 6G agent: 3.2838223971289 #6DA6A288C7D23C4F (auto:64K: 32768 for agents is not reachable at a usable speed: best 17/52 layers, est. 3.1 tok/s full, prefill 115 tok/s)
 6G agents-kv-first: 3.2838223971289 #6DA6A288C7D23C4F (auto:agents: 32768 for agents is not reachable at a usable speed: best 17/52 layers, est. 3.1 tok/s full, prefill 115 tok/s)
 10G ctx4k: 5.302223794021949 #04687EF058B2C14B
@@ -250,10 +250,10 @@ cpu agents-kv-first: 2.0149397322423295 #141E7CB6D3E957B8 (auto:agents: auto's r
 24G mtp-dml-on-16k: 24.954577468596437 #B89F3D90A62B8A29
 24G vision: 25.080973694437656 #769EFCF23D50E65F
 24G vision-mtp: 25.080973694437656 #769EFCF23D50E65F
-24G context: auto: the auto ceiling (trained for 1048576); est. decode 25.1 tok/s at 4096, 25.3 empty and 22.7 (90%) with 131072 full
-24G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 25.1 tok/s at 4096, 25.3 empty and 22.7 (90%) with 131072 full
+24G context: auto: the auto ceiling (trained for 1048576); est. decode 25.1 tok/s at 4096, 25.3 empty and 22.7 (90%, +4.2 ms a token) with 131072 full
+24G context-batch: auto: the auto ceiling (trained for 1048576); est. decode 25.1 tok/s at 4096, 25.3 empty and 22.7 (90%, +4.2 ms a token) with 131072 full
 24G agent: 23.83355253657738 #E4BC62F639963E93 (auto:64K: auto's 131072 is past the target)
-24G agents-kv-first: 23.83355253657738 #E4BC62F639963E93 (auto:agents: auto's result, which the reading limit (10 min) does not go below)
+24G agents-kv-first: 23.987492672561334 #53B4F1BFA499E2A4 (auto:agents: the largest within the reading time; 118784 would take 10.1 min to read from nothing (at most 10))
 8G-ram8 ctx4k: 4.14160401672248 #B5D7E6E1B77BAA14
 8G-ram8 mtp: 4.14160401672248 #B5D7E6E1B77BAA14
 8G-ram8 ctx32k-b512: 3.8159257609673083 #BEFC1929081D844B
@@ -346,8 +346,8 @@ cpu agents-kv-first: 2.0149397322423295 #141E7CB6D3E957B8 (auto:agents: auto's r
 6G-uma mtp-dml-on-16k: 3.2838223971289 #35F4C5CF2E348559
 6G-uma vision: 3.3128500222882824 #940C5C46E2AFBB2A
 6G-uma vision-mtp: 3.3128500222882824 #940C5C46E2AFBB2A
-6G-uma context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 3.3 tok/s at 4096, 3.4 empty and 3.2 (96%) with 32768 full; 65536 would cost GPU layers (19/52, head on CPU)
-6G-uma context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 3.3 tok/s at 4096, 3.4 empty and 3.2 (96%) with 32768 full; 65536 would cost GPU layers (19/52, head on CPU)
+6G-uma context: auto: the largest that, when full, keeps 75% of the decode estimate at 4096 or adds at most 7.5 ms a token; est. decode 3.3 tok/s at 4096, 3.4 empty and 3.2 (96%, +13.3 ms a token) with 32768 full; 65536 would cost GPU layers (19/52, head on CPU)
+6G-uma context-batch: auto: the largest that, when full, keeps 75% of the decode estimate at 4096 or adds at most 7.5 ms a token; est. decode 3.3 tok/s at 4096, 3.4 empty and 3.2 (96%, +13.3 ms a token) with 32768 full; 65536 would cost GPU layers (19/52, head on CPU)
 6G-uma agent: 3.245901051104774 #D8F2AC89FDAD4947 (auto:64K: auto's result)
 6G-uma agents-kv-first: 3.245901051104774 #D8F2AC89FDAD4947 (auto:agents: auto's result)
 14G-dml-unprobed ctx4k: 12.063359739107257 #1EA6E3AC60199354
@@ -510,7 +510,7 @@ cpu agents-kv-first: 2.0149397322423295 #141E7CB6D3E957B8 (auto:agents: auto's r
 16G-probed ctx64k: 16.325350107090912 #700F3F940DC2A275
 16G-probed vision: 25.080973694437656 #769EFCF23D50E65F
 16G-probed vision-mtp: 25.080973694437656 #769EFCF23D50E65F
-16G-probed context: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 25.1 tok/s at 4096, 25.3 empty and 25.0 (99%) with 8192 full; 16384 would cost GPU layers (51/52)
-16G-probed context-batch: auto: the largest that keeps 75% of the decode estimate at 4096 when full; est. decode 25.1 tok/s at 4096, 25.3 empty and 25.0 (99%) with 8192 full; 16384 would cost GPU layers (51/52)
+16G-probed context: auto: the largest that, when full, keeps 75% of the decode estimate at 4096 or adds at most 7.5 ms a token; est. decode 25.1 tok/s at 4096, 25.3 empty and 25.0 (99%, +0.2 ms a token) with 8192 full; 16384 would cost GPU layers (51/52)
+16G-probed context-batch: auto: the largest that, when full, keeps 75% of the decode estimate at 4096 or adds at most 7.5 ms a token; est. decode 25.1 tok/s at 4096, 25.3 empty and 25.0 (99%, +0.2 ms a token) with 8192 full; 16384 would cost GPU layers (51/52)
 16G-probed agent: 20.54200671126009 #A28C687AFC3FF014 (auto:64K: 32768 for agents, paid up front (16384 would cost GPU layers (51/52)))
 16G-probed agents-kv-first: 20.54200671126009 #A28C687AFC3FF014 (auto:agents: 32768 for agents, paid up front (16384 would cost GPU layers (51/52)))

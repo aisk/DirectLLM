@@ -514,8 +514,8 @@ cpu agents-kv-first: 32768 Slow mtp=False 0/40 head=False experts=on CPU #DCC64A
 10G-sata vision: 40/40 head=True experts=cached (3064 slots) #5847B66E876C5009
 10G-sata vision-mtp: 40/40 head=True experts=cached (3064 slots) #5847B66E876C5009
 10G-sata batch: 1024
-10G-sata context: 32768
-10G-sata context-batch: 32768 batch 512
+10G-sata context: 65536
+10G-sata context-batch: 65536 batch 512
 10G-sata agent: 65536 Ok mtp=False 40/40 head=True experts=cached (3275 slots) #3BD65BB88E60EE9D
 10G-sata agents-kv-first: 176128 Ok mtp=False 40/40 head=True experts=cached (3261 slots) #56586E1839428BE2
 16G-probed ctx4k: 40/40 head=True experts=cached (6216 slots) #E5E0EF0F352AFA4E

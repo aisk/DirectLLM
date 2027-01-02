@@ -27,9 +27,9 @@ cpu mtp-dml-on-16k: 0/8 head=False experts=on CPU #C735481F67686A5F
 cpu vision: 0/8 head=False experts=on CPU #D445C71FDC26F0F3
 cpu vision-mtp: 0/8 head=False experts=on CPU #D49CF61D2D65FAD6
 cpu batch: 512
-cpu context: 65536
-cpu context-batch: 65536 batch 512
-cpu agent: 65536 Ok mtp=False 0/8 head=False experts=on CPU #8B9D12917BCA9005
+cpu context: 131072
+cpu context-batch: 131072 batch 512
+cpu agent: 131072 Ok mtp=False 0/8 head=False experts=on CPU #AF9D1F3849053A3B
 cpu agents-kv-first: 262144 Ok mtp=False 0/8 head=False experts=on CPU #75E45F79693572D9
 1G ctx4k: 8/8 head=False experts=on CPU #2260D5AEEC875240
 1G mtp: 8/8 head=False experts=on CPU #096E5905414A5AE0

@@ -664,11 +664,41 @@ Also decided: `--device gpu:N` replaces `--backend` and `--adapter`; the token l
 **What would change it.** A workload the planner serves badly that a goal option would fix, or memory other programs need that the physically-free margin does not cover (then `--vram-reserve` / `--ram-reserve`).
 
 ## Context size from the decode estimate
-**Decision (2026-12-12).** `--context auto`, the default, takes the largest doubling of 4096 up to the trained length, at most 131072, whose plan keeps the 4096 plan's GPU layers, head and expert mode and whose decode estimate with the context full keeps 75% of the 4096 plan's. The rule has no family check: attention bytes per cached key and the slots the KV takes from the expert cache decide it ([design.md](design.md#planner-and-calibration)).
+**Decision (2026-12-12, the fixed times 2027-01-02).** `--context auto`, the default, takes the largest doubling of 4096 up to the trained length, at most 131072, whose plan keeps the 4096 plan's GPU layers, head and expert mode, and with which a token takes, with the context full, at most a third longer than on the 4096 plan (75% of its speed) or 7.5 ms longer where that is more (`ContextSize.AutoFullLimit`). The rule has no family check: attention bytes per cached key and the slots the KV takes from the expert cache decide it ([design.md](design.md#planner-and-calibration)).
 
-**Why.** The old default of 4096 was inherited and wrong both ways: on Qwen3-8B the whole 40K context fits beside the weights, on Qwen3-30B-A3B context costs expert slots. 75% bounds the slowdown at the end of a full context to a quarter, about an eighth averaged over a conversation that fills it, and keeps dense models where the earlier rule had them.
+**Why.** The old default of 4096 was inherited and wrong both ways: on Qwen3-8B the whole 40K context fits beside the weights, on Qwen3-30B-A3B context costs expert slots. 75% bounds the slowdown at the end of a full context to a quarter, about an eighth averaged over a conversation that fills it.
 
-**Evidence** (`dllm plan`, 14.3 GiB usable, idle, 2026-12-12; estimates in tok/s):
+**Why a fixed time beside the share.** With the share alone a full context may add a third of a token's time, so an estimate that takes a constant off every token allows less, although the context costs what it did. Taking the 21.4 us a layer that the direct decode readback saves off the estimates shortened 121 of 786 automatic contexts of the three MoE models (3 to 16 GiB in steps of 0.1, 12 and 24 GiB of RAM). A fixed time does not depend on the token's:
+
+| Fixed time | Shortened by the readback's saving, of 786 | By 60 us a layer | Longer than by the share alone, of 528 |
+|---|---|---|---|
+| none | 121 | 158 | 0 |
+| 5 ms | 18 | 34 | 112 |
+| 7.5 ms | 0 | 4 | 194 |
+| 10 ms | 0 | 0 | 236 |
+
+(The last column counts eight models at 0 to 16 GiB in half-GiB steps.) 7.5 ms is the smallest of these that holds the readback's saving, and lengthens the fewest contexts. It is a threshold of what a reader notices, not a fit to the RX 6800: it decides under 22.5 ms a token, from 44 tok/s up, and there a full context still decodes at 33 tok/s or more by the estimate. So fast cards are relaxed most and slow plans not at all. A plan under 44 tok/s (a small card, an integrated GPU, the CPU) keeps the share and with it the weakness: an estimate that gets d faster allows d / 3 less, which matters less the longer the token takes, but is not nothing.
+
+**What it changes** (estimates, costs of the dev machine; 672 plans of eight models at 6 to 16 GiB, `auto` and `auto:agents`): 170 plans, one of them shorter (by the reading time, below).
+
+| Model | `auto` before, now | At (24 GiB of RAM) | Empty | At 4096 | Full |
+|---|---|---|---|---|---|
+| Qwen3-0.6B | 4096, 8192 | 6-16 GiB | 360, 360 | 196, 196 | 196, 135 |
+| Qwen3-8B | 8192, 16384 | 7.5-16 GiB | 76, 76 | 68, 68 | 62, 52 |
+| Qwen3-30B-A3B | 8192, 16384 | 7-10 GiB | 53, 53 (8 GiB) | 51, 51 | 46, 39 |
+| Qwen3.5-0.8B | 32768, 131072 | 6-16 GiB | 314, 314 | 302, 302 | 239, 140 |
+| Qwen3.5-9B | 32768, 65536 | 8-16 GiB | 70, 70 | 68, 68 | 59, 51 |
+| Qwen3.5-35B-A3B | 65536, 131072 | 16 GiB only | 70, 70 | 69, 69 | 55, 46 |
+
+Qwen4-35B-A3B and Muse Glimmer keep theirs, and so do Qwen3-30B-A3B and Qwen3.5-35B-A3B on the RX 6800. A longer context does not start slower by the estimate: an expert cache keeps the KV's VRAM until the context fills, and a dense plan has the room. The KV of CPU layers is charged from the first token. The exception is Qwen3-30B-A3B with 12 GiB of RAM at 11 and 11.5 GiB of VRAM, where the RAM split of KV first, which does not move the context, leaves the experts less RAM (70 to 60 and 71 to 65 tok/s empty, and 1.0 instead of 1.5 GiB for parked conversations). In 8 other plans the parked conversations get more RAM. With q8 KV 171 of 672 plans change, with KV first off 211.
+
+The short turn that weighs the context and the batch ([below](#context-and-prefill-batch-weighed-on-a-short-turn)) has the same limit, 7.5 ms for each of its 256 decoded tokens; it was a share too. That changes no plan of the sweep.
+
+**The reading time binds `auto`'s result as well.** `auto:agents` never went below plain `auto`, so on slow plans it took 131072 that is read in 12 minutes (Qwen4-35B-A3B at 7.5 GiB) to 5 hours (Muse Glimmer on the CPU). Past 65536 the limit of 10 minutes now holds for that too: 122880 and 65536 (and 114688 for Muse Glimmer on a 24 GiB card, where 118784 is read in 10.1 minutes).
+
+**Not taken.** A fixed time alone (even 10 ms takes Qwen3.5-9B on the CPU from 32768 to 4096; 52 ms, which would keep it, limits no fast plan). A speed with the context full alone (slower plans have no rule then). A share of the weights' read time (a second notion of a token's time, and a better hit rate would still move it). Adding each saving back in the rule (a patch per change of the estimate). The last context of the model (a plan that depends on history).
+
+**Evidence** (`dllm plan`, 14.3 GiB usable, idle, 2026-12-12, by the share alone; estimates in tok/s):
 
 | Model | Trained | Auto | Est. at 4096 / chosen empty / chosen full | Next size, full |
 |---|---|---|---|---|
@@ -1660,7 +1690,7 @@ The threshold stays at 3%. Qwen4-35B-A3B at 2048 prefills 5-6% faster from 8K on
 **What would change it.** A clean card (more slots, so a larger batch costs a smaller share and the rule takes larger batches), layer-major super-batches that keep the scratch at 512 (the next step for MoE prefill), or a decode measurement that shows the 3% costing more. Super-batches came the same day ([Super-batches on by default](#super-batches-on-by-default)); they run over the batch this rule chooses, which was left as it is.
 
 ## Context and prefill batch weighed on a short turn
-**Decision (2026-12-22).** With `--context auto` and `prefill-batch=auto` (both defaults), each candidate context gets the batch the batch rule takes there, and a context above 4096 must also keep 75% of the speed of a short reference turn on the 4096 plan at its batch: the batch rule's turn (a cold prompt from position 0, then 256 decoded tokens) with the prompt cut to 4,095 tokens, so every candidate holds it, and the decode estimated at the turn's keys. Otherwise the next smaller doubling is tried, down to 4096 (`PlacementSolver.ChooseContextAndBatch`). The note on `dllm plan`'s `Context:` line gives both turns and what the decode rule alone would have taken.
+**Decision (2026-12-22).** With `--context auto` and `prefill-batch=auto` (both defaults), each candidate context gets the batch the batch rule takes there, and a context above 4096 must also keep 75% of the speed of a short reference turn on the 4096 plan at its batch (since 2027-01-02 or add at most 7.5 ms for each token it decodes): the batch rule's turn (a cold prompt from position 0, then 256 decoded tokens) with the prompt cut to 4,095 tokens, so every candidate holds it, and the decode estimated at the turn's keys. Otherwise the next smaller doubling is tried, down to 4096 (`PlacementSolver.ChooseContextAndBatch`). The note on `dllm plan`'s `Context:` line gives both turns and what the decode rule alone would have taken.
 
 **Why.** The context rule solves its candidates at batch 256 and looks at decode only; the batch rule then keeps the expert mode at that context. On a small card the larger KV leaves a slot cache only a small batch: Qwen3-30B-A3B at `hog-vram=12G` (a 4 GB card, 2.07 GiB usable) kept 8192 with batch 256, since at 512 its plan computes the experts on the CPU, and prefilled at 170 tok/s where 4096 at 512 prefills 290 ([Decode copies on the copy queue](#decode-copies-on-the-copy-queue)). The turn weighs the two on what a context costs a prompt that fits both; with the KV lent to the cache a short turn decodes about the same at either, so what it measures is the batch the context leaves. The share is the context rule's own: a larger context may slow a short turn by a quarter, as it may slow decode with the context full. 4096 is the documented floor of `auto`, so 8192 was no promise.
 

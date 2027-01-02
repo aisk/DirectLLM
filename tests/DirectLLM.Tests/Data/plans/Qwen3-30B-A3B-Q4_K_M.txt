@@ -192,8 +192,8 @@ cpu agents-kv-first: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #78329C
 10G vision: 48/48 head=True experts=cached (2376 slots) #1B81061CE3F3E47B
 10G vision-mtp: 48/48 head=True experts=cached (2376 slots) #1B81061CE3F3E47B
 10G batch: 1024
-10G context: 8192
-10G context-batch: 8192 batch 1024
+10G context: 16384
+10G context-batch: 16384 batch 1024
 10G agent: 40960 Ok mtp=False 48/48 head=True experts=cached (2507 slots) #E043CA26BF323430
 10G agents-kv-first: 40960 Ok mtp=False 48/48 head=True experts=cached (2507 slots) #880E3C1EC0AE9779
 14G ctx4k: 48/48 head=True experts=cached (3805 slots) #8673BF7C4AE6C0DD
@@ -258,8 +258,8 @@ cpu agents-kv-first: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #78329C
 24G vision: 48/48 head=True experts=resident #4925919927A53435
 24G vision-mtp: 48/48 head=True experts=resident #4925919927A53435
 24G batch: 512
-24G context: 8192
-24G context-batch: 8192 batch 512
+24G context: 32768
+24G context-batch: 32768 batch 512
 24G agent: 40960 Ok mtp=False 48/48 head=True experts=resident #271A3DFF9718C6DE
 24G agents-kv-first: 40960 Ok mtp=False 48/48 head=True experts=resident #B1A9642E2375C8BC
 8G-ram8 ctx4k: 48/48 head=True experts=cached (1868 slots) #C63D0E21B979D108
@@ -349,8 +349,8 @@ cpu agents-kv-first: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #78329C
 14G-ramlimit6 vision: 48/48 head=True experts=cached (3668 slots) #16236F21BD5A7324
 14G-ramlimit6 vision-mtp: 48/48 head=True experts=cached (3668 slots) #16236F21BD5A7324
 14G-ramlimit6 batch: 1024
-14G-ramlimit6 context: 8192
-14G-ramlimit6 context-batch: 8192 batch 1024
+14G-ramlimit6 context: 16384
+14G-ramlimit6 context-batch: 16384 batch 1024
 14G-ramlimit6 agent: 40960 Ok mtp=False 48/48 head=True experts=cached (3798 slots) #16C74D1D289ECD48
 14G-ramlimit6 agents-kv-first: 40960 Ok mtp=False 48/48 head=True experts=cached (3798 slots) #E9BB4F7B42CE508F
 6G-uma ctx4k: 48/48 head=True experts=cached (1237 slots) #A17406CCD1A2B3EB
@@ -514,8 +514,8 @@ cpu agents-kv-first: 8192 Unfit mtp=False 0/48 head=False experts=on CPU #78329C
 10G-sata vision: 48/48 head=True experts=cached (2376 slots) #D4BD31F48131F557
 10G-sata vision-mtp: 48/48 head=True experts=cached (2376 slots) #D4BD31F48131F557
 10G-sata batch: 1024
-10G-sata context: 8192
-10G-sata context-batch: 8192 batch 1024
+10G-sata context: 16384
+10G-sata context-batch: 16384 batch 1024
 10G-sata agent: 40960 Ok mtp=False 48/48 head=True experts=cached (2507 slots) #ADF555238AB50A8D
 10G-sata agents-kv-first: 40960 Ok mtp=False 48/48 head=True experts=cached (2507 slots) #3AE8E7E229C8C6E1
 16G-probed ctx4k: 48/48 head=True experts=cached (4335 slots) #800A4467F5A397AD

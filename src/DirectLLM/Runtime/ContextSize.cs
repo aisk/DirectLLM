@@ -18,12 +18,12 @@ public readonly record struct ContextSize
 
     /// <summary>The largest context, from <see cref="AutoFloor"/> up to the model's trained length and at most
     /// <see cref="AutoCeiling"/>, whose plan keeps the GPU layers, the output head and the expert mode of the plan
-    /// at <see cref="AutoFloor"/> (DirectML attention takes only spare VRAM and gives way) and whose estimated decode speed with the context full keeps
-    /// <see cref="AutoFullDecodeShare"/> of the estimate at <see cref="AutoFloor"/>. The estimate holds what the
+    /// at <see cref="AutoFloor"/> (DirectML attention takes only spare VRAM and gives way) and whose estimated time per decoded token with the context full is
+    /// within <see cref="AutoFullLimit"/> of the one at <see cref="AutoFloor"/>. The estimate holds what the
     /// architecture's attention reads per cached key and the expert slots the larger KV cache takes, so dense models
     /// stop early and models with little KV per token (hybrid, sparse attention) grow toward their trained length
     /// (docs/design.md, Context). With the prefill batch also left to the plan, a short turn on the context's plan at
-    /// its batch must keep <see cref="AutoFullDecodeShare"/> of its speed at <see cref="AutoFloor"/>
+    /// its batch must be within the same limit of the turn at <see cref="AutoFloor"/>
     /// (<see cref="PlacementSolver.ChooseContextAndBatch"/>).</summary>
     public static ContextSize Auto => default;
 
@@ -32,7 +32,7 @@ public readonly record struct ContextSize
     /// (the decode speed of a full context, expert slots), costs paid from the first token (GPU layers, the output
     /// head, the expert mode) only to reach <see cref="AgentMinimum"/>, and none below the speed floors
     /// (<see cref="AgentDecodeRefuse"/>, <see cref="AgentPrefillRefuse"/>). Never less than <see cref="Auto"/>
-    /// picks.</summary>
+    /// picks, except for <see cref="AgentReadSeconds"/>.</summary>
     internal static ContextSize AutoTarget(int tokens) => tokens >= AutoFloor
         ? new(0, tokens)
         : throw new ArgumentOutOfRangeException(nameof(tokens), tokens, $"an auto target needs at least {AutoFloor} tokens");
@@ -70,10 +70,22 @@ public readonly record struct ContextSize
     /// from nothing, by the plan's prefill estimate: what a lost KV cache costs.</summary>
     internal const double AgentReadSeconds = 600;
 
-    /// <summary>Share of the estimated decode speed at <see cref="AutoFloor"/> that <see cref="Auto"/>'s context must
-    /// keep with the cache full: a full context decodes at most a quarter slower than a short chat, about an eighth
-    /// on average over a conversation that fills it.</summary>
+    /// <summary>Share of the estimated decode speed at <see cref="AutoFloor"/> that <see cref="Auto"/>'s context may
+    /// always fall to with the cache full: a quarter slower than a short chat, about an eighth on average over a
+    /// conversation that fills it.</summary>
     internal const double AutoFullDecodeShare = 0.75;
+
+    /// <summary>Seconds a full context may add to a decoded token where <see cref="AutoFullDecodeShare"/> allows less,
+    /// which is above 44 tok/s: too little to notice at such a speed, since the full context still decodes at 33 tok/s or
+    /// more. Unlike a share of the token's time it does not shrink when a better estimate takes a constant off every
+    /// token.</summary>
+    internal const double AutoFullExtraSeconds = 0.0075;
+
+    /// <summary>The longest time <see cref="Auto"/> accepts for <paramref name="tokens"/> decoded tokens (and what is
+    /// timed with them) that take <paramref name="floorSeconds"/> at <see cref="AutoFloor"/>.</summary>
+    internal static double AutoFullLimit(double floorSeconds, int tokens = 1) =>
+        Math.Max(floorSeconds / AutoFullDecodeShare, floorSeconds + tokens * AutoFullExtraSeconds);
+
 
     /// <summary>The goal of <see cref="Agents"/> without conversations first, and what it takes with them whatever
     /// reading it again costs: 64K for code agents.</summary>

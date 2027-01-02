@@ -69,6 +69,11 @@ internal static partial class PlacementSolver
             PlanOptions v = autoBatch ? o with { MaxBatch = ChooseBatch(inv, hardware(ctx), o with { ContextSize = ctx }) } : o;
             return (Try(ctx, v) ?? p).ReadSeconds;
         }
+        // Plain auto does not read the limit, so past the agents' own goal its result holds only within it.
+        if (readSeconds is { } most && auto > ContextSize.AgentTarget && Try(auto, o) is { } autoPlanned && Reading(auto, autoPlanned) > most)
+        {
+            auto = ContextSize.AgentTarget;
+        }
         // Why stage A does not take ctx (null: it does), and its plan; Read: only because of the time to read it.
         (string? Miss, bool Read, PlacementPlan? Plan) Check(int ctx)
         {
@@ -136,7 +141,6 @@ internal static partial class PlacementSolver
             {
                 // Auto's own rules went further: the limit quoted is never one of a context below its result.
                 note = auto == stageA ? Held(auto, note)
-                    : byReading ? $"auto's result, which the reading limit ({readSeconds / 60:F0} min) does not go below"
                     : "auto's result" + (whyAt > auto ? $"; {why}" : "");
             }
             return Done(auto, note, FitOf(auto, autoPlan));
