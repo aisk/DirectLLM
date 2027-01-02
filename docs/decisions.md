@@ -1010,6 +1010,23 @@ The aggressive one moves the live arrays, so its pause grows with them, and ever
 
 **What would change it.** Users who do not expect conversations on the disk (then heads only by default), or many models or dense ones for whom 16 GiB is too small.
 
+**Two long conversations, a restart (2027-01-02).** Both come back from disk in seconds instead of more than a minute. Qwen4-35B-A3B Q4_K_M, `dllm serve` with the default context, fp16 KV and speculation, the hot-expert preload off, a disk budget and a daily write cap of 7 GiB in a folder of its own, RX 6800, 32 GB of RAM, the folder on a SATA SSD, 1ade5900. Conversations A (82K to 85K tokens) and B (61K to 63K) took turns, 400 to 800 new tokens a turn:
+
+| | A | B |
+|---|---|---|
+| First token, whole prompt read: first turn; the last prompt without the disk, `--speculative off` and `decode-miss=upload` | 130 s; 91 s | 76 s; 74 s |
+| First token of 4 turns in alternation | 3.0 to 8.7 s | 3.1 to 7.4 s |
+| Decode in those turns | 29 to 42 tok/s | 33 to 38 tok/s |
+| Saved at Ctrl+C | 2.6 GiB in 8.7 s (announced: about 6 s) | 2.0 GiB in 6.1 s (about 7 s) |
+| First token after the restart | 6.1 s (2.1 GiB read in 4.6 s) | 4.7 s (1.6 GiB in 3.5 s) |
+
+- The summary asked for at the end took 4.4 s (A) and 12.0 s (B, 727 new tokens) to its first token. Free RAM fell to 0.1 GiB and the commit headroom to 9.3 GiB, without an error.
+- **The restore is exact.** One conversation of 56,834 tokens with `decode-miss=upload` and `--speculative off`: the 300 greedy tokens after a restart are those from before the exit, and those of the first read.
+- **With speculation and CPU misses, the defaults, the replies before and after the restart differ** (from the 96th character of A and the 355th of B on) and stay coherent. The likely cause is that an expert runs on the CPU or the GPU, which round differently, depending on what the cache holds at that moment, and that speculation changes which rows are computed together. This is inferred: the run above, with both switched off, shows that the saved state is not the cause, but no reply was repeated with both on and without a restart. Asking one server for the same greedy reply several times would settle it.
+- A conversation read again in one go also gave another reply than the restored one with both switched off. Its states were computed in other batches than those of the one built turn by turn, which is the likely reason.
+- Both runs together wrote 6.7 GiB, deleted afterwards.
+- **Until the exit, almost nothing of the two was on disk** (126 MiB, the 2560 tokens they share). A conversation that a request returns to is written in the background only when its copy fits the writer's queue of 1 GiB (`MaxQueuedBytes`); these took 1.8 to 2.4 GiB, the log said `the queue has no room`, and a crash would have lost them. The unload also wrote 132 MiB for an older parked copy of B that the live one already continued.
+
 ## KV cache as int8: an option, off by default
 **Decision (2026-12-13).** An int8 KV cache (int8 rows, one fp16 scale per cached position and KV head, Hadamard rotation as llama.cpp's PR #21038) was not built then. It was measured with a kernel benchmark and a simulation; neither of its two gates (speed, quality) passes for every family, and where speed passes, quality does not.
 
@@ -1119,7 +1136,19 @@ With the model file in the page cache the 35B read the prompt in 45 s with eithe
 | Qwen3.5-9B Q4_K_M | 96.5%, 3.9e-3 | 97.3%, 3.2e-3 |
 | Qwen4-35B-A3B Q4_K_M | 92.6%, 1.6e-2 | 96.1%, 1.2e-2 |
 
-**Not run of the quality gate (2027-01-02).** With the built kernels: the MTP acceptance over a long run, and the recorded agent tasks. So `f16` stays the default.
+**Agent tasks (2027-01-02).** In a small sample, models do agent work with q8 no worse than with fp16, and every tool call was well-formed (JSON arguments, a known tool, its parameters with the right types). 12 tasks with automatic checks ran through `dllm serve` (RX 6800, d0d616ff, `--context 98304 --prefix-cache-disk off --hot-experts off`, reasoning off) with six file tools over a temporary folder. In eight of them 35K to 66K tokens of this repository's documents or code come before the question; the other four are short prompts that grow over many turns. A pair is one task with one seed (greedy or sampled), run under both types:
+
+| Model | Pairs | Solved, fp16 → q8 | Malformed calls | Turns | The same calls |
+|---|---|---|---|---|---|
+| Qwen3.5-9B Q4_K_M | 28 | 14 → 17 | 0 of 215 → 0 of 166 | 242 → 194 | 7 pairs |
+| Qwen4-35B-A3B Q4_K_M, `--speculative off` | 24 | 21 → 21 | 0 of 137 → 0 of 168 | 132 → 158 | 10 pairs |
+
+- Only q8 solved three pairs of the 9B (two that read a table at 66K tokens, one file edit) and one of the 35B (a table to CSV); only fp16 solved one of the 35B (a search through logs, where q8 searched on until the limit of 30 turns; the 9B did so once with fp16, in a task that looks up facts). So few differences say nothing about which is better.
+- Well-formed calls that failed, such as a file that does not exist: 9 with fp16 and 10 with q8 on the 9B, none on the 35B.
+- The 9B fails three of the tasks with every seed and either type, so those cannot tell the types apart.
+- Not run: fp16 against itself, which would show how much two runs differ anyway; thinking; other models; and, because of a time limit, 8 more pairs of the 9B's short tasks. Speed was not measured, since CPU work ran beside the 35B.
+
+**Still open in the quality gate.** The MTP acceptance over a long run. The top-1 agreement failed (above), and a few dozen tasks do not outweigh that, so there is no `auto` that picks q8 for a family, and `f16` stays the default.
 
 **The simulation stays (2026-12-22).** `kv-sim` (the q8 round trip at the KV write), `dllm dev kvq` and `GpuBench attnq8` are kept while q8 KV is on the [roadmap](roadmap.md#long-context-and-sessions). Since the format is built, `kv-sim` is needed only for formats without kernels (K or V alone, a scale per 32 values); the gate runs on `type:q8`. Since 2027-01-02 `attn_group.hlsl` reads q8 rows itself: `attnq8` times the engine's kernels, rotations included, and the draft kernel the table above was measured with (`attn_group_q8.hlsl`, scales in buffers of their own, no rotation) is gone. If q8 KV is dropped, they go, and the tables above stay as its record.
 
