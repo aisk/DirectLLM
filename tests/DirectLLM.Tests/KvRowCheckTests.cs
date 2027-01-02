@@ -171,16 +171,29 @@ public class KvCheckResultsTests
         Check(dir.Path, "wrong", () => new CheckResult(false, 0.4, "off"), last: false);
         using var taken = new ManualResetEventSlim();
         using var done = new ManualResetEventSlim();
+        bool locked = false;
+        Exception? failed = null;
         var holder = new Thread(() =>
         {
-            using IDisposable? held = KernelStore.Lock(Key, dir.Path, TimeSpan.FromSeconds(10));
-            taken.Set();
-            done.Wait();
+            try
+            {
+                using IDisposable? held = KernelStore.Lock(Key, dir.Path, TimeSpan.FromSeconds(10));
+                locked = held is not null;
+                taken.Set();
+                done.Wait();
+            }
+            catch (Exception e)
+            {
+                failed = e; // it would end the test host
+                taken.Set();
+            }
         });
         holder.Start();
         try
         {
             taken.Wait();
+            Assert.Null(failed);
+            Assert.True(locked);
             foreach (string stamp in new[] { "s", "t" })
             {
                 Assert.Contains("crash guard", Check(dir.Path, "tile", NotRun, last: false, stamp));

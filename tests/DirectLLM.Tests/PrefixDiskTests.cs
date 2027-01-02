@@ -628,10 +628,11 @@ public sealed class PrefixDiskTests : IDisposable
         using DiskPrefixStore s = Open();
         using var atFile = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        bool late = false; // asserted below: on the writer thread it would only fail the write
         s.FileWrittenForTest = _ =>
         {
             atFile.Set();
-            Assert.True(release.Wait(10_000));
+            late |= !release.Wait(10_000);
         };
         Assert.True(s.Enqueue(Job(s, Tokens(5, 600), 600, KvOnly, DiskTriggers.Evicted)));
         Assert.True(atFile.Wait(10_000));
@@ -643,6 +644,7 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Equal((written, counted), (s.BytesWritten, s.Ledger.WrittenOn(DateOnly.FromDateTime(DateTime.UtcNow))));
         release.Set();
         Assert.True(s.Drain(TimeSpan.FromSeconds(30), now: true));
+        Assert.False(late);
         Assert.Equal(600, Assert.Single(s.Nodes).End);
     }
 
@@ -684,6 +686,7 @@ public sealed class PrefixDiskTests : IDisposable
         var order = new List<int>();
         using var first = new ManualResetEventSlim();
         using var waiting = new ManualResetEventSlim();
+        bool met = false;
         s.FileWrittenForTest = n =>
         {
             lock (order)
@@ -693,8 +696,7 @@ public sealed class PrefixDiskTests : IDisposable
             if (!first.IsSet)
             {
                 first.Set();
-                Assert.True(waiting.Wait(10_000));
-                Assert.True(SpinWait.SpinUntil(() => s.IsWritingNow, 10_000));
+                met = waiting.Wait(10_000) && TestWait.Until(() => s.IsWritingNow, TimeSpan.FromSeconds(10));
             }
         };
         Assert.True(s.Enqueue(Job(s, background, 4700, KvOnly, DiskTriggers.Evicted)));
@@ -702,6 +704,7 @@ public sealed class PrefixDiskTests : IDisposable
         waiting.Set();
         Assert.Equal(600, s.WriteNow(Job(s, urgent, 600, KvOnly, DiskTriggers.Replaced), Patient).Position);
         Assert.True(s.Drain(TimeSpan.FromSeconds(30), now: true));
+        Assert.True(met);
         Assert.Equal([4096, 600, 4700], order);
     }
 

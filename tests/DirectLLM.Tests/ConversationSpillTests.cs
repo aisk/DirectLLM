@@ -628,10 +628,11 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
             Chain = store.Chain, Identity = store.Identity, OnEviction = store.OnEviction,
             Collect = () => Interlocked.Increment(ref collected),
         };
+        bool late = false; // asserted below: the writer thread cannot fail the test
         disk.FileWrittenForTest = _ =>
         {
             atFile.Set();
-            release.Wait(TimeSpan.FromSeconds(60));
+            late |= !release.Wait(TimeSpan.FromSeconds(60));
         };
         try
         {
@@ -650,6 +651,8 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         {
             release.Set();
         }
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        Assert.False(late);
     }
 
     /// <summary>The copy that a longer park of the same conversation replaced is collected once the engine is idle, not while
@@ -709,10 +712,11 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         }
         using var atFile = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim(what == "idle");
+        bool late = false; // asserted below: the writer thread cannot fail the test
         disk.FileWrittenForTest = _ =>
         {
             atFile.Set();
-            Assert.True(release.Wait(30_000));
+            late |= !release.Wait(30_000);
         };
         ulong Evict(ulong bytes, bool critical)
         {
@@ -753,6 +757,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         }
         release.Set();
         Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        Assert.False(late);
         Assert.Equal(0, disk.EvictedBytesHeld);
         Assert.Equal(what switch { "reply" => 1, _ => 0 }, disk.Nodes.Count);
     }
