@@ -27,7 +27,7 @@ public class PrefixCachePolicyTests
         // A long reply dropped by the next turn (a think block) is still a continuation.
         d = PrefixCachePolicy.Decide(Live(25_000, 17_200, 17_200), [], true, Budget, O);
         Assert.False(d.ParkLive);
-        Assert.Equal("continuation", d.NotParked);
+        Assert.Equal(NotParked.Continuation, d.NotParked);
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public class PrefixCachePolicyTests
     {
         PrefixDecision d = PrefixCachePolicy.Decide(Live(17_500, 3, 17_200, covered: true), [], true, Budget, O);
         Assert.False(d.ParkLive);
-        Assert.Equal("covered", d.NotParked);
+        Assert.Equal(NotParked.Covered, d.NotParked);
     }
 
     [Fact]
@@ -91,7 +91,7 @@ public class PrefixCachePolicyTests
     {
         PrefixDecision d = PrefixCachePolicy.Decide(Live(60_000, 3, 59_000, bytes: 3L << 30), [], true, 2L << 30, O);
         Assert.False(d.ParkLive);
-        Assert.Equal("over budget", d.NotParked);
+        Assert.Equal(NotParked.OverBudget, d.NotParked);
     }
 }
 

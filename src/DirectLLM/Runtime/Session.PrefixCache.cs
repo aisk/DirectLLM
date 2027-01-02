@@ -159,7 +159,7 @@ public sealed partial class Session
                 l = Look(store, prompt, media, LiveCommonPrefix(tokens, media), cachePrompt);
             }
         }
-        if (l.Decision.ParkLive || l.Decision.NotParked == "over budget")
+        if (l.Decision.ParkLive || l.Decision.NotParked == NotParked.OverBudget)
         {
             int positions = SidePositions(n, maxTokens, RestoreLength(store, l));
             if (Displace(store, l, mayHold && _held is null ? positions : null, evicted, ref ev, ct))

@@ -58,10 +58,25 @@ internal readonly record struct LiveView(int Length, int Keep, int Common, int P
 /// restore points).</summary>
 internal readonly record struct EntryView(long Id, int Keep);
 
+/// <summary>Why a live state that would lose enough tokens is not parked.</summary>
+internal enum NotParked
+{
+    /// <summary>It is parked, or loses too little.</summary>
+    No,
+
+    /// <summary>The prompt continues it: only the last reply goes, which the prompt renders again.</summary>
+    Continuation,
+
+    /// <summary>An entry holds all of it already.</summary>
+    Covered,
+
+    /// <summary>It is larger than the whole budget.</summary>
+    OverBudget,
+}
+
 /// <summary>What <see cref="PrefixCachePolicy.Decide"/> chose: park the live state first, then restore an entry
-/// (0: none), and why; <paramref name="NotParked"/> says why a state that would lose enough tokens is not parked
-/// ("continuation", "covered", "over budget"; null: it is parked or loses too little).</summary>
-internal readonly record struct PrefixDecision(bool ParkLive, long RestoreEntryId, string Reason, string? NotParked = null);
+/// (0: none), and why, for the log.</summary>
+internal readonly record struct PrefixDecision(bool ParkLive, long RestoreEntryId, string Reason, NotParked NotParked = NotParked.No);
 
 /// <summary>When to park the live state and when to restore an entry
 /// (docs/design-prefix-cache.md, "The park and restore rule"). Pure, tested like
@@ -90,19 +105,26 @@ internal static class PrefixCachePolicy
         int loss = restore ? live.Length : live.Length - keepLive;
         // A continuation drops only the previous reply (re-rendered by the next prompt): nothing worth parking.
         bool continuation = cachePrompt && live.Common >= live.PromptLength - o.ContinuationSlack;
-        string? notParked = loss < o.MinParkTokens ? null
-            : continuation ? "continuation"
-            : live.Covered ? "covered"
-            : live.Bytes > budget ? "over budget"
-            : "";
-        bool park = notParked == "";
+        NotParked notParked = loss < o.MinParkTokens ? NotParked.No
+            : continuation ? NotParked.Continuation
+            : live.Covered ? NotParked.Covered
+            : live.Bytes > budget ? NotParked.OverBudget
+            : NotParked.No;
+        bool park = loss >= o.MinParkTokens && notParked == NotParked.No;
+        string? why = notParked switch
+        {
+            NotParked.Continuation => "continuation",
+            NotParked.Covered => "covered",
+            NotParked.OverBudget => "over budget",
+            _ => null,
+        };
         string reason = (restore, park) switch
         {
             (true, true) => $"park {live.Length}, restore {best!.Value.Keep}",
-            (true, false) => $"restore {best!.Value.Keep}" + (notParked is { } n ? $" ({n}, live not parked)" : ""),
+            (true, false) => $"restore {best!.Value.Keep}" + (why is null ? "" : $" ({why}, live not parked)"),
             (false, true) => $"park {live.Length}",
-            _ => notParked is { Length: > 0 } m ? $"live kept ({m})" : "live kept",
+            _ => why is null ? "live kept" : $"live kept ({why})",
         };
-        return new PrefixDecision(park, restore ? best!.Value.Id : 0, reason, notParked is { Length: > 0 } np ? np : null);
+        return new PrefixDecision(park, restore ? best!.Value.Id : 0, reason, notParked);
     }
 }
