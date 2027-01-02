@@ -158,7 +158,5 @@ internal sealed class GpuGatedAttention : IGpuAttentionBody
         _wo.MatMul(k, b.Att, n, output.Range, accumulate);
     }
 
-    public void Dispose()
-    {
-    }
+    public void Dispose() => _qsa?.Dispose();
 }

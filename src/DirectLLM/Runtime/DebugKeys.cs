@@ -55,6 +55,8 @@ internal static class DebugKeys
             { Apply = (t, v) => ForceOrClear(t, Selection.DecodeReadbackSelector.SelectorId, Auto(v) ? null : v) },
         new("route-trace", "off / path", "off", "write every MoE layer's routing (ids, decode weights, phase, the expert cache's hit / CPU / upload decisions and its uploads) to this file, for dllm dev expert-sim (format: RouteTrace in src/DirectLLM/Model/RouteTrace.cs); resident-expert decode, whose routing never leaves the GPU, and decode-bound runs are not recorded")
             { Apply = (t, v) => t with { RouteTrace = v == "off" ? null : v }, KeepCase = true },
+        new("qsa-trace", "off / path", "off", "append how decode reuses the pools Qwen4's sparse attention selects (GPU layers) to this CSV file when the model is released; use it with --speculative off")
+            { Apply = (t, v) => t with { Attention = t.Attention with { QsaTrace = v == "off" ? null : v } }, KeepCase = true },
         new("prefill-miss", "cpu / upload", "upload", "expert cache misses in prefill")
             { Apply = (t, v) => t with { PrefillMissPolicy = Miss(v) } },
         new("mtp-device", "auto / cpu", "auto", "the MTP draft head: on the GPU when the plan has room next to a trunk all on the GPU (auto), or on the CPU")

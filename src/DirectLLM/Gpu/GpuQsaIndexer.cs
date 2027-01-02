@@ -20,6 +20,7 @@ internal sealed class GpuQsaIndexer
     private readonly int _layer;
     private readonly GpuBuffer? _idxQ, _idxK, _sel, _count;
     private readonly ScratchSlot? _scores;
+    private readonly QsaPoolTrace? _trace;
 
     private const string IdxQ = "idx-q", IdxK = "idx-k", IdxScores = "idx-scores", IdxSel = "idx-sel",
         IdxCount = "idx-count";
@@ -45,6 +46,11 @@ internal sealed class GpuQsaIndexer
             _sel = backend.Scratch[IdxSel];
             _count = backend.Scratch[IdxCount];
             _scores = backend.Scratch.Slot(IdxScores);
+            if (backend.Attention.QsaTrace is { } trace)
+            {
+                _trace = new QsaPoolTrace(backend.Device, layer, SelectionStride, _q.CompressRatio,
+                    (c.KRowBytes + c.VRowBytes) * _q.CompressRatio, trace);
+            }
         }
     }
 
@@ -163,6 +169,9 @@ internal sealed class GpuQsaIndexer
         k.QsaScore(_idxQ!, layer.Pooled, scores, n, pos0, ratio, q.IndexerHeads, dim, scoreStride,
             1.0f / MathF.Sqrt(dim));
         k.QsaSelect(scores, _sel!, _count!, n, pos0, ratio, q.TopPools, scoreStride, SelectionStride);
+        _trace?.Record(_sel!, n, pos0, q.SparseFrom);
         return true;
     }
+
+    public void Dispose() => _trace?.Dispose();
 }

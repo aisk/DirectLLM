@@ -55,7 +55,7 @@ internal static class CtxBenchCommand
             List<int> all = engine.Tokenizer.Encode(corpus, false);
             Console.Error.WriteLine($"text: {corpus.Length} chars, {all.Count} tokens");
             using Session session = engine.CreateSession();
-            var sampling = SamplingOptions.Greedy;
+            var sampling = debug.Attention.QsaTrace is null ? SamplingOptions.Greedy : new SamplingOptions { Temperature = 1.0f, TopP = 0.95f, TopK = 64, Seed = 7 };
             var prompt = new List<int>();
             int textPos = 0;
             double prefillTotal = 0;
@@ -91,7 +91,8 @@ internal static class CtxBenchCommand
                 CpuProfiler.Reset();
                 bool first = true;
                 string? prefillProfile = null;
-                foreach (TokenPiece _ in session.Generate(prompt, sampling,
+                var reply = new StringBuilder();
+                foreach (TokenPiece piece in session.Generate(prompt, sampling,
                              new GenerationOptions { MaxTokens = nDecode, RenderSpecial = true }, ct))
                 {
                     if (first && CpuProfiler.Enabled)
@@ -100,6 +101,11 @@ internal static class CtxBenchCommand
                         CpuProfiler.Reset();
                     }
                     first = false;
+                    reply.Append(piece.Text);
+                }
+                if (debug.Attention.QsaTrace is not null)
+                {
+                    Console.Error.WriteLine($"reply at {Fmt(point)}: {reply.Replace('\n', ' ')}");
                 }
                 GenerationStats s = session.LastStats;
                 int decoded = s.DecodeEvals;
