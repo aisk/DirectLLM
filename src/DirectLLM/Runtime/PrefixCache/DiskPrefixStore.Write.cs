@@ -17,12 +17,81 @@ internal sealed partial class DiskPrefixStore
             {
                 return false;
             }
+            if (job.EntryId != 0 && (_jobs.Any(j => j.EntryId == job.EntryId) || _current is { Stop: DiskJobStop.None } c && c.EntryId == job.EntryId))
+            {
+                return true; // that entry's write is under way
+            }
             _jobs.Add(job);
             _queuedBytes += job.HostBytes;
             _evictedBytes += EvictedBytes(job);
             Monitor.PulseAll(_jobs);
         }
         return true;
+    }
+
+    /// <summary>Under the lock of <see cref="_jobs"/>: what the writer thread is at, also while it makes way.</summary>
+    private DiskWriteJob? _current;
+
+    /// <summary>Entry <paramref name="entry"/> leaves the RAM tier, and a job that reads its states ends: a queued one now, one
+    /// under way after its file, its bytes counting in <see cref="EvictedBytesQueued"/> until then and
+    /// <paramref name="released"/> called after. Returns when the job was due, null without one that had something left.
+    /// Callers hold the engine's gate, which the writer never takes.</summary>
+    public DateTimeOffset? Withdraw(long entry, Action? released = null)
+    {
+        lock (_jobs)
+        {
+            if (_jobs.Find(j => j.EntryId == entry) is { } queued)
+            {
+                _jobs.Remove(queued);
+                Monitor.PulseAll(_jobs);
+                return queued.NotBefore;
+            }
+            if (_current is not { } job || job.EntryId != entry || job.EntryLeft)
+            {
+                return null;
+            }
+            job.EntryLeft = true;
+            _evictedBytes += job.EntryBytes;
+            job.Released = released;
+            if (job.Stop != DiskJobStop.None)
+            {
+                return null;
+            }
+            job.Stop = DiskJobStop.AfterFile;
+            return job.NotBefore;
+        }
+    }
+
+    /// <summary>Ends the jobs that read entries of the RAM tier, one under way after its file: the engine goes, and so must
+    /// their memory.</summary>
+    public void DropBorrowed()
+    {
+        lock (_jobs)
+        {
+            _jobs.RemoveAll(j => j.EntryId != 0);
+            StopBorrowed(DiskJobStop.AfterFile);
+            Monitor.PulseAll(_jobs);
+        }
+    }
+
+    /// <summary>Under the lock: the job under way ends if it reads an entry of the RAM tier. Returns whether it did not
+    /// before.</summary>
+    private bool StopBorrowed(DiskJobStop stop)
+    {
+        if (_current is not { EntryId: not 0 } job || job.Stop >= stop)
+        {
+            return false;
+        }
+        job.Stop = stop;
+        return true;
+    }
+
+    private DiskJobStop StopOf(DiskWriteJob job)
+    {
+        lock (_jobs)
+        {
+            return job.Stop;
+        }
     }
 
     private static long EvictedBytes(DiskWriteJob job) => job.Trigger == DiskTriggers.Evicted ? job.HostBytes : 0;
@@ -39,8 +108,8 @@ internal sealed partial class DiskPrefixStore
         }
     }
 
-    /// <summary>Drops every queued job, for the memory they hold; the one being written goes on. Returns the host bytes of
-    /// the dropped ones.</summary>
+    /// <summary>Drops every queued job, for the memory they hold. The one being written goes on, unless it reads an entry of the
+    /// RAM tier: that one ends before its next block. Returns the host bytes of the dropped ones.</summary>
     public long DropQueued()
     {
         int count;
@@ -51,6 +120,7 @@ internal sealed partial class DiskPrefixStore
             _evictedBytes -= _jobs.Sum(EvictedBytes);
             _jobs.Clear();
             _queuedBytes = 0;
+            count += StopBorrowed(DiskJobStop.NextBlock) ? 1 : 0;
             Monitor.PulseAll(_jobs);
         }
         if (count > 0)
@@ -134,6 +204,7 @@ internal sealed partial class DiskPrefixStore
                             _jobs.Remove(job);
                             _queuedBytes -= job.HostBytes;
                             _writing = true;
+                            _current = job;
                             break;
                         }
                         job = null;
@@ -144,6 +215,7 @@ internal sealed partial class DiskPrefixStore
                 }
             }
             bool yielded = false;
+            Action? released = null;
             try
             {
                 DiskWriteResult r = Write(job, null);
@@ -162,20 +234,22 @@ internal sealed partial class DiskPrefixStore
                 lock (_jobs)
                 {
                     _writing = false;
-                    if (yielded)
+                    _current = null;
+                    if (yielded && job.Stop == DiskJobStop.None)
                     {
                         _jobs.Add(job); // its files so far are skipped then
                         _queuedBytes += job.HostBytes;
                     }
                     else
                     {
-                        _evictedBytes -= EvictedBytes(job);
+                        _evictedBytes -= job.EntryLeft ? job.EntryBytes : EvictedBytes(job);
+                        released = job.Released;
+                        job.Forget(); // its states are garbage from here on, if no entry has them
                     }
                     Monitor.PulseAll(_jobs);
                 }
             }
-            Action? released = yielded ? null : job.Released;
-            job = null; // its states are garbage from here on
+            job = null;
             released?.Invoke();
         }
     }
@@ -205,6 +279,8 @@ internal sealed partial class DiskPrefixStore
     }
 
     private const string CutShort = "cut short", Closes = "the disk cache closes";
+
+    private static string StopText(DiskJobStop stop) => stop == DiskJobStop.NextBlock ? "RAM is critically short" : "that copy leaves RAM";
 
     private DiskWriteResult WriteWaiting(DiskWriteJob job, DiskWriteLimits limits)
     {
@@ -270,16 +346,17 @@ internal sealed partial class DiskPrefixStore
     }
 
     /// <summary>Why a write stops before its next file; null: it goes on.</summary>
-    private string? StopReason(DiskWriteLimits? limits, long start, double deadline) =>
+    private string? StopReason(DiskWriteJob job, DiskWriteLimits? limits, long start, double deadline) =>
         _abort ? Closes
+        : limits is null && StopOf(job) is not DiskJobStop.None and var stop ? StopText(stop)
         : limits is null ? (_writingNow && !_stopping ? "a request waits for another write" : null)
         : limits.Cancellation.IsCancellationRequested ? (limits.AtUnload ? CutShort : "cancelled")
         : Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : null;
 
     /// <summary>Why a write gives up the file it is at; null: it goes on.</summary>
-    private string? StopInFile(DiskWriteLimits? limits, long start, double deadline) =>
+    private string? StopInFile(DiskWriteJob job, DiskWriteLimits? limits, long start, double deadline) =>
         _giveUp ? Closes
-        : limits is null ? null
+        : limits is null ? (StopOf(job) == DiskJobStop.NextBlock ? StopText(DiskJobStop.NextBlock) : null)
         : (limits.AtUnload || limits.CancelInFile) && limits.Cancellation.IsCancellationRequested ? (limits.AtUnload ? CutShort : "cancelled")
         : Time.GetElapsedTime(start).TotalSeconds >= deadline ? SlowDisk(deadline) : null;
 
@@ -428,7 +505,7 @@ internal sealed partial class DiskPrefixStore
         double share = Math.Min(limits?.CapShare ?? 1, job.CapShare);
         if (!Ledger.TryReserve(need, share < 1 ? (long)(share * WriteCapBytes) : WriteCapBytes, day, exempt, out refusal))
         {
-            return Refused(share < 1 ? $"{refusal}; the rest is for conversations that came back" : refusal!);
+            return Refused(share < 1 ? $"{refusal}; the rest is for {(job.Trigger == DiskTriggers.ReturnedTo ? "other writes" : "conversations that came back")}" : refusal!);
         }
         long written = 0, spent = 0;
         double lastFile = 0; // when the last whole file was there
@@ -446,7 +523,7 @@ internal sealed partial class DiskPrefixStore
             {
                 _log(SavingLine(job.Length, seconds));
             }
-            while ((stopped = StopReason(limits, start, deadline)) is null)
+            while ((stopped = StopReason(job, limits, start, deadline)) is null)
             {
                 if (todo.TryPeek(out var a) && a.Position <= reached)
                 {
@@ -459,7 +536,7 @@ internal sealed partial class DiskPrefixStore
                 {
                     int end = Math.Min(job.Length, reached + perExtent * DiskFormat.BlockTokens);
                     written += WriteExtent(job, reached, end, draftLayouts,
-                        () => StopInFile(limits, start, deadline), ref spent);
+                        () => StopInFile(job, limits, start, deadline), ref spent);
                     reached = end;
                 }
                 else if (tail)
@@ -547,11 +624,13 @@ internal sealed partial class DiskPrefixStore
             : job.Anchors.Where(a => a.Position <= rows && Has(DiskNodeKind.Anchor, a.Hash)).Select(a => a.Position).DefaultIfEmpty(0).Max();
     }
 
-    /// <summary>Takes the conversations out of the queue (T3, T4) for an unload, which writes the most valuable first.</summary>
+    /// <summary>Takes the conversations out of the queue (T3, T4) for an unload, which writes the most valuable first. Jobs that
+    /// read entries of the RAM tier end and are not returned: the unload writes the entries themselves.</summary>
     internal List<DiskWriteJob> TakeConversations()
     {
         lock (_jobs)
         {
+            DropBorrowed();
             List<DiskWriteJob> taken = _jobs.Where(j => j.Trigger is DiskTriggers.Evicted or DiskTriggers.ReturnedTo).ToList();
             foreach (DiskWriteJob j in taken)
             {

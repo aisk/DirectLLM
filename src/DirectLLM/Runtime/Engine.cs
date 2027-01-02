@@ -611,6 +611,15 @@ public sealed partial class Engine : IDisposable
             $"at most {DiskPrefixStore.MiB(disk.WriteCapBytes)} written a day" +
             (disk.ReadBytesPerSecond is { } r ? $", read {r / 1e9:F1} GB/s" : "") + ")");
         store.OnEviction = KeepEvicted;
+        store.OnSuperseded = (old, longer) =>
+        {
+            // The write moves on instead of ending: conversations that take turns replace their copies every few seconds,
+            // sooner than the write of one is due (DiskTierOptions.ReturnWriteDelaySeconds), which so keeps its time.
+            if (disk.Withdraw(old.Id) is { } due)
+            {
+                Session.WriteFromEntry(longer, disk, PrefixRates.PrefillTokensPerSecond, due);
+            }
+        };
         store.QueuedBytes = () => DiskStore?.EvictedBytesQueued ?? 0;
     }
 
@@ -663,7 +672,21 @@ public sealed partial class Engine : IDisposable
     /// The memory governor does not stall a reply: see <see cref="EvictForRam"/>.</summary>
     private void KeepEvicted(PrefixEntry e, EvictionReason reason)
     {
-        if (DiskStore is not { Ready: true } disk || PrefixStore is not { } store)
+        if (DiskStore is not { } disk || PrefixStore is not { } store)
+        {
+            return;
+        }
+        long bytes = e.Snapshot.Bytes; // the job must not hold the entry
+        Action? released = _pressure is null ? null
+            : () => Task.Run(() => // not at the writer's low priority
+            {
+                store.Release();
+                store.NoteReleased(bytes);
+            });
+        // Never for a job of both kinds: an entry that the writer reads in place is over the queue's limit, so the job made
+        // below, which would call it again, is not queued.
+        disk.Withdraw(e.Id, released);
+        if (!disk.Ready)
         {
             return;
         }
@@ -682,13 +705,7 @@ public sealed partial class Engine : IDisposable
                 if (refusal is null)
                 {
                     bool critical = _pressure is { Critical: true };
-                    long bytes = e.Snapshot.Bytes; // the job must not hold the entry
-                    job.Released = _pressure is null ? null
-                        : () => Task.Run(() => // not at the writer's low priority
-                        {
-                            store.Release();
-                            store.NoteReleased(bytes);
-                        });
+                    job.Released = released;
                     if ((reason == EvictionReason.OverBudget || _pressure is not null) && !critical &&
                         disk.Enqueue(job, disk.Options.EvictionQueue(store.BudgetBytes)))
                     {
@@ -946,6 +963,7 @@ public sealed partial class Engine : IDisposable
             return;
         }
         SaveAtUnload();
+        disk.DropBorrowed(); // what the next load finds free must not wait for them
         disk.Close(TimeSpan.FromSeconds(disk.Options.WaitedWriteSeconds), _saveCut.Token);
     }
 

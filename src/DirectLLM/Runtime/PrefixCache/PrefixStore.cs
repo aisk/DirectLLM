@@ -133,6 +133,9 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     /// trigger T4); not when a longer entry supersedes it.</summary>
     public Action<PrefixEntry, EvictionReason>? OnEviction { get; set; }
 
+    /// <summary>Called with an entry that a longer one of the same conversation replaced, and that one.</summary>
+    public Action<PrefixEntry, PrefixEntry>? OnSuperseded { get; set; }
+
     /// <summary>Wanted positions remembered (<see cref="Want"/>).</summary>
     private const int WantedKept = 64;
 
@@ -260,14 +263,21 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         snapshot.Identity ??= Identity;
         snapshot.Chain = Chain;
         var entry = new PrefixEntry(_nextId++, snapshot, Now) { LastUsed = ++_clock };
-        RemoveWhere(e => e != protect && Supersedes(snapshot, e.Snapshot, Options.ContinuationSlack),
-            EvictionReason.Superseded, evicted);
+        List<PrefixEntry> replaced = _entries.Where(e => e != protect && Supersedes(snapshot, e.Snapshot, Options.ContinuationSlack)).ToList();
+        foreach (PrefixEntry e in replaced)
+        {
+            Evict(e, EvictionReason.Superseded, evicted);
+        }
         _entries.Add(entry);
         Interlocked.Add(ref _bytes, snapshot.Bytes);
         _count = _entries.Count;
         foreach (PrefixAnchor a in snapshot.Anchors)
         {
             AddAnchor(a);
+        }
+        foreach (PrefixEntry e in replaced)
+        {
+            OnSuperseded?.Invoke(e, entry);
         }
         Trim(BudgetBytes, Options.MaxEntries, entry, protect, coveredByLive, EvictionReason.OverBudget, evicted);
         return entry;
@@ -415,7 +425,10 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
     /// <summary>Drops every entry and anchor.</summary>
     public void Clear(EvictionReason reason, List<Eviction> evicted)
     {
-        RemoveWhere(_ => true, reason, evicted);
+        foreach (PrefixEntry e in _entries.ToList())
+        {
+            Evict(e, reason, evicted);
+        }
         foreach (PrefixAnchor a in _anchors.Values.ToList())
         {
             DropAnchor(a);
@@ -540,14 +553,6 @@ internal sealed class PrefixStore(long budgetBytes, PrefixCacheOptions options)
         foreach (PrefixAnchor a in _anchors.Values.Where(a => !Reachable(a)).ToList())
         {
             DropAnchor(a);
-        }
-    }
-
-    private void RemoveWhere(Func<PrefixEntry, bool> match, EvictionReason reason, List<Eviction> evicted)
-    {
-        foreach (PrefixEntry e in _entries.Where(match).ToList())
-        {
-            Evict(e, reason, evicted);
         }
     }
 

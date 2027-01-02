@@ -1027,7 +1027,33 @@ The aggressive one moves the live arrays, so its pause grows with them, and ever
 - **With speculation and CPU misses, the defaults, the replies before and after the restart differ** (from the 96th character of A and the 355th of B on) and stay coherent. The restart is not the reason: one server that got the same prompt (57K tokens) four times differed from its own first reply in one of three repeats with the defaults, and in all three with `--speculative off` (from the 174th character on at the earliest; af2d5d29). With `decode-miss=upload` as well, every repeat was the same (the run above). So experts computed on the CPU are enough to cause it: they round differently than on the GPU, and which ones run there depends on what the cache holds at that moment. Whether speculation alone also does it was not run.
 - A conversation read again in one go also gave another reply than the restored one with both switched off. Its states were computed in other batches than those of the one built turn by turn, which is the likely reason.
 - Both runs together wrote 6.7 GiB, deleted afterwards.
-- **Until the exit, almost nothing of the two was on disk** (126 MiB, the 2560 tokens they share). A conversation that a request returns to is written in the background only when its copy fits the writer's queue of 1 GiB (`MaxQueuedBytes`); these took 1.8 to 2.4 GiB, the log said `the queue has no room`, and a crash would have lost them. The unload also wrote 132 MiB for an older parked copy of B that the live one already continued.
+- **Until the exit, almost nothing of the two was on disk** (126 MiB, the 2560 tokens they share). A conversation that a request returns to is written in the background only when its copy fits the writer's queue of 1 GiB (`MaxQueuedBytes`); these took 1.8 to 2.4 GiB, the log said `the queue has no room`, and a crash would have lost them (changed since, see below). The unload also wrote 132 MiB for an older parked copy of B that the live one already continued.
+
+**Conversations larger than the writer's queue (2027-01-02).** That they never fit was an accident. 55b18aac gave the write of a conversation that a request returned to (T3) the queue limit of an evicted one (T4), which bounds copies that nothing else counts; before it, T3 had none. The limit is max(1 GiB, a quarter of the RAM budget), 1.45 GiB in the run above, and a larger job is refused by an empty queue too. T3's copy is still in the RAM tier, whose budget counts it, so such a write now reads the entry itself ([how](design-prefix-cache.md#a-copy-larger-than-the-queue)). For two conversations of 80K tokens on the Qwen4 35B (*derived* from the run above: 25 KB a token, 63 MiB an anchor, 600 new tokens a turn; not measured):
+
+| | Before | After |
+|---|---|---|
+| First return | 0 | 2.4 GiB each, once |
+| Each hour, one turn a minute in each | 0 | 2 to 3 GiB, in pieces of 18K to 24K tokens |
+| Exit | 4.9 GiB | what is new since the last write |
+| The most in a day | | half of the day's cap |
+| A crash loses | both, whole | up to 30 s of prefill each (18K to 24K tokens), and what came since the last return |
+
+- **The total is bounded**: the rows of each token once, the anchors on the way, and the recurrent states at the end of each piece (63 MiB, at most one for every 30 s of new prefill); and all of it by half of the day's cap. Turns that add little write nothing. Most of these bytes are the exit's, written earlier.
+- A rule of 60 s instead of 30 s was considered. It would halve the number of pieces and the states at their ends, but not the rows, and a crash would lose twice as much.
+- Ending the write with its entry instead of moving it to the longer copy was not taken: in the run above an entry lived 5 to 8 s after the return, and a write is due after 10 s.
+- A conversation that only stays live or held is still not written before the exit ([open](roadmap.md)).
+
+Tried once with a kill (Qwen4 35B, `--prefix-cache 4G`, `prefix-hold=off`, a request every few seconds, the server killed about 100 s after the last one). Copies were 1.3 and 1.5 GiB, over the limit of 1 GiB:
+
+| | A, replies sent back as they were | B, replies sent back changed |
+|---|---|---|
+| First prompt, its first token | 39,045 tokens, 92 s | 47,959 tokens, 62 s |
+| Written | 1.52 GiB from the entry (T3), in pieces of 533, 329, 557 and 139 MiB: three stopped for a longer copy or a write that a request waited for, and the next went on | 1.70 GiB, not on this path: the budget had no room for both of its copies and evicted the older one (T4), which the request waited 5.5 s for |
+| On disk at the kill | 39,785 of 39,853 tokens | 47,955 of 48,848; the later turns were not worth 30 s |
+| First token after the restart | 31.5 s: 2.5 s read and 0.6 s upload, the rest mostly for 448 new tokens (16 tok/s, a model just loaded) | 14.7 s: 3.1 s read and 0.5 s upload, 1,154 new tokens (111 tok/s) |
+
+3.3 GiB in all. About 40% of it are copies of the recurrent states, 63 MiB each (*derived* from 23 KB of rows a token). The bytes of hours of turns, in the first table, stay derived.
 
 ## KV cache as int8: an option, off by default
 **Decision (2026-12-13).** An int8 KV cache (int8 rows, one fp16 scale per cached position and KV head, Hadamard rotation as llama.cpp's PR #21038) was not built then. It was measured with a kernel benchmark and a simulation; neither of its two gates (speed, quality) passes for every family, and where speed passes, quality does not.

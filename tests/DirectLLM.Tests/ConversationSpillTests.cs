@@ -31,7 +31,7 @@ internal static class SpillScenarios
 
     /// <summary>The engine's disk tier with thresholds for conversations of a block or two, and a RAM store without a budget
     /// to match.</summary>
-    public static DiskPrefixStore Disk(PrefixDiskDir dir, Engine engine)
+    public static DiskPrefixStore Disk(PrefixDiskDir dir, Engine engine, TimeProvider? time = null)
     {
         PrefixStore opened = engine.PrefixStore!;
         Assert.Equal((0L, PrefixStore.DiskAnchorBytes), (opened.BudgetBytes, opened.AnchorFloorBytes));
@@ -42,9 +42,10 @@ internal static class SpillScenarios
         })
         {
             Chain = opened.Chain, Identity = opened.Identity, AnchorFloorBytes = opened.AnchorFloorBytes,
-            OnEviction = opened.OnEviction,
+            OnEviction = opened.OnEviction, OnSuperseded = opened.OnSuperseded, QueuedBytes = opened.QueuedBytes, Time = time ?? opened.Time,
         };
         DiskPrefixStore disk = engine.DiskStore!;
+        disk.Time = time ?? disk.Time;
         Assert.True(disk.WaitReady(TimeSpan.FromSeconds(120)));
         disk.Options = new DiskTierOptions
         {
@@ -177,6 +178,10 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     private Engine Load(string model = "qwen35moe", Func<EngineOptions, EngineOptions>? with = null)
     {
         EngineOptions o = SpillScenarios.Options(_dir, ComputeDevice.Cpu, _log.Enqueue);
+        if (model == "qwen3")
+        {
+            o = o with { KvType = KvType.Q8 }; // rows are all it writes, and these are half as large
+        }
         return Engine.Load(SyntheticModels.All[model](), with?.Invoke(o) ?? o);
     }
 
@@ -300,7 +305,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
     [Fact]
     public void SubAgentsAreNotWritten()
     {
-        using Engine engine = Load();
+        using Engine engine = Load("qwen3");
         DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine);
         disk.Options = disk.Options with { SpillUnprovenSeconds = Prefill(250) };
         using Session s = engine.CreateSession();
@@ -311,7 +316,7 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         {
             s.Sync(main, out int reused);
             Assert.Equal(onDisk, reused);
-            expected += WriteBytes(s, onDisk, main.Length - 4);
+            expected += WriteBytes(s, onDisk, main.Length - 4, hybrid: false);
             onDisk = main.Length - 4;
             for (int i = 0; i < 10; i++)
             {
@@ -569,6 +574,235 @@ public sealed class ConversationSpillTests(ITestOutputHelper output) : IDisposab
         Turn(0, 20);
         Assert.Equal(expected + WriteBytes(s, 256, 456), disk.BytesWritten);
         output.WriteLine($"{disk.BytesWritten >> 10} KiB for 21 switches");
+    }
+
+    /// <summary>A and B, <paramref name="length"/> tokens each, for the writes of conversations larger than the queue: A is parked, B is live, and
+    /// either one's copy is over the queue's limit.</summary>
+    private (DiskPrefixStore Disk, ManualClock Clock, int[] A, int[] B) Large(Engine engine, Session s, double seconds = 1, int length = 260)
+    {
+        var clock = new ManualClock(DateTimeOffset.UnixEpoch.AddYears(50));
+        DiskPrefixStore disk = SpillScenarios.Disk(_dir, engine, clock);
+        disk.Options = disk.Options with { MaxQueuedBytes = 1, SpillUnprovenSeconds = seconds };
+        PrefixStore store = engine.PrefixStore!;
+        store.BudgetBytes = 1L << 30;
+        int[] a = LongPrompts.Random(engine, 1, length), b = LongPrompts.Random(engine, 2, length);
+        s.Sync(a, out _);
+        s.Sync(b, out _);
+        long bytes = Assert.Single(store.Entries).Snapshot.Bytes;
+        store.BudgetBytes = bytes * 3;
+        Assert.True(disk.Options.EvictionQueue(store.BudgetBytes) < bytes);
+        return (disk, clock, a, b);
+    }
+
+    private Engine LoadFor(DiskTriggers triggers, string model = "qwen35moe") => Load(model, with: o => o with { Debug = o.Debug with { PrefixDiskWrite = triggers } });
+
+    private static int[] Ends(DiskPrefixStore disk) =>
+        [.. disk.Nodes.Where(n => n.Kind == DiskNodeKind.Extent).Select(n => n.End).Order()];
+
+    private static int[] Anchors(DiskPrefixStore disk) =>
+        [.. disk.Nodes.Where(n => n.Kind == DiskNodeKind.Anchor).Select(n => n.First).Order()];
+
+    /// <summary>A conversation whose copy is larger than the writer's queue is written from the RAM tier's entry when it is
+    /// due, the queue holding none of its bytes; not one that is read again in less time than the rule asks for.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AConversationLargerThanTheQueueIsWritten(bool worth)
+    {
+        using Engine engine = LoadFor(DiskTriggers.ReturnedTo, "qwen3");
+        using Session s = engine.CreateSession();
+        (DiskPrefixStore disk, ManualClock clock, int[] a, _) = Large(engine, s, Prefill(worth ? 196 : 197), length: 200);
+        s.Sync([.. a, 7], out _);
+        Assert.Equal((worth ? 1 : 0, 0L), (disk.Pending, disk.BytesWritten));
+        Assert.True(disk.HasRoomFor(0, 0));
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        Assert.Equal(worth ? WriteBytes(s, 0, 196, hybrid: false) : 0, disk.BytesWritten);
+        Assert.DoesNotContain(_log, l => l.Contains("the queue has no room"));
+    }
+
+    /// <summary>A longer copy replaces the entry before its write is due: the write moves to that copy and keeps its
+    /// time.</summary>
+    [Fact]
+    public void AWriteMovesToTheLongerCopy()
+    {
+        using Engine engine = LoadFor(DiskTriggers.ReturnedTo, "qwen3");
+        using Session s = engine.CreateSession();
+        (DiskPrefixStore disk, ManualClock clock, int[] a, int[] b) = Large(engine, s, length: 160);
+        s.Sync([.. a, .. LongPrompts.Random(engine, 3, 70)], out _);
+        clock.Advance(TimeSpan.FromSeconds(6));
+        s.Sync([.. b, 7], out _);
+        Assert.Equal((2, 2), (engine.PrefixStore!.Count, disk.Pending)); // B's is due 6 s later
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.True(TestWait.Until(() => disk.Pending == 1, TimeSpan.FromSeconds(30)));
+        Assert.Equal([226], Ends(disk));
+        Assert.Equal(WriteBytes(s, 0, 226, hybrid: false), disk.BytesWritten);
+    }
+
+    /// <summary>The client sends the last reply back changed, or without its reasoning: the longer copy does not replace the
+    /// entry, which keeps its write, and a return to the longer copy writes only what that one has more.</summary>
+    [Fact]
+    public void AConversationWhoseReplyComesBackChangedIsWrittenOnce()
+    {
+        using Engine engine = LoadFor(DiskTriggers.ReturnedTo, "qwen3");
+        using Session s = engine.CreateSession();
+        (DiskPrefixStore disk, ManualClock clock, int[] a, _) = Large(engine, s, Prefill(70), length: 160);
+        PrefixStore store = engine.PrefixStore!;
+        long bytes = Assert.Single(store.Entries).Snapshot.Bytes;
+        store.BudgetBytes = bytes * 18 / 5; // for three, and still a queue too small for any
+        Assert.True(disk.Options.EvictionQueue(store.BudgetBytes) < bytes);
+        int[] changed = [.. a[..156], .. LongPrompts.Random(engine, 3, 80)]; // not the last 4 tokens of A
+        s.Sync(changed, out int reused);
+        Assert.Equal((156, PrefixSource.Restored), (reused, s.LastPrefixSource));
+        s.Sync(LongPrompts.Random(engine, 4, 30), out _);
+        Assert.Equal((3, 1), (store.Count, disk.Pending)); // A, B and the changed A; the write is still A's
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        long first = WriteBytes(s, 0, 156, hybrid: false);
+        Assert.Equal(first, disk.BytesWritten);
+        s.Sync([.. changed, 7], out _);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        Assert.Equal(first + WriteBytes(s, 156, 232, hybrid: false), disk.BytesWritten);
+        Assert.Contains(232, Ends(disk));
+    }
+
+    /// <summary>The entry goes while the writer is between its two files. The budget evicts it: the writer stops for good, and
+    /// the eviction writes what is missing. RAM is critically short: nothing more is written, and the memory counts as on its
+    /// way until the writer lets go. The states can be collected in both cases.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEntryThatLeavesDuringItsWriteIsLetGo(bool critical)
+    {
+        using Engine engine = LoadFor(DiskTriggers.ReturnedTo | DiskTriggers.Evicted);
+        using Session s = engine.CreateSession();
+        (DiskPrefixStore disk, ManualClock clock, int[] a, _) = Large(engine, s);
+        PrefixStore store = engine.PrefixStore!;
+        int released = 0;
+        store.Release = () => Interlocked.Increment(ref released);
+        using var atFile = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        bool late = false; // asserted below: the writer thread cannot fail the test
+        disk.FileWrittenForTest = n =>
+        {
+            if (n.Kind == DiskNodeKind.Extent)
+            {
+                atFile.Set();
+                late |= !release.Wait(TimeSpan.FromSeconds(60));
+            }
+        };
+        s.Sync([.. a, 7], out _);
+        (WeakReference layers, long bytes) = Entry(store, 256);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(atFile.Wait(TimeSpan.FromSeconds(60)));
+        Task waits = Task.Run(() =>
+        {
+            if (!critical)
+            {
+                TestWait.Until(() => disk.IsWritingNow, TimeSpan.FromSeconds(30));
+                release.Set();
+            }
+        });
+        using (engine.Gate.Enter())
+        {
+            if (critical)
+            {
+                engine.EvictForRam(ulong.MaxValue, keepNewest: false, idle: false, critical: true);
+                Assert.Equal((0, bytes), (store.Count, disk.EvictedBytesQueued));
+                Assert.Single(_log, l => l.Contains("1 write to disk dropped"));
+                release.Set();
+            }
+            else
+            {
+                store.ShrinkTo(0, store.Entries.Single(e => !e.Returned), EvictionReason.OverBudget, []);
+            }
+        }
+        await waits;
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        Assert.False(late);
+        Assert.Equal((0L, 0), (disk.EvictedBytesQueued, disk.Pending));
+        long states = WriteBytes(s, 256, 256) - DiskFormat.Page;
+        Assert.Equal(WriteBytes(s, 0, 256) - (critical ? states : 0), disk.BytesWritten);
+        Assert.Equal(critical ? [] : [256], Anchors(disk));
+        Assert.True(!critical || TestWait.Until(() => Volatile.Read(ref released) > 1, TimeSpan.FromSeconds(30))); // at once, and when let go
+        Assert.True(TestWait.Until(() =>
+        {
+            GC.Collect();
+            return !layers.IsAlive;
+        }, TimeSpan.FromSeconds(30)));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (WeakReference Layers, long Bytes) Entry(PrefixStore store, int resume)
+    {
+        SessionSnapshot entry = store.Entries.Single(e => e.Snapshot.ResumeLength == resume && e.Returned).Snapshot;
+        return (new WeakReference(entry.Main.Layers), entry.Bytes);
+    }
+
+    /// <summary>The write makes way for one that a request waits for, and a longer copy replaces the entry meanwhile: the old
+    /// write does not come back, and the new one writes what is missing, so one copy is written in all.</summary>
+    [Fact]
+    public async Task AWriteThatMadeWayDoesNotComeBackForAReplacedCopy()
+    {
+        using Engine engine = LoadFor(DiskTriggers.ReturnedTo);
+        using Session s = engine.CreateSession();
+        (DiskPrefixStore disk, ManualClock clock, int[] a, int[] b) = Large(engine, s);
+        using var atFile = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        bool late = false; // asserted below: the writer thread cannot fail the test
+        disk.FileWrittenForTest = _ =>
+        {
+            atFile.Set();
+            late |= !release.Wait(TimeSpan.FromSeconds(60));
+        };
+        s.Sync([.. a, .. LongPrompts.Random(engine, 3, 100)], out _);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(atFile.Wait(TimeSpan.FromSeconds(60)));
+        DiskWriteJob other = Session.JobFor(engine.PrefixStore!.Entries.Single(e => !e.Returned).Snapshot, disk, DiskTriggers.Unload, 100, default, out _)!;
+        // It waits like any other and has no share of the cap when its turn comes: B's bytes are not what this is about.
+        Task<DiskWriteResult> request = Task.Run(() => disk.WriteNow(other, new DiskWriteLimits { Seconds = 1000, CapShare = 0 }));
+        Assert.True(TestWait.Until(() => disk.IsWritingNow, TimeSpan.FromSeconds(30)));
+        s.Sync([.. b, 7], out _);
+        release.Set();
+        Assert.NotNull((await request).Refusal);
+        Assert.True(TestWait.Until(() => disk.Pending == 1, TimeSpan.FromSeconds(30))); // B's, which is not due yet
+        Assert.False(late);
+        Assert.Equal([356], Anchors(disk));
+        long states = WriteBytes(s, 256, 256) - DiskFormat.Page;
+        Assert.Equal(WriteBytes(s, 0, 256) - states + WriteBytes(s, 256, 356), disk.BytesWritten);
+    }
+
+    /// <summary>Such a write takes at most half of the day's cap: refused before the first byte, and nothing counted.</summary>
+    [Fact]
+    public void ALargeConversationLeavesHalfOfTheCap()
+    {
+        using Engine engine = LoadFor(DiskTriggers.ReturnedTo);
+        using Session s = engine.CreateSession();
+        (DiskPrefixStore disk, ManualClock clock, int[] a, _) = Large(engine, s);
+        disk.Options = disk.Options with { MaxWriteBytesPerDay = WriteBytes(s, 0, 256) * 3 / 2 };
+        long today = disk.Status.WrittenToday;
+        s.Sync([.. a, 7], out _);
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.True(disk.Drain(TimeSpan.FromSeconds(30)));
+        Assert.Equal((0L, today), (disk.BytesWritten, disk.Status.WrittenToday));
+        Assert.Single(_log, l => l.Contains("not written to disk (256 tokens)") && l.Contains("the rest is for other writes"));
+    }
+
+    /// <summary>An unload during the delay: the queued write ends, and the unload writes the entry once.</summary>
+    [Fact]
+    public void AnUnloadWritesAQueuedLargeConversationOnce()
+    {
+        using Engine engine = LoadFor(DiskTriggers.ReturnedTo | DiskTriggers.Unload, "qwen3");
+        using Session s = engine.CreateSession();
+        (DiskPrefixStore disk, _, int[] a, int[] b) = Large(engine, s, length: 160);
+        s.Sync([.. a, .. LongPrompts.Random(engine, 3, 70)], out _);
+        s.Sync([.. b, .. LongPrompts.Random(engine, 4, 70)], out _); // A's longer copy takes the place of the one before
+        Assert.Equal(2, disk.Pending);
+        engine.SaveAtUnload();
+        Assert.Equal(0, disk.Pending);
+        Assert.Equal([156, 226, 226], Ends(disk));
+        Assert.Equal(3, _log.Count(l => l.Contains("saving a conversation of")));
     }
 
     /// <summary>RAM is short when a request parks. The client leaves during the first write: the entries not evicted yet stay.

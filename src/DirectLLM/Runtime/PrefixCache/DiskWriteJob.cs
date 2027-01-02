@@ -57,6 +57,10 @@ internal sealed record DiskTierOptions
     /// every sub-agent's would be, which ends with its task.</summary>
     public double SpillUnprovenSeconds { get; init; } = 30;
 
+    /// <summary>T3: a conversation whose copy is over <see cref="EvictionQueue"/> is written while the day's writes stay under this
+    /// share of the cap.</summary>
+    public double LargeReturnCapShare { get; init; } = 0.5;
+
     /// <summary>T4 and T6: such a conversation is written only while the day's writes, its own included, stay under this share of the
     /// cap, so that those somebody returns to find room.</summary>
     public double SpillUnprovenCapShare { get; init; } = 0.5;
@@ -156,12 +160,32 @@ internal readonly record struct DiskWriteResult(long Bytes, int Position, string
     public bool NotWorth { get; init; }
 }
 
+/// <summary>How a job that the writer may be at ends early (<see cref="DiskWriteJob.Stop"/>).</summary>
+internal enum DiskJobStop
+{
+    /// <summary>It goes on, also after it made way.</summary>
+    None,
+
+    /// <summary>After the file at hand, for good: the entry left the RAM tier.</summary>
+    AfterFile,
+
+    /// <summary>Before the next block, and the file at hand is given up: RAM is critically short.</summary>
+    NextBlock,
+}
+
 /// <summary>What the writer writes (docs/design-prefix-cache.md, "Write triggers"): rows [0, <see cref="Length"/>) of
 /// an immutable host state (a parked snapshot or a readback of the live cache) or of the live cache itself
 /// (<see cref="DiskPrefixStore.WriteNow"/>), named by the prompt's chain hashes, and anchors at positions up to it.</summary>
 internal sealed class DiskWriteJob
 {
-    public required DiskRowSource Rows { get; init; }
+    private DiskRowSource? _rows;
+    private IReadOnlyList<(int Position, UInt128 Hash, float[]?[] States)> _anchors = [];
+
+    public required DiskRowSource Rows
+    {
+        get => _rows ?? throw new InvalidOperationException("the job gave its states back");
+        init => _rows = value;
+    }
 
     public required KvRowLayout[] Layouts { get; init; }
 
@@ -184,7 +208,11 @@ internal sealed class DiskWriteJob
     public required UInt128 EndHash { get; init; }
 
     /// <summary>Anchors at positions up to <see cref="Length"/>: position, chain hash, states per layer.</summary>
-    public IReadOnlyList<(int Position, UInt128 Hash, float[]?[] States)> Anchors { get; init; } = [];
+    public IReadOnlyList<(int Position, UInt128 Hash, float[]?[] States)> Anchors
+    {
+        get => _anchors;
+        init => _anchors = value;
+    }
 
     /// <summary>The recurrent states at <see cref="Length"/> when <see cref="Anchors"/> has none there (null: no such anchor
     /// is wanted). Called once, after every row is written: a live cache has to be cut to <see cref="Length"/> for them, which
@@ -211,6 +239,28 @@ internal sealed class DiskWriteJob
         EndHash = hash, Anchors = Anchors.Where(a => a.Position <= position).ToList(), Trigger = Trigger,
         PrefillTokensPerSecond = PrefillTokensPerSecond, HasMedia = HasMedia, CapShare = CapShare,
     };
+
+    /// <summary>The entry of the RAM tier (<see cref="PrefixEntry.Id"/>) whose states the job reads; 0: it has its own. Such a
+    /// job counts nothing in the queue (<see cref="HostBytes"/>), since the tier's budget has the bytes, and must end when the
+    /// entry leaves the tier (<see cref="DiskPrefixStore.Withdraw"/>).</summary>
+    public long EntryId { get; init; }
+
+    /// <summary>The bytes of that entry.</summary>
+    public long EntryBytes { get; init; }
+
+    /// <summary>Under the queue's lock: whether the job is to end, and the writer must not put it back when it made way.</summary>
+    public DiskJobStop Stop { get; set; }
+
+    /// <summary>Under the queue's lock: the entry left the tier while the writer was at the job, which alone holds its bytes
+    /// now.</summary>
+    public bool EntryLeft { get; set; }
+
+    /// <summary>Gives the states back: the writer is done with them.</summary>
+    public void Forget()
+    {
+        _rows = null;
+        _anchors = [];
+    }
 
     /// <summary>Called on the writer thread once the job no longer holds its states.</summary>
     public Action? Released { get; set; }

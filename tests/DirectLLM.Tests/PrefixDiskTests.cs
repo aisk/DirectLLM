@@ -902,6 +902,34 @@ public sealed class PrefixDiskTests : IDisposable
         Assert.Empty(s.Nodes);
     }
 
+    /// <summary>RAM becomes critically short while a file of a job is written that reads an entry of the RAM tier: the file is given
+    /// up before its next block, and the job does not come back. One with states of its own goes on.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public void CriticalRamEndsABorrowedWriteWithinItsFile(long entry)
+    {
+        using DiskPrefixStore s = Open();
+        int[] tokens = Tokens(5, 600);
+        UInt128[] b = s.Chain.Boundaries(tokens, null);
+        KvCacheState state = State(tokens, KvOnly);
+        int reads = 0;
+        Assert.True(s.Enqueue(new DiskWriteJob
+        {
+            Rows = (_, _) =>
+            {
+                reads++;
+                s.DropQueued();
+                return (state.Layers, null);
+            },
+            Layouts = KvOnly, Length = 600, Root = s.Chain.Root, Boundaries = b, EndHash = s.Chain.At(b, tokens, null, 600),
+            Trigger = DiskTriggers.ReturnedTo, PrefillTokensPerSecond = 100, EntryId = entry,
+        }));
+        Assert.True(s.Drain(TimeSpan.FromSeconds(30)));
+        Assert.Equal((1, entry == 0 ? 1 : 0), (reads, s.Nodes.Count));
+        Assert.Empty(Directory.GetFiles(s.Folder, "*.tmp", SearchOption.AllDirectories));
+    }
+
     /// <summary>What a restore would refuse is not written.</summary>
     [Fact]
     public void AWriteARestoreWouldRefuseIsNotMade()

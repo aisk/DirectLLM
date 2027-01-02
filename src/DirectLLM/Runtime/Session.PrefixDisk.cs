@@ -395,6 +395,11 @@ public sealed partial class Session
             return;
         }
         DateTimeOffset when = store.Time.GetUtcNow().AddSeconds(disk.Options.ReturnWriteDelaySeconds);
+        if (entry.Snapshot.Bytes > disk.Options.EvictionQueue(store.BudgetBytes))
+        {
+            WriteFromEntry(entry, disk, _engine.PrefixRates.PrefillTokensPerSecond, when, disk.Options.SpillUnprovenSeconds);
+            return;
+        }
         if (JobFor(entry.Snapshot, disk, DiskTriggers.ReturnedTo, _engine.PrefixRates.PrefillTokensPerSecond, when, out _) is not { } job ||
             (!first && (!disk.Ready || PrefixScore.Prefill(job.Length - disk.OnDisk(job), job.PrefillTokensPerSecond) < disk.Options.SpillUnprovenSeconds)))
         {
@@ -403,6 +408,18 @@ public sealed partial class Session
         if (!disk.Enqueue(job, disk.Options.EvictionQueue(store.BudgetBytes)))
         {
             _engine.Log($"prefix-cache: not written to disk ({job.Length} tokens): the queue has no room; it stays in RAM");
+        }
+    }
+
+    /// <summary>T3 for a conversation larger than the queue: a job that reads the states of <paramref name="entry"/> itself, so
+    /// that RAM holds no second copy, if reading again what is not on disk takes <paramref name="atLeast"/> seconds. It ends
+    /// with the entry (<see cref="DiskPrefixStore.Withdraw"/>); files written by then stay.</summary>
+    internal static void WriteFromEntry(PrefixEntry entry, DiskPrefixStore disk, double prefillRate, DateTimeOffset due, double atLeast = 0)
+    {
+        if (JobFor(entry.Snapshot, disk, DiskTriggers.ReturnedTo, prefillRate, due, out _, disk.Options.LargeReturnCapShare, entry.Id) is { } job &&
+            (atLeast <= 0 || (disk.Ready && PrefixScore.Prefill(job.Length - disk.OnDisk(job), prefillRate) >= atLeast)))
+        {
+            disk.Enqueue(job);
         }
     }
 
@@ -655,9 +672,9 @@ public sealed partial class Session
     /// conversation likely diverges (the checkpoint before the generation prompt), its anchors, and on a hybrid model
     /// the states at that point as a tail anchor. Null, with the reason in <paramref name="refusal"/>, when it holds no
     /// restore point of <see cref="DiskTierOptions.MinDiskTokens"/> or more, or dropped the first rows of a sliding-window
-    /// layer.</summary>
+    /// layer. With <paramref name="entryId"/> the states stay the entry's (<see cref="DiskWriteJob.EntryId"/>).</summary>
     internal static DiskWriteJob? JobFor(SessionSnapshot s, DiskPrefixStore disk, DiskTriggers trigger, double prefillRate,
-        DateTimeOffset notBefore, out string? refusal, double capShare = 1)
+        DateTimeOffset notBefore, out string? refusal, double capShare = 1, long entryId = 0)
     {
         refusal = s.NoDisk ? "cache_prompt was false" : s.FromStart ? null : "its first rows left the sliding window";
         if (s.Layouts is not { } layouts || refusal is not null)
@@ -701,7 +718,9 @@ public sealed partial class Session
             NotBefore = notBefore,
             PrefillTokensPerSecond = prefillRate,
             HasMedia = key is not null,
-            HostBytes = s.Bytes,
+            HostBytes = entryId == 0 ? s.Bytes : 0,
+            EntryId = entryId,
+            EntryBytes = entryId == 0 ? 0 : s.Bytes,
         };
     }
 }
