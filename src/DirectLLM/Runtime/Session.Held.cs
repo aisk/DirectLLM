@@ -458,7 +458,7 @@ public sealed partial class Session
             }
             catch (DeviceRemovedException)
             {
-                // Recorded: the next request recovers the device.
+                // Recorded when the return met it; when the held state was gone already, so was the device or its model.
             }
         }
     }
